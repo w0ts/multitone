@@ -29,8 +29,8 @@
   <div id="mgrHelp" hidden>
     <h2>What each tab needs</h2>
     <dl class="kv">
-      <dt>Firmwares</dt><dd>pick a firmware (.syx): Send to the +Drive (needs Multitone on the Digitone II, its firmware receiver), or Flash,
-        only for Multitone itself or a cleared Wishes build. To install Multitone: the <a href="installer.html">Installer</a>.</dd>
+      <dt>Firmwares</dt><dd>pick a firmware (.syx): Send to the +Drive (needs Multitone on the Digitone II, its firmware receiver).
+        To install Multitone: the <a href="installer.html">Installer</a>.</dd>
       <dt>Projects, Presets, Kits, Backup</dt><dd>stock's own +Drive file commands (through DNX), so they should also work under stock 1.12 (not tested on stock yet).</dd>
       <dt>Samples</dt><dd><a href="https://w0ts.github.io/dn2-wishes/">Wishes</a> running on the Digitone II (its sample link, 7D 01); the samples inside a backup need it too.</dd>
     </dl>
@@ -48,19 +48,15 @@
 <script src="multitone-midi.js"></script>
 <script src="multitone-manager.js"></script>
 <script>
-/* What the Firmware tab may flash (docs/embedding.md): a Multitone stage 1 on multitone.json or a Wishes build on
-   wishes-builds.json, each by its sha256 (this site's own files, read beside the mount: the tabs never wait on them);
-   anything else goes to the +Drive. */
+/* The Firmwares tab sends a firmware to the +Drive only (docs/embedding.md); a Multitone stage 1 (multitone.json, by
+   sha256: read beside the mount, the tabs never wait on it) points to the Installer. */
 (function () {
-  const S1 = new Set(), W = new Map();
-  for (const [url, fill] of [["multitone.json", (b) => S1.add(b.sha256)], ["wishes-builds.json", (b) => W.set(b.sha256, b)]]) {
-    fetch(url, { cache: "no-cache" }).then((r) => (r.ok ? r.json() : [])).then((rows) => rows.forEach(fill)).catch(() => {});
-  }
-  const wname = (sha) => (W.has(sha) ? `the cleared Wishes build v${W.get(sha).version}` : "");
+  const S1 = new Set();
+  fetch("multitone.json", { cache: "no-cache" }).then((r) => (r.ok ? r.json() : [])).then((rows) => rows.forEach((b) => S1.add(b.sha256))).catch(() => {});
   const mgr = MultitoneManager.mount(document.getElementById("manager"), {
     samples: document.getElementById("samplesHold"),
     help: document.getElementById("mgrHelp"),
-    firmware: { stage1: (sha) => S1.has(sha), verify: async (_b, sha) => wname(sha) || false, known: wname },
+    firmware: { stage1: (sha) => S1.has(sha) },
   });
   // Wishes' sample link (its Connect row stays hidden) takes the ports the connection found
   if (mgr.connection) mgr.connection.on((s) => {

@@ -350,7 +350,8 @@
   }
 
   const TEXT = {
-    only: "Only Multitone (stage 1) or a Wishes build can be flashed. Any other firmware (stock, other mods, unknown files) goes to the +Drive: choose Send to the +Drive.",
+    only: "Only Multitone (stage 1) is flashed, with the Installer. Every other firmware, Wishes included, goes to the +Drive.",
+    installer: "Multitone (stage 1): installed with the Installer, not from here.",
     guest: "Multitone is protecting the flash: OS updates are refused while a firmware from the +Drive runs. To replace Multitone itself, switch the DN2 off, hold STOP, switch it on (stock 1.12), then flash.",
     replace: "This replaces Multitone in the DN2's flash. The DN2 will boot this firmware directly: no firmware list, no STOP recovery. Your firmwares on the +Drive stay and come back when you reinstall Multitone. To keep Multitone, choose Send to +Drive.",
     stage1: "Updating Multitone (stage 1).",
@@ -361,16 +362,16 @@
   /** The rules as one function. kind: "stage1" | "wishes" | "other" | null (no file); mt: null (not connected yet),
    *  {present: false} (no 7D 03 INFO answer), {present: true, guest} (INFO answered; guest: booted from a slot);
    *  drive: target (b) offered by the host. -> {flash, drive, target, warning, confirm, why} */
-  function policy(kind, mt, drive = true) {
-    const flashable = kind === "stage1" || kind === "wishes";
+  function policy(kind, mt, drive = true, flash = true) {
+    // (the User, 2026-11-25: "we dont offer to flash wishes, only to drive+") only a stage 1 is flashed, and only where
+    // the host offers Flash (the Installer); a stage 1 is never stored on the +Drive
+    const flashable = flash && kind === "stage1";
     const p = { flash: flashable, drive, target: "flash", warning: "", confirm: kind === "stage1" ? "stage1" : "plain", why: "" };
-    if (kind && !flashable) p.why = "only";
-    if (mt && !mt.present) { p.drive = false; if (drive) p.why = p.why || ""; }
-    if (mt && mt.present) {
-      if (mt.guest) { p.flash = false; p.warning = "guest"; }
-      else if (kind !== "stage1" && flashable) { p.warning = "replace"; p.confirm = "replace"; }
-    }
-    p.target = p.drive && (!flashable || (mt && mt.present)) ? "drive" : "flash";
+    if (kind && !flashable) p.why = kind === "stage1" ? "installer" : "only";
+    if (kind === "stage1") p.drive = false;
+    if (mt && !mt.present) p.drive = false;
+    if (mt && mt.present && mt.guest) { p.flash = false; p.warning = "guest"; }
+    p.target = !flash || (p.drive && (!flashable || (mt && mt.present))) ? "drive" : "flash";
     return p;
   }
 
@@ -427,7 +428,7 @@
    *  the port, confirm(text), log(text). */
   function mount(el, opts = {}) {
     const doc = el.ownerDocument, win = doc.defaultView;
-    const flags = Object.assign({ drive: true }, opts.flags || {});
+    const flags = Object.assign({ drive: true, flash: true }, opts.flags || {});
     const fw = opts.fw || win.MultitoneFw || null;
     const ask = opts.confirm || ((t) => win.confirm(t));
     const plog = opts.log || (() => {});
@@ -453,6 +454,8 @@
     const conn = opts.connection || null;          // a MultitoneMidi connection: it connects; this panel follows it
     if (conn) r("connect").hidden = true;
     if (!driveOffered) r("tDriveBox").hidden = true;
+    const flashOffered = flags.flash !== false;           // false: no Flash target (the manager's Firmwares tab)
+    if (!flashOffered) r("tFlashBox").hidden = true;
 
     async function access() {
       if (S.access) return S.access;
@@ -494,7 +497,7 @@
     }
     const hostBusy = opts.busy || (() => false);         // the host's own use of the port (the manager's jobs)
     const fwBusy = () => !!(S.fwPanel && S.fwPanel.busy) || hostBusy();
-    const rules = () => policy(S.kind, S.mt, driveOffered);
+    const rules = () => policy(S.kind, S.mt, driveOffered, flashOffered);
 
     function draw() {
       const p = rules();
@@ -504,12 +507,13 @@
       r("tDriveBox").classList.toggle("off", !p.drive);
       r("tFlashBox").classList.toggle("off", !p.flash);
       const only = S.unlisted ? TEXT.stage1Unlisted + " " + TEXT.only : TEXT.only;
-      r("why").textContent = !drive && !p.flash && p.why === "only" ? only
+      r("why").textContent = p.why === "installer" ? TEXT.installer
+        : !drive && !p.flash && p.why === "only" ? only
         : S.mt && !S.mt.present && driveOffered ? TEXT.noMultitone : "";
       const warn = p.warning ? TEXT[p.warning] : (!p.flash && p.why === "only" ? only : "");
       r("warn").innerHTML = warn ? `<p class="msg ${p.warning === "guest" ? "err" : "warn"}"><b>Multitone</b>${esc(warn)}</p>` : "";
       if (S.kind === "stage1" && !p.warning) r("warn").innerHTML = `<p class="msg ok"><b>Multitone</b>${esc(TEXT.stage1)}</p>`;
-      r("flash").hidden = drive;
+      r("flash").hidden = drive || !flashOffered;
       r("drive").hidden = !drive;
       const ticked = r("risk").checked;
       r("connect").disabled = S.busy || fwBusy();

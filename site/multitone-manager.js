@@ -19,8 +19,8 @@
  *   instrument  an element the host owns: placed under the tab bar
  *   connection  a MultitoneMidi connection (multitone-midi.js); default: one of its own, at the row's left
  *   storageKey  the localStorage key of the last tab (default "multitone.manager.tab")
- * The Firmwares tab is the shared flasher (multitone-flash.js: pick a .syx; Send to the +Drive, or Flash for a Multitone
- * stage 1 or a cleared Wishes build), with MultitoneFw's slot panel (multitone-fw.js) as its +Drive target; both are
+ * The Firmwares tab is the shared flasher (multitone-flash.js: pick a .syx; Send to the +Drive only, no Flash target: a
+ * Multitone stage 1 points to the Installer), with MultitoneFw's slot panel (multitone-fw.js) as its +Drive target; both are
  * loaded by the page before this script.
  */
 "use strict";

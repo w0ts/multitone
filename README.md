@@ -23,9 +23,9 @@ questions Q1..Q8 are still open.
 | `site/about.html` | the About page (shared w0ts style, teal accent) |
 | `site/manager.html` | the device manager page (firmwares, projects, presets, kits, backups, samples over USB) |
 | `site/installer.html` | the Installer: Multitone built from the user's own stock 1.12, checked, flashed (`multitone-install.js`, `install-worker.js`) |
-| `site/multitone.json`, `site/wishes-builds.json` | what may be flashed: the cleared stage-1 builds and the cleared Wishes builds, by sha256 (empty: nothing) |
+| `site/multitone.json` | what the Installer may flash: the cleared stage-1 builds, by sha256 (empty: nothing). Nothing else is ever flashed: every other firmware, Wishes included, goes to the +Drive |
 | `site/multitone-manager.js`, `site/manager/` | the device manager component |
-| `site/multitone-flash.js` | the flasher component: the manager's Firmwares tab (Flash only for Multitone or a cleared Wishes build; any other .syx to a Multitone slot) |
+| `site/multitone-flash.js` | the flasher component: the Installer's flash (Multitone stage 1 only) and the manager's Firmwares tab (any .syx to a Multitone slot; no Flash) |
 | `site/multitone-midi.js` | the connection component: finds the Digitone II and connects by itself (eject, settings) |
 | `site/protocol.html` | Protocol: what a firmware must do to run as a Multitone guest, the shared data rule (designed), how to check a build |
 | `conformance/` | the conformance kit: `check.py` (a firmware file as a guest), `host.py` (a 7D 03 host against a fake DN2), its tests |

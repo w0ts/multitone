@@ -8,9 +8,9 @@ difference is the builder recipe"):
 |---|---|---|---|
 | connection | `site/multitone-midi.js` | `MultitoneMidi` | finds the Digitone II's ports and connects by itself; an icon to connect/eject, a gear with the port choice |
 | manager | `site/multitone-manager.js` + `site/manager/*.js` + DNX | `MultitoneManager` | the tabs Firmwares, Projects, Presets, Kits, Samples, Backup; the confirm dialog (no WRITE switch: writing is always on) |
-| flasher | `site/multitone-flash.js` | `MultitoneFlash` | a `.syx` to the flash (the OS update; only a Multitone stage 1 or a cleared Wishes build) or to a Multitone slot on the +Drive |
+| flasher | `site/multitone-flash.js` | `MultitoneFlash` | a `.syx` to a Multitone slot on the +Drive, or (the Installer only) a Multitone stage 1 to the flash |
 | slot panel | `site/multitone-fw.js` | `MultitoneFw` | Multitone's slots (the protocol: [protocol-7d03.md](protocol-7d03.md)); the flasher's +Drive target |
-| installer | `site/multitone-install.js` + `site/install-worker.js` | `MultitoneInstall` | builds stage 1 from the user's stock 1.12, checks it, hands it to a flasher |
+| installer | `site/multitone-install.js` + `site/install-worker.js` | `MultitoneInstall` | builds stage 1 from the user's stock 1.12 (picked, or handed over by the host), checks it, hands it to a flasher, reports its state |
 
 Multitone's own site (`scripts/make_site.sh`): `about.html`, `installer.html`, `manager.html`, `protocol.html`. There is no
 flash page: the flasher is the manager's **Firmwares** tab (the tab's id and flag stay `firmware`). Wishes keeps only its
@@ -80,39 +80,53 @@ One manager per page (ids `writeSw`, `mgrState`, `mgrDlg`, `mgrPop`, `mtPanel`, 
     const fl = MultitoneFlash.mount(el, { connection, midi, flags, pick, fw, stage1, verify, known, busy, confirm, log });
     await fl.setImage(bytes, name);   fl.target("drive" | "flash");   fl.state();   fl.busy;   fl.destroy();
 
-**What may be flashed** (the User, 2026-11-25: "we only allow to flash multitone and wishes to flash, other firmware
-must go on drive+"): a Multitone stage 1 whose sha256 is on the host's list (`stage1`; on Multitone's site
-`multitone.json`; the structure is checked too: stock 1.12's MAIN OS and an area with one CODE chunk at 0x47F00000
-starting 'MTKT', no other CODE chunk), or a Wishes build the host clears (`verify`; on Multitone's site
-`wishes-builds.json`, by sha256; Wishes passes its own check). Anything else goes to the +Drive only. An empty list
-refuses everything.
+**What may be flashed** (the User, 2026-11-25: "we dont offer to flash wishes, only to drive+"): a Multitone stage 1
+whose sha256 is on the host's list (`stage1`; on Multitone's site `multitone.json`; the structure is checked too: stock
+1.12's MAIN OS and an area with one CODE chunk at 0x47F00000 starting 'MTKT', no other CODE chunk), and only where the
+host offers Flash (the Installer). Nothing else is ever flashed: a Wishes build and every other firmware go to the
++Drive only, and a stage 1 never goes to the +Drive. An empty list refuses everything. `verify` and `known` only name
+a file the host knows.
 
-**Defaults**: Multitone answers (7D 03 INFO): Send to the +Drive; Flash stays behind the warnings ("This replaces
-Multitone in the DN2's flash…"; for a stage 1 a plain "Updating Multitone (stage 1)."). A firmware from the +Drive runs
-(booted as a guest): "Multitone is protecting the flash…", Flash off. No Multitone: Flash only, Send greyed out.
+**Defaults**: Multitone answers (7D 03 INFO): Send to the +Drive; for a stage 1, Flash with a plain "Updating Multitone
+(stage 1)." A firmware from the +Drive runs (booted as a guest): "Multitone is protecting the flash…", Flash off. No
+Multitone: no +Drive (install Multitone first). Without a Flash target (`flags.flash: false`, the manager's Firmwares
+tab): the +Drive only, and a stage 1 points to the Installer.
 
 | option | default | what |
 |---|---|---|
 | `connection` | none | a `MultitoneMidi`: it connects, the panel follows it, no Connect button of its own |
 | `midi` | `requestMIDIAccess` on Connect | without `connection` |
 | `flags.drive` | `true` | `false` hides Send to the +Drive |
+| `flags.flash` | `true` | `false` hides Flash (the manager's Firmwares tab) |
 | `pick` | `true` | `false` hides the file picker (the host hands the file) |
-| `stage1`, `verify`, `known` | none | what may be flashed (above) |
+| `stage1` | none | the cleared stage-1 builds (above) |
+| `verify`, `known` | none | a name for a file the host knows (never a reason to flash) |
 | `busy` | none | the host's own use of the port |
 
 ## 6. The installer
 
-    MultitoneInstall.mount(el, { flasherEl | flasher, cleared, connection, worker });
+    const ins = MultitoneInstall.mount(el, { flasherEl | flasher, cleared, connection, worker, stock, onState });
+    ins.build();   ins.state();   ins.setInput(bytes, name);   ins.flasher;
 
 Stock 1.12 by sha256 → Pyodide build (`install-worker.js`, the code bundle multitone.json lists; mod list
 `["multitone"]`) → the result's sha256 must be a cleared stage 1's, its sections 2 and 4 byte for byte stock's, a stage
 1 by structure → the flasher. Pending on Multitone's side: `web_bundle.py --multitone` and dn2patch's mod list; until
 then multitone.json is empty and the page says there is no cleared build.
 
+A host that already holds the user's stock 1.12 (the Wishes builder: "install Multitone first") passes it as `stock:
+{bytes, name}`, so the user is not asked twice, and follows `onState({step, ok, text})`: `stock` (the file checked),
+`build` (building, built, stopped), `result` (the stage 1 checked: ok, it is in the flasher), `blocked` (no cleared
+Multitone build: Build stays off). `build()` starts the build as the Build button does. The flash itself stays the
+flasher's, behind its risk box and confirm; the host learns it is done when Multitone answers on the DN2 after its
+restart (7D 03 INFO).
+
 ## 7. Flags for a host before Multitone is released (Wishes)
 
     MultitoneManager.mount(el, { flags: { firmware: false }, samples, link: () => window.WishesLink });
-    const fl = MultitoneFlash.mount(el2, { flags: { drive: false }, pick: false, verify: isTheClearedBuild });
+
+Wishes installs only as a Multitone guest, into a +Drive slot (the User, 2026-11-25: "wishes does not recommend to
+flash multitone. we force it"): its builder sends its build with MultitoneFw (INFO, install, PICK) when Multitone
+answers, and otherwise mounts the installer with the user's stock 1.12 first.
 
 ## 8. Tests
 

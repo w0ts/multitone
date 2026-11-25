@@ -83,10 +83,10 @@ pre { overflow-x: auto; }
     <h2>3 · Submit your firmware to the registry</h2>
     <ol>
       <li>Run the kit on your build (section 4): <code>python3 conformance/check.py BUILD.syx</code> must pass.</li>
-      <li>Fork <a href="https://github.com/w0ts/multitone">w0ts/multitone</a> and add one line to <code>registry/firmwares.txt</code>: the next free number, a 4-letter id, brand, name, your machine-type block, your +Drive sector ranges, your RAM ranges (the format is in the file's header).</li>
+      <li>Fork <a href="https://github.com/w0ts/multitone">w0ts/multitone</a> and add one line to <code>registry/firmwares.txt</code>: the next free number, a 4-letter id, brand, name, your machine-type block, your +Drive sector ranges, your RAM ranges (the format is in the file's header), and your formats to <code>registry/formats.txt</code>. Steps: <code>registry/README.md</code>. Check it yourself: <code>python3 registry/check.py</code>.</li>
       <li>Open a pull request with your firmware's public repository and the kit's output.</li>
-      <li>(coming) The registry check runs on the pull request: no overlap with any other line (machine types, +Drive, RAM). A maintainer merges; numbers are never reused.</li>
-      <li>(coming) Build with your line: the kit's <code>ram</code> check compares your build with your registered ranges.</li>
+      <li>The registry check runs on the pull request: no overlap with any other line (machine types, +Drive, RAM). A maintainer merges; numbers are never reused.</li>
+      <li>Build with your line: <code>python3 conformance/check.py BUILD.syx --registry registry/firmwares.txt</code> compares your build's descriptor with your registered line.</li>
     </ol>
   </section>
 

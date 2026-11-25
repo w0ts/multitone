@@ -7,9 +7,9 @@
  *
  *   node scripts/web_components_check.mjs SITE_URL
  *
- * The flasher: what may be flashed (a Multitone stage 1 or a Wishes build; anything else to the +Drive only) and the
- * defaults (Multitone answers: the +Drive, Flash behind the warnings; a guest runs: Flash refused; no Multitone: Flash
- * only), setImage, flags.drive, pick. The installer: an empty multitone.json says there is no cleared build and keeps
+ * The flasher: what may be flashed (a Multitone stage 1 only; a Wishes build and anything else to the +Drive only) and
+ * the defaults (Multitone answers: the +Drive; a guest runs: Flash refused; no Multitone: no +Drive), setImage,
+ * flags.drive, flags.flash (the Firmwares tab: none), pick. The installer: an empty multitone.json says there is no cleared build and keeps
  * Build off; a file that is not stock 1.12 is refused. The manager: flags.firmware, no Samples without samples, base,
  * show(). Prints one JSON report and exits 1 if a check fails, 2 if there is no Chrome.
  */
@@ -73,8 +73,8 @@ try {
   // the Manager's Firmwares tab: the shared flasher, with a file picker and both targets
   await b.navigate(base + "manager.html");
   await b.click(".mtab[data-panel=firmware]");
-  check("manager.html: the Firmwares tab is the shared flasher (pick a .syx; Flash; Send to the +Drive)", await b.waitFor(
-    "!!document.querySelector('#mtPanel.mfl') && !document.querySelector('#mtPanel [data-r=filebox]').hidden && !document.querySelector('#mtPanel [data-r=tDriveBox]').hidden", 4000));
+  check("manager.html: the Firmwares tab is the shared flasher (pick a .syx; Send to the +Drive; no Flash)", await b.waitFor(
+    "!!document.querySelector('#mtPanel.mfl') && !document.querySelector('#mtPanel [data-r=filebox]').hidden && !document.querySelector('#mtPanel [data-r=tDriveBox]').hidden && document.querySelector('#mtPanel [data-r=tFlashBox]').hidden", 4000));
   check("no global header inside the component", await b.evaluate("!document.querySelector('#mtPanel header, #mtPanel nav')"));
 
   // setImage on a mount of its own (no MIDI asked: nothing connects)
@@ -99,41 +99,37 @@ try {
   const st = (id) => `window['${id}'].state()`;
   const q = (id, sel) => `document.querySelector('#${id} ${sel}')`;
 
+  // (the User, 2026-11-25: "we dont offer to flash wishes, only to drive+") a Wishes build is never flashed
   let s = JSON.parse(await mountFake("fNone", "none", true));
-  check("no Multitone: Flash only, the +Drive greyed out with the install advice",
-    s.mt && !s.mt.present && s.target === "flash" && !s.rules.drive && await b.evaluate(`${q("fNone", "[data-r=tDrive]")}.disabled && /Install Multitone first/.test(${q("fNone", "[data-r=why]")}.textContent)`), JSON.stringify(s));
+  check("no Multitone, a Wishes build: not flashed, no +Drive (install Multitone first)",
+    s.mt && !s.mt.present && !s.rules.flash && !s.rules.drive && await b.evaluate(`${q("fNone", "[data-r=tDrive]")}.disabled
+    && /Only Multitone \\(stage 1\\) is flashed/.test(${q("fNone", "[data-r=why]")}.textContent)`), JSON.stringify(s));
   await b.click("#fNone [data-r=risk]");
-  check("no Multitone, a Wishes build: Flash opens once the DN2 answered and the risks are ticked", await b.evaluate(`!${q("fNone", "[data-r=go]")}.disabled`));
+  check("... and Flash stays off with the risks ticked", await b.evaluate(`${q("fNone", "[data-r=go]")}.disabled`));
 
   s = JSON.parse(await mountFake("fMt", "mt", true));
-  check("Multitone answers: the default is Send to the +Drive", s.mt && s.mt.present && !s.mt.guest && s.target === "drive", JSON.stringify(s));
+  check("Multitone answers, a Wishes build: Send to the +Drive", s.mt && s.mt.present && !s.mt.guest && s.target === "drive" && !s.rules.flash, JSON.stringify(s));
   check("Multitone answers: the slot panel mounts", await b.waitFor(`!!${q("fMt", "[data-r=fwPanel].mtp [data-r=slots]")}`, 3000));
   await b.evaluate(`window.fMt.target('flash')`);
-  const warn = await b.evaluate(`${q("fMt", "[data-r=warn]")}.textContent`);
-  check("Multitone answers, Flash chosen, a Wishes build: the 'replaces Multitone' warning", /This replaces Multitone in the DN2's flash/.test(warn) && /To keep Multitone, choose Send to \+Drive/.test(warn), warn);
-  await b.waitFor("!window.fMt.busy", 5000);                  // (the slot panel reads the slots first)
-  await b.click("#fMt [data-r=risk]");
-  check("... and Flash stays available behind it", await b.waitFor(`!${q("fMt", "[data-r=go]")}.disabled`, 3000));
+  check("... Flash cannot be chosen for it", await b.evaluate(`window.fMt.state().target === 'drive' && ${q("fMt", "[data-r=tFlashBox]")}.classList.contains('off')`));
 
   s = JSON.parse(await mountFake("fGuest", "guest", true));
   await b.evaluate(`window.fGuest.target('flash')`);
   await b.click("#fGuest [data-r=risk]");
-  const gw = await b.evaluate(`${q("fGuest", "[data-r=warn]")}.textContent`);
-  check("a guest runs: 'Multitone is protecting the flash', Flash off", s.mt.guest && /Multitone is protecting the flash/.test(gw) && /hold STOP/.test(gw)
-    && await b.evaluate(`${q("fGuest", "[data-r=go]")}.disabled`), gw);
+  check("a guest runs: Flash off, the +Drive", s.mt.guest && !s.rules.flash && s.target === "drive" && await b.evaluate(`${q("fGuest", "[data-r=go]")}.disabled`), JSON.stringify(s));
 
   s = JSON.parse(await mountFake("fOther", "mt", false));
-  await b.evaluate(`window.fOther.target('flash')`);
-  await b.click("#fOther [data-r=risk]");
-  check("Multitone answers, another firmware: never flashed, the +Drive only", s.kind === "other" && await b.evaluate(`${q("fOther", "[data-r=go]")}.disabled
-    && /Only Multitone \\(stage 1\\) or a Wishes build can be flashed/.test(${q("fOther", "[data-r=warn]")}.textContent)`));
+  check("Multitone answers, another firmware: the +Drive only", s.kind === "other" && !s.rules.flash && s.target === "drive", JSON.stringify(s));
 
   s = JSON.parse(await mountFake("fNoDrive", "mt", true, "{ flags: { drive: false }, pick: false }"));
-  check("flags.drive false: no target (b), Flash; pick false: no file picker", s.target === "flash" && await b.evaluate(`${q("fNoDrive", "[data-r=tDriveBox]")}.hidden
-    && ${q("fNoDrive", "[data-r=filebox]")}.hidden && window.fNoDrive.target('drive') === false`), JSON.stringify(s));
+  check("flags.drive false: no target (b), nothing flashable but a stage 1; pick false: no file picker", s.target === "flash" && await b.evaluate(`${q("fNoDrive", "[data-r=tDriveBox]")}.hidden
+    && ${q("fNoDrive", "[data-r=filebox]")}.hidden && window.fNoDrive.target('drive') === false && ${q("fNoDrive", "[data-r=go]")}.disabled`), JSON.stringify(s));
+
+  s = JSON.parse(await mountFake("fNoFlash", "mt", true, "{ flags: { flash: false } }"));
+  check("flags.flash false (the Firmwares tab): no Flash target, the +Drive", s.target === "drive" && await b.evaluate(`${q("fNoFlash", "[data-r=tFlashBox]")}.hidden && ${q("fNoFlash", "[data-r=flash]")}.hidden`), JSON.stringify(s));
 
   // no flasher still busy (a busy one asks before the page unloads, which would hold the navigation)
-  check("every flasher idle", await b.waitFor("!['fMt', 'fGuest', 'fOther', 'fNone', 'fNoDrive'].some((k) => window[k] && window[k].busy)", 8000));
+  check("every flasher idle", await b.waitFor("!['fMt', 'fGuest', 'fOther', 'fNone', 'fNoDrive', 'fNoFlash'].some((k) => window[k] && window[k].busy)", 8000));
   // the installer: installing Multitone only, its own flasher (no picker, no +Drive)
   await b.navigate(base + "installer.html");
   check("installer: no cleared Multitone build yet, Build off", await b.waitFor(`!!window.multitoneInstaller && /No cleared Multitone build yet/.test(document.querySelector('#installer [data-r=release]').textContent)
@@ -141,6 +137,18 @@ try {
   const sc = await b.evaluate(`(async () => (await window.multitoneInstaller.setStock(new Uint8Array([1, 2, 3]), "x.syx")).join("; "))()`);
   check("installer: a file that is not stock 1.12 is refused", /not Elektron's Digitone II OS 1\.12/.test(sc), sc);
   check("installer: its flasher takes no picked file and has no +Drive target", await b.evaluate("document.querySelector('#flasher [data-r=filebox]').hidden && document.querySelector('#flasher [data-r=tDriveBox]').hidden"));
+  // the host API (the Wishes builder): a stock file handed over at mount, the state reported
+  const api = await b.evaluate(`(async () => {
+    const d = document.createElement('div'); document.querySelector('main').append(d);
+    const fd = document.createElement('div'); document.querySelector('main').append(fd);
+    const seen = [];
+    const ins = MultitoneInstall.mount(d, { flasherEl: fd, cleared: [], stock: { bytes: new Uint8Array([1, 2, 3]), name: 'not-stock.syx' },
+      onState: (s) => seen.push(s.step + ':' + s.ok) });
+    for (let i = 0; i < 40 && !seen.some((x) => x.startsWith('stock:')); i++) await new Promise((r) => setTimeout(r, 50));
+    return { seen, build: ins.build(), state: ins.state(), api: typeof ins.build === 'function' && typeof ins.state === 'function' };
+  })()`);
+  check("installer API: the host's stock file is checked at mount, the state reported; no cleared build: blocked, build() refuses",
+    api.api && api.seen.includes('blocked:false') && api.seen.includes('stock:false') && api.build === false, JSON.stringify(api));
   check("installer: the recovery route is linked", await b.evaluate("!!document.querySelector('a[href=\"https://github.com/w0ts/dn2-wishes/blob/main/docs/flashing.md\"]')"));
 
   // the manager's mount API, on the same page (its modules from the site's root by base)

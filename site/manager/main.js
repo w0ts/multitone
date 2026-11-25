@@ -117,10 +117,13 @@ export function start(opts = {}) {
     const panel = $("mtPanel");
     if (!panel) return;
     if (!opts.fw) { panel.textContent = "The firmware panel did not load."; return; }
-    // the shared flasher (multitone-flash.js): a .syx to the +Drive (the slot panel below it) or, for a Multitone stage 1
-    // or a cleared Wishes build only, to the flash; MIDI is asked for on its Connect
+    // the shared flasher (multitone-flash.js), here with no Flash target: a .syx to the +Drive (the slot panel below
+    // it); a Multitone stage 1 points to the Installer (the User, 2026-11-25: "we dont offer to flash wishes, only to
+    // drive+"); MIDI is asked for on its Connect
     if (opts.flash) {
-      mt = opts.flash.mount(panel, Object.assign({}, opts.firmware, {
+      const fwo = opts.firmware || {};
+      mt = opts.flash.mount(panel, Object.assign({}, fwo, {
+        flags: Object.assign({}, fwo.flags, { flash: false }),
         midi: midiAccess, connection: opts.connection, fw: opts.fw, busy: () => running !== null, log: (text) => say(text),
       }));
       return;

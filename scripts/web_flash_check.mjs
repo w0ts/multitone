@@ -184,21 +184,21 @@ async function synthetic() {
 function rules() {
   const P = F.policy, T = F.TEXT;
   const none = null, noMt = { present: false }, mt = { present: true, guest: false }, guest = { present: true, guest: true };
-  // flash only for a stage 1 or a Wishes build
-  check("rules: a stage 1 or a Wishes build may be flashed", P("stage1", none).flash && P("wishes", none).flash);
-  check("rules: any other file may not be flashed, and goes to the +Drive", !P("other", none).flash && P("other", none).target === "drive" && P("other", none).why === "only");
-  // Multitone detected: Send to the +Drive by default; Flash behind the warnings
-  check("rules: Multitone answers: the default is the +Drive", P("wishes", mt).target === "drive" && P("stage1", mt).target === "drive" && P("other", mt).target === "drive");
-  check("rules: Multitone answers, a Wishes build: Flash stays, behind the 'replaces Multitone' warning",
-    P("wishes", mt).flash && P("wishes", mt).warning === "replace" && P("wishes", mt).confirm === "replace");
-  check("rules: Multitone answers, a stage 1: a plain 'Updating Multitone (stage 1)' confirm", P("stage1", mt).flash && P("stage1", mt).warning === "" && P("stage1", mt).confirm === "stage1");
-  check("rules: a guest runs: Multitone protects the flash", !P("wishes", guest).flash && !P("stage1", guest).flash && P("wishes", guest).warning === "guest");
-  // no Multitone: Flash only, the +Drive greyed out
-  check("rules: no Multitone: Flash only, no +Drive", P("wishes", noMt).target === "flash" && !P("wishes", noMt).drive && P("wishes", noMt).flash);
-  check("rules: no Multitone, another file: nothing (install Multitone)", !P("other", noMt).flash && !P("other", noMt).drive);
-  check("rules: a host without target (b)", !P("other", mt, false).drive && P("wishes", mt, false).target === "flash");
+  // (the User, 2026-11-25: "we dont offer to flash wishes, only to drive+") only a stage 1 is flashed
+  check("rules: only a stage 1 may be flashed", P("stage1", none).flash && !P("wishes", none).flash && !P("other", none).flash);
+  check("rules: a Wishes build and any other file go to the +Drive", P("wishes", mt).target === "drive" && P("other", mt).target === "drive"
+    && P("wishes", none).why === "only" && P("other", none).why === "only");
+  check("rules: a stage 1 is never stored on the +Drive", !P("stage1", mt).drive && !P("stage1", none).drive);
+  check("rules: Multitone answers, a stage 1: Flash, a plain 'Updating Multitone (stage 1)' confirm",
+    P("stage1", mt).flash && P("stage1", mt).target === "flash" && P("stage1", mt).warning === "" && P("stage1", mt).confirm === "stage1");
+  check("rules: a guest runs: Multitone protects the flash", !P("stage1", guest).flash && P("stage1", guest).warning === "guest");
+  check("rules: no Multitone: no +Drive; only a stage 1 flashes", !P("wishes", noMt).drive && !P("wishes", noMt).flash && P("stage1", noMt).flash);
+  check("rules: no Flash target (the Firmwares tab): a stage 1 points to the Installer, the rest to the +Drive",
+    !P("stage1", mt, true, false).flash && P("stage1", mt, true, false).why === "installer"
+    && P("wishes", mt, true, false).target === "drive" && P("other", noMt, true, false).target === "drive");
+  check("rules: a host without target (b)", !P("other", mt, false).drive && P("stage1", mt, false).target === "flash");
   check("rules: the User's texts", /Multitone is protecting the flash: OS updates are refused while a firmware from the \+Drive runs\. To replace Multitone itself, switch the DN2 off, hold STOP, switch it on \(stock 1\.12\), then flash\./.test(T.guest)
-    && /^This replaces Multitone in the DN2's flash\. The DN2 will boot this firmware directly: no firmware list, no STOP recovery\. Your firmwares on the \+Drive stay and come back when you reinstall Multitone\. To keep Multitone, choose Send to \+Drive\.$/.test(T.replace)
+    && /^Only Multitone \(stage 1\) is flashed, with the Installer\. Every other firmware, Wishes included, goes to the \+Drive\.$/.test(T.only)
     && T.stage1 === "Updating Multitone (stage 1).");
 
   // the stage-1 check (multitone-fw.js stage1FromImage) on synthetic images: stock 1.12's length, then an area

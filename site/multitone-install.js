@@ -7,7 +7,10 @@
  *
  *   MultitoneInstall.checkStock(bytes, sha256)                 -> [] or the reasons the input is not stock 1.12
  *   MultitoneInstall.checkResult({stock, result, sha256, cleared})  -> [] or the reasons the result is not flashed
- *   MultitoneInstall.mount(el, {flasher | flasherEl, cleared, worker, midi, confirm})
+ *   MultitoneInstall.mount(el, {flasher | flasherEl, cleared, worker, midi, connection, confirm, stock, onState})
+ *     -> {setInput, setStock, takeResult, build(), state(), flasher}; stock: {bytes, name} given by the host (its own
+ *     stock 1.12, so the user is not asked twice); onState({step, ok, text}) on every change: step "stock" | "build" |
+ *     "result" | "blocked" (no cleared Multitone build: Build stays off)
  * The checks need multitone-fw.js (MultitoneFw) and multitone-flash.js (MultitoneFlash), loaded first.
  */
 "use strict";
@@ -119,13 +122,14 @@
     const newest = cleared[0] || null;
     el.innerHTML = HTML;
     const r = (n) => el.querySelector(`[data-r="${n}"]`);
-    const S = { stock: null, stockOk: false, result: null, building: false, worker: null };
+    const S = { stock: null, stockOk: false, result: null, building: false, worker: null, last: null };
+    const say = (step, ok, text) => { S.last = { step, ok, text }; if (opts.onState) { try { opts.onState(S.last); } catch (_) { /* the host's */ } } };
     const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
     const hex = async (b) => [...new Uint8Array(await win.crypto.subtle.digest("SHA-256", b))].map((x) => x.toString(16).padStart(2, "0")).join("");
     const log = (t) => { const l = r("log"); l.hidden = false; l.textContent += t + "\n"; l.scrollTop = l.scrollHeight; };
     // the page's own flasher (opts.flasher), else one of the installer's own in opts.flasherEl (no picker, no +Drive)
     const flasher = opts.flasher || fl.mount(opts.flasherEl, {
-      midi: opts.midi, connection: opts.connection, pick: false, flags: { drive: false },
+      midi: opts.midi, connection: opts.connection, pick: false, flags: { drive: false, flash: true },
       stage1: (sha) => cleared.some((b) => b.sha256 === sha),
       confirm: opts.confirm,
     });
@@ -146,6 +150,8 @@
       if (c.kind === "stock") { S.stock = got.syx; S.stockOk = true; }
       if (c.kind === "stage1") { S.result = got.syx; await flasher.setImage(got.syx, got.name); }
       draw();
+      say(c.kind === "stage1" ? "result" : "stock", c.kind !== "wrong", c.label);
+      if (c.kind === "stock" && !newest) say("blocked", false, "no cleared Multitone build");
       return c;
     }
     /** (the build input alone: stock 1.12 by sha256) */
@@ -160,6 +166,7 @@
       r("rcheck").className = "note " + (errors.length ? "bad" : "ok");
       r("rcheck").textContent = errors.length ? "not the right file: " + errors.join("; ") : "Multitone stage 1 ✓";
       if (!errors.length) { S.result = bytes; await flasher.setImage(bytes, `Multitone_${(newest && newest.version) || "stage1"}.syx`); }
+      say("result", !errors.length, errors.length ? "not the right file" : "Multitone stage 1 ✓");
       return errors;
     }
     r("choose").onclick = () => r("file").click();
@@ -167,9 +174,10 @@
       const f = r("file").files[0];
       if (f) await setInput(new Uint8Array(await f.arrayBuffer()), f.name);
     };
-    r("build").onclick = () => {
-      if (!newest || !S.stockOk || S.building) return;
+    function build() {
+      if (!newest || !S.stockOk || S.building) return false;
       S.building = true; draw();
+      say("build", true, "building");
       r("bstate").className = "tag"; r("bstate").textContent = "building";
       r("log").textContent = "";
       S.worker = S.worker || new win.Worker(opts.worker || "install-worker.js");
@@ -177,15 +185,20 @@
         const d = e.data;
         if (d.log) { log(d.log); return; }
         S.building = false; draw();
-        if (d.error) { r("bstate").className = "tag err"; r("bstate").textContent = "stopped"; log("stopped: " + d.error); return; }
+        if (d.error) { r("bstate").className = "tag err"; r("bstate").textContent = "stopped"; log("stopped: " + d.error); say("build", false, "stopped"); return; }
         r("bstate").className = "tag accent"; r("bstate").textContent = "built";
+        say("build", true, "built");
         await takeResult(new Uint8Array(d.done));
       };
       S.worker.postMessage({ zip: newest.zip, zipSha: newest.zipSha, modVersion: newest.version, dn2Sha: fw.C.STOCK_112_SHA256,
         stock: S.stock.slice() });
-    };
+      return true;
+    }
+    r("build").onclick = build;
     draw();
-    return { setInput, setStock, takeResult, flasher, RECOVERY_URL };
+    if (!newest) say("blocked", false, "no cleared Multitone build");
+    if (opts.stock && opts.stock.bytes) setInput(opts.stock.bytes, opts.stock.name || "stock.syx");
+    return { setInput, setStock, takeResult, build, state: () => S.last, flasher, RECOVERY_URL };
   }
 
   const api = { checkStock, checkResult, readInput, classify, zipEntries, mount, RECOVERY_URL };

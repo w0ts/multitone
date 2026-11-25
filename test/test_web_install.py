@@ -57,11 +57,12 @@ def _check(stock: pathlib.Path, result: pathlib.Path, listed: bool) -> dict:
 
 
 def test_what_may_be_flashed_and_the_defaults():
-    """only a stage 1 or a Wishes build flashes; Multitone found: the +Drive by default, Flash behind the warnings; a
+    """only a stage 1 flashes (the User, 2026-11-25: "we dont offer to flash wishes, only to drive+"); a Wishes build and
+    any other file go to the +Drive; Multitone found: the +Drive by default; a
     guest: refused; no Multitone: Flash only; the User's texts word for word"""
     names = {c["name"] for c in _node_rules()["checks"]}
-    assert "rules: any other file may not be flashed, and goes to the +Drive" in names
-    assert "rules: no Multitone: Flash only, no +Drive" in names
+    assert "rules: only a stage 1 may be flashed" in names and "rules: a Wishes build and any other file go to the +Drive" in names
+    assert "rules: no Multitone: no +Drive; only a stage 1 flashes" in names
 
 
 def test_the_stage_1_check_on_synthetic_areas():
@@ -91,9 +92,10 @@ def test_stock_and_a_wishes_build_are_not_a_stage_1():
 
 
 def test_the_lists_start_empty():
-    """an empty list refuses everything: no stage 1 and no Wishes build flashes from this site until one is cleared"""
+    """an empty list refuses everything: no stage 1 flashes from this site until one is cleared; nothing else ever does
+    (no list of Wishes builds: Wishes goes to the +Drive only)"""
     assert json.loads((SITE / "multitone.json").read_text()) == []
-    assert json.loads((SITE / "wishes-builds.json").read_text()) == []
+    assert not (SITE / "wishes-builds.json").exists()
 
 
 def _install_check(*files: str) -> dict:

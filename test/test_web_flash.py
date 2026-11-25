@@ -49,7 +49,7 @@ def test_the_flasher_replays_transfers_recorded_update_byte_for_byte():
 
 
 def test_the_panel_never_starts_by_itself():
-    """MIDI only on Connect; Flash only for a stage 1 or a Wishes build (the host's lists), after a device answered, the
+    """MIDI only on Connect; Flash only for a stage 1 (the host's list), after a device answered, the
     risks ticked and a confirm"""
     mod = (SITE / "multitone-flash.js").read_text(encoding="utf-8")
     panel = mod.split("function mount(el, opts = {}) {", 1)[1]

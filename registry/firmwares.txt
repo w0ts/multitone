@@ -1,26 +1,38 @@
-# Multitone firmware registry (PROPOSAL, not agreed; see docs/design.md 2.1-2.3)
+# Multitone firmware registry (docs/design.md 2.1-2.3; how to add a line: registry/README.md)
 #
-# One line per firmware, assigned first-come by pull request, never reused.
-# Fields are separated by " | ":
-#   number          u16, 1..0x3FFF; 0 = stock (never a firmware's own section)
-#   id              4 ASCII letters (shown in the directory and logs)
-#   brand           as in the identity (spec/identity.md)
-#   name            as in the identity
-#   machine types   the block of machine-type numbers the firmware may give its engines (types up to 62)
-#   +Drive ranges   sector ranges, inclusive, hex
-#   RAM ranges      byte address ranges, start inclusive .. end exclusive, hex
+# One line per firmware, assigned first-come by pull request, never reused. Checked by registry/check.py on every
+# pull request (.github/workflows/registry.yml). Fields are separated by " | ":
+#   number          u16, 0..0x3FFF; 0 = Elektron's stock firmware (a stock project carries no section of its own)
+#   id              4 letters or digits, upper case (shown in the directory and logs)
+#   brand           as in the identity (spec/identity.md), up to 16 ASCII characters
+#   name            as in the identity, up to 16 ASCII characters
+#   machine types   the block of machine-type numbers the firmware gives its own engines (0..62), "-" for none
+#   +Drive ranges   sector ranges, both ends included, hex; END = the device's last sector, CEIL = the library
+#                   ceiling ((sectors - 0x200000) rounded down to 0x800, spec/data-rule.md); a top range is
+#                   written from END down, e.g. END-0x3FFFF..END
+#   RAM ranges      byte addresses, start included .. end excluded, hex; "-" for not declared
+#   formats         the +Drive formats it implements besides its own (registry/formats.txt), "-" for none
 #
-# A new line must overlap no other line (machine types, +Drive, RAM). A member's build checks its own
-# declared ranges and types against its line.
+# The check: no two lines share a number, an id or a machine type; no two lines' +Drive ranges overlap on any
+# device size; no member's RAM overlaps the kernel's (MBK1) or lies inside stock's (members may share RAM with each
+# other: one firmware runs at a time). A member's build carries an MTFW descriptor (spec/identity.md) that names its
+# number: conformance/check.py BUILD.syx --registry registry/firmwares.txt checks the build against its line.
 #
-# number | id   | brand    | name   | machine types | +Drive ranges                                    | RAM ranges
-0        | STOK | Elektron | DN2    | 0..17         | 0x000000..0x5D7FFF (slot store, factory buffer) | stock BSS, read per stock version (ends at 0x466b74d0 on 1.11, 0x466b84d0 on 1.12)
-3        | WISH | w0ts     | Wishes | 50..62        | 0x5D8000..0x5FFDFF (less the kernel's part)      | 0x4670c000..0x47800000 (less the kernel's windows)
+# number | id   | brand      | name      | machine types | +Drive ranges                              | RAM ranges              | formats
+0        | STOK | Elektron   | DN2       | 0..4          | 0x000000..0x4D7FFF                          | 0x40000000..0x466B84D0  | MTRO, MTSL, MTWS, DN2W
+1        | MBK1 | w0ts       | Multitone | -             | 0x4D8000..0x5D7FFF, 0x5D8000..0x5EE7FF      | 0x47800000..0x47F10000  | -
+2        | DPAT | De-Pattern | dn2mk2    | 5..49         | 0x600000..0x6FFFFF, 0x700000..CEIL-1        | -                       | -
+3        | WISH | w0ts       | Wishes    | 50..62        | 0x5EE800..0x5FFFFF                          | 0x4670C000..0x47800000  | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2P, DN2B, DN2X, DN2S, DN2F, DN2L
 #
 # Notes
-# - Numbers 1 (MBK1, the kernel itself) and 2 (DPAT, upstream dn2mk2) are held for the lines sketched in
-#   docs/design.md 2.1; they are not entered until agreed. The kernel's proposed part: +Drive 0x5FFE00..0x5FFFFF
-#   plus the image store, RAM 0x476F8000..0x47700000 and 0x47800000..0x47FFFFFF.
-# - Wishes uses 50..55 today; 50..62 is the proposed block.
-# - The ranges come from docs/design.md 2.1/2.3 (Wishes' docs/memory-map.md, v0.69.2). TBD: the stock
-#   machine-type count, and the exact BSS bounds per stock version.
+# - STOK (0): Elektron's slot store 0x000000..0x457FFF and the factory buffer below Multitone's range; its RAM is
+#   the image and BSS of OS 1.12 (1.11's BSS ends earlier, at 0x466B74D0). Stock 1.12 inside Multitone's stage 1
+#   implements the protocol (the reference implementation): it stamps projects and checks them, so it implements
+#   the kernel's formats.
+# - MBK1 (1): the kernel. Its +Drive: the root and the slots (0x4D8000..0x5D7FFF) and the shared per-item records
+#   (0x5D8000..0x5EE7FF, the cells, format DN2W, given by Wishes to the kernel 2026-11-25); its RAM: the staging
+#   window, the kernel, the mark.
+# - DPAT (2): upstream dn2mk2 (De-Pattern/dn2mk2-firmware). Its types today: 5, 8..13, 17, 18..20; 6, 7, 14..16 and
+#   21..49 are its block too. Its library runs from 0x700000 to the ceiling; above the ceiling the device's top is
+#   for registered ranges, top down. Its RAM is not declared here.
+# - WISH (3): Wishes uses 50..56 today. It implements upstream's formats at upstream's places (it is a fork).

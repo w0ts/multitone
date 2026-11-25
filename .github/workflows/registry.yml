@@ -1,0 +1,30 @@
+# The registry's check on every pull request that touches it (registry/README.md: how to add a firmware).
+name: registry
+
+on:
+  pull_request:
+    paths:
+      - "registry/**"
+      - "conformance/**"
+      - ".github/workflows/registry.yml"
+  push:
+    branches: [main]
+    paths:
+      - "registry/**"
+      - "conformance/**"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - name: The registry (no overlap of numbers, ids, machine types, +Drive or RAM; formats inside their owners)
+        run: python3 registry/check.py
+      - name: The kit's own tests (the registry's rules, the descriptor, the 7D 03 protocol)
+        run: python3 -m unittest discover -s conformance/tests -v

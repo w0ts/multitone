@@ -1,0 +1,33 @@
+# Multitone +Drive formats (docs/design.md 2.2; spec/data-rule.md)
+#
+# A +Drive range belongs to a format; a format belongs to one firmware (its owner, a number in firmwares.txt), who
+# alone changes its layout. A firmware writes only stock's store (through stock's own code), its own formats and the
+# formats its line implements. Fields are separated by " | ":
+#   format          its id: the 4-character magic it carries on the +Drive, then "-" and a suffix when two formats
+#                   share a magic (the check refuses a duplicate id)
+#   owner           the owner's number
+#   +Drive ranges   sector ranges, both ends included (END and CEIL as in firmwares.txt); inside the owner's ranges
+#   what            a few words, and where it is described
+#
+# format  | owner | +Drive ranges                               | what
+MTRO      | 1     | 0x4D8000..0x4D8000                          | the root: the pick, pending, tries (docs/protocol-7d03.md)
+MTWS      | 1     | 0x4D8001..0x4D8001                          | the working-state stamp: who last wrote the working project (spec/envelope.md)
+MTSL      | 1     | 0x4DC000..0x5D7FFF                          | 63 slots of 8 MiB, each a firmware (docs/protocol-7d03.md)
+DN2W      | 1     | 0x5D8000..0x5EE7FF                          | the shared per-item records, one cell a record (spec/envelope.md)
+DN7S      | 3     | 0x5EE800..0x5EF000                          | stock 1.12's DSP program for SAFE MODE (Wishes docs/safe-mode-stock-dsp.md)
+DN2I      | 3     | 0x5FF000..0x5FF101                          | the per-track inserts (Wishes docs/inserts.md)
+DN2M      | 3     | 0x5FF102..0x5FF102                          | the inserts' move mark
+DN7C      | 3     | 0x5FF200..0x5FFA00                          | the decoded DSP program's copy (Wishes docs/lzma7.md)
+DN2B-SM   | 3     | 0x5FFB00..0x5FFB00                          | SAFE MODE's boot record (magic DN2B, as the bank lists'; Wishes docs/safe-mode.md)
+DN2V      | 3     | 0x5FFC00..0x5FFC00                          | Wishes' move record (Wishes csrc/include/dmove.h)
+WSET      | 3     | 0x5FFD00..0x5FFD00                          | Wishes' own settings (Wishes docs/jump.md)
+DN2Q      | 2     | 0x600000..0x6C8000                          | the sample pool's image
+DN2J      | 2     | 0x6D0000..0x6D0001                          | the per-project pools' superblock
+DN2K      | 2     | 0x6D0100..0x6E02FF                          | the per-project pool lists
+DN2T      | 2     | 0x6E0400..0x6E04FF                          | microtuning
+DN2P      | 2     | 0x6E0500..0x6E05FF                          | PERFORM
+DN2B      | 2     | 0x6E0600..0x6EEDFF, 0x6F0800..0x6FEFFF      | the PROJECT RAM banks' lists
+DN2X      | 2     | 0x6F0000..0x6F0700                          | the library's index extension
+DN2S      | 2     | 0x6FF000..0x6FF000                          | upstream's settings (DIRECT JUMP)
+DN2F      | 2     | 0x6FF800..0x6FF804                          | the library's folders 64..127
+DN2L      | 2     | 0x700000..CEIL-1                            | the sample library, first-fit up to the ceiling

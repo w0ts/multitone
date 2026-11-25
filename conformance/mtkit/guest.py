@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import struct
 from dataclasses import dataclass
+from typing import Callable
 
 from . import slot as sl
 from .depack import IMAGE, IMG_MAX, IMG_MIN, depack, main_os
@@ -200,7 +201,9 @@ def check_extras(img: bytes) -> list[Result]:
     ]
 
 
-def run(raw: bytes, stock_raw: bytes | None = None) -> list[Result]:
+def run(raw: bytes, stock_raw: bytes | None = None,
+        more: Callable[[bytes], list[Result]] | None = None) -> list[Result]:
+    """every check on a firmware file; MORE(image) adds checks on the unpacked MAIN OS (e.g. member.check_registry)"""
     fw = Firmware(raw)
     out = check_file(fw)
     if fw.cont is None:
@@ -218,4 +221,6 @@ def run(raw: bytes, stock_raw: bytes | None = None) -> list[Result]:
         out += check_stock(fw.image, stock_raw)
     else:
         out.append(Result(INFO, "startup", "start-up not compared: give --stock Digitone_II_OS1.12.syx"))
+    if more is not None:
+        out += more(fw.image)
     return out + check_extras(fw.image)

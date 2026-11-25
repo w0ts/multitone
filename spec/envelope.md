@@ -59,7 +59,8 @@ written whole, once, and never rewritten while a link may name it.
 | 6 | 2 | the record's length |
 | 8 | 4 | h0 |
 | 12 | 4 | h1 |
-| 16 | 4 | 0 |
+| 16 | 3 | 0 |
+| 19 | 1 | the spelling: 2 = an envelope (link version 2); 0 or 1 = section 3 alone (version 1). Lets a reader with no link (an erase's look) tell them apart |
 | 20 | 488 | the record, then zeros |
 | 508 | 4 | check: `a = 1, b = 0; for each byte of 0..507: a += byte, b += a` (u32 wrap), then `(b << 16 ^ a) ^ 0x57495348` |
 

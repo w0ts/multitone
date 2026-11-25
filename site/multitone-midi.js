@@ -28,7 +28,7 @@
   function mount(el, opts = {}) {
     const doc = el.ownerDocument, win = doc.defaultView, nav = win.navigator;
     const key = opts.storageKey || "multitone.midi.auto", portKey = key + ".port";
-    const match = opts.match || /Digitone II/i;
+    const match = opts.match || /Digitone (II|OB)\b/i;   // Overbridge's port ("Digitone OB") is a MIDI port too
     const id = "mcPop" + (++count);
     if (!doc.getElementById("multitone-midi-css")) {
       const st = doc.createElement("style"); st.id = "multitone-midi-css"; st.textContent = CSS; doc.head.appendChild(st);
@@ -61,9 +61,15 @@
       sel.value = String(k);
       return list[k] || null;
     }
-    async function attach() {
+    let attaching = null;          // one attach at a time: opening a port fires a statechange (Chrome), which must not start another
+    function attach() {
+      if (!attaching) attaching = attachOnce().finally(() => { attaching = null; });
+      return attaching;
+    }
+    async function attachOnce() {
       const list = pairs(), pick = fillChoice(list);
       if (!pick) { say("waiting"); return false; }
+      if (S.input === pick.input && S.output === pick.output) return true;      // the same pair: nothing to tell anyone
       try { await pick.output.open(); await pick.input.open(); } catch (e) { say("port busy", true); return false; }
       S.input = pick.input; S.output = pick.output;
       say(""); paint(); emit();
@@ -76,6 +82,7 @@
       if (was) emit();
     }
     function onState() {
+      if (attaching) return;                                  // (a port of ours opening)
       if (S.input && !pairs().some((p) => p.input === S.input)) { drop("waiting"); }
       if (!S.input && S.auto) attach();
       else fillChoice(pairs());

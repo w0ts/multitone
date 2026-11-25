@@ -390,7 +390,7 @@
     const clearT = o.clearTimeout || ((t) => clearTimeout(t));
     const log = o.log || (() => {});
     const progress = o.progress || (() => {});
-    let seq = 0, pending = null, aborted = false;
+    let seq = (Math.random() * 0xFFFF) | 0, pending = null, aborted = false;   // ids from a random start (pages on one DN2)
 
     function settle(ok, v) {
       const p = pending; if (!p) return;
@@ -611,7 +611,7 @@
 
     /** the one Digitone II's ports; our listener on its input */
     function ports() {
-      const dn2 = (m) => [...m.values()].filter((p) => /Digitone II/i.test(p.name || "") && p.state === "connected");
+      const dn2 = (m) => [...m.values()].filter((p) => /Digitone (II|OB)\b/i.test(p.name || "") && p.state === "connected");
       const ins = dn2(midi.inputs), outs = dn2(midi.outputs);
       if (ins.length !== 1 || outs.length !== 1) return false;
       if (S.input !== ins[0]) {

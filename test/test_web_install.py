@@ -94,3 +94,30 @@ def test_the_lists_start_empty():
     """an empty list refuses everything: no stage 1 and no Wishes build flashes from this site until one is cleared"""
     assert json.loads((SITE / "multitone.json").read_text()) == []
     assert json.loads((SITE / "wishes-builds.json").read_text()) == []
+
+
+def _install_check(*files: str) -> dict:
+    if not shutil.which("node"):
+        pytest.skip("no node")
+    r = subprocess.run(["node", str(ROOT / "scripts" / "web_install_check.mjs"), *files], capture_output=True, text=True, timeout=180, check=False)
+    rep = json.loads(r.stdout)
+    bad = [f"{c['name']}: {c['detail']}" for c in rep["checks"] if not c["ok"]]
+    assert r.returncode == 0 and not bad, "\n".join(bad) or r.stderr
+    return rep
+
+
+def test_the_input_zip_rules():
+    """a .zip with exactly one .syx (stored or deflated, CRC checked, __MACOSX ignored); two, none, a bad CRC: refused"""
+    names = {c["name"] for c in _install_check()["checks"]}
+    assert "zip: two .syx: refused" in names and "zip: a CRC that differs: refused" in names
+
+
+def test_the_input_is_the_right_file_as_syx_and_zip():
+    """stock 1.12 (its .syx, Elektron's own zip) and a listed stage 1 (.syx, .zip) are taken; an unlisted stage 1 and
+    a Wishes build are not the right file"""
+    stock, stage1, wishes = _files("DN2_OS112", "MT_STAGE1_SYX", "WEB_FLASH_SYX")
+    dist = os.environ.get("DN2_OS112_ZIP") or str(stock.with_name("Digitone_II_OS1.12_dist.zip"))
+    if not pathlib.Path(dist).is_file():
+        pytest.skip("needs Elektron's Digitone_II_OS1.12_dist.zip beside DN2_OS112 (or DN2_OS112_ZIP)")
+    rep = _install_check(str(stock), dist, str(stage1), str(wishes))
+    assert rep.get("files") and len(rep["checks"]) >= 15

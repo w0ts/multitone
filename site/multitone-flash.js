@@ -207,7 +207,7 @@
     const clearT = o.clearTimeout || ((t) => clearTimeout(t));
     const log = o.log || (() => {});
     const progress = o.progress || (() => {});
-    let counter = 0;
+    let counter = (Math.random() * 0xFFFF) | 0;      // ids from a random start: pages on one DN2 never share them
     const nextSeq = o.seq || (() => { counter = (counter + 1) & 0xFFFF; return counter; });
     const feed = assembler();
     let pending = null;        // {seq, op, resolve, reject, timer}
@@ -378,6 +378,7 @@
   //    setImage), then one of two targets. (a) Flash: the stock OS update above, only for Multitone's stage 1 or a
   //    Wishes build. (b) Send to the +Drive: Multitone's firmware receiver (multitone-fw.js, its own panel, mounted
   //    inside this one), into a slot. The host gives the MIDI access, the page header and the style.
+  const DN2_PORT = /Digitone (II|OB)\b/i;              // the Digitone II's MIDI ports, Overbridge's ("Digitone OB") included
   const PANEL_CSS = `
 .mfl p { margin: var(--sp-2, 8px) 0 0; }
 .mfl .mfl-file { display: grid; grid-template-columns: 1fr auto; gap: var(--sp-1, 4px) var(--sp-3, 12px); align-items: center; background: var(--bg);
@@ -407,7 +408,7 @@
 <p class="note" data-r="why"></p>
 <div data-r="flash">
  <div class="mfl-warn" data-r="warn"></div>
- <div class="checks"><label class="check" title="The +Drive and the projects are backed up.&#10;Stable power: the DN2 on its own power supply, the computer on mains or charged, set not to sleep.&#10;Elektron Transfer, Overbridge and every other MIDI program are closed (they share the port).&#10;A DIN MIDI cable and Elektron's stock OS 1.12 .syx are at hand (the recovery route if the new OS does not start).&#10;I will answer UPGRADE OS NOW? on the DN2 myself, and leave the cable and this tab alone until it has restarted."><input type="checkbox" data-r="risk"> I understand the risks</label></div>
+ <div class="checks"><label class="check" title="The +Drive and the projects are backed up.&#10;Stable power: the DN2 on its own power supply, the computer on mains or charged, set not to sleep.&#10;A DIN MIDI cable and Elektron's stock OS 1.12 .syx are at hand (the recovery route if the new OS does not start).&#10;I will answer UPGRADE OS NOW? on the DN2 myself, and leave the cable and this tab alone until it has restarted."><input type="checkbox" data-r="risk"> I understand the risks</label></div>
  <div class="row"><button type="button" class="primary" data-r="go" disabled>Flash…</button><button type="button" data-r="abort" disabled>Abort</button><span class="tag" data-r="state"></span></div>
  <div class="mfl-bar" data-r="bar" hidden><b>sent</b><div class="mfl-track"><div class="mfl-fill" data-r="fill"></div></div><span class="mfl-fig" data-r="fig"></span></div>
  <div class="mfl-msg" data-r="msg"></div>
@@ -470,9 +471,9 @@
         S.output = output;
         return "";
       }
-      const dn2 = (m) => [...m.values()].filter((p) => /Digitone II/i.test(p.name || "") && p.state === "connected");
+      const dn2 = (m) => [...m.values()].filter((p) => DN2_PORT.test(p.name || "") && p.state === "connected");
       const ins = dn2(a.inputs), outs = dn2(a.outputs);
-      if (ins.length !== 1 || outs.length !== 1) return `Found ${ins.length} Digitone II input(s) and ${outs.length} output(s). Connect exactly one Digitone II by USB (USB CONFIG: USB MIDI or Overbridge) and close other MIDI programs.`;
+      if (ins.length !== 1 || outs.length !== 1) return `${ins.length} Digitone input(s), ${outs.length} output(s)`;
       if (S.input !== ins[0]) {
         if (S.input) S.input.removeEventListener("midimessage", onMessage);
         S.input = ins[0];
@@ -596,14 +597,22 @@
       S.input.addEventListener("midimessage", listen);
       try { return { guest: !!(await m.info(1)).bootedAsGuest }; } catch (_) { return null; } finally { S.input.removeEventListener("midimessage", listen); }
     }
-    async function connect() {
+    let connecting = null;                           // one connect at a time: a second request waits for the first
+    function connect() {
+      if (!connecting) connecting = connectOnce().finally(() => { connecting = null; });
+      return connecting;
+    }
+    async function connectOnce() {
       if (S.busy || fwBusy()) return;
       msg("", ""); S.dev = null; S.mt = null; r("mt").textContent = ""; dev("", "connecting");
       let a;
       try { a = await access(); } catch (e) { dev("err", "no MIDI access"); msg("err", "The browser refused MIDI access with SysEx: " + esc(e && e.message || e) + ". Allow it for this site and try again."); draw(); return; }
       const why = ports(a);
       if (why) { dev("err", "no single Digitone II"); msg("err", esc(why)); draw(); return; }
-      S.flasher = createFlasher({ send: (b) => S.output.send(b), log, progress });
+      if (!S.flasher || S.flasherPort !== S.output) {   // one session a port: its outstanding request keeps its reply
+        S.flasher = createFlasher({ send: (b) => S.output.send(b), log, progress });
+        S.flasherPort = S.output;
+      }
       try {
         const d = await S.flasher.probe();
         S.dev = d;
@@ -612,7 +621,7 @@
         if (!d.ok) msg("err", "Not flashed from here: " + esc(d.errors.join("; ")) + ".");
       } catch (e) {
         dev("err", "no answer");
-        msg("err", "The Digitone II did not answer Ping/SoftwareVersion (" + esc(e.message) + "). Is Transfer or Overbridge still open? If not, quit the browser completely and reopen this page.");
+        msg("err", "No answer: " + esc(e.message));
       }
       const mt = await multitone();
       S.mt = mt ? { present: true, guest: mt.guest } : { present: false };
@@ -671,7 +680,7 @@
       el.innerHTML = ""; el.classList.remove("mfl");
     }
     draw();
-    return { setImage, target, connect, destroy, state: () => ({ kind: S.kind, mt: S.mt, target: S.target, rules: rules() }),
+    return { setImage, target, connect, destroy, state: () => ({ kind: S.kind, mt: S.mt, target: S.target, rules: rules(), dev: !!(S.dev && S.dev.ok) }),
       get busy() { return S.busy || fwBusy(); } };
   }
 

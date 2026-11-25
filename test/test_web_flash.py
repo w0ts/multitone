@@ -59,7 +59,7 @@ def test_the_panel_never_starts_by_itself():
     assert go.index("!p.flash") < go.index("ask(") < go.index(".flash(")
     assert "await opts.verify(S.bytes, sha)" in panel and "stage1Of(fw, S.bytes, sha, opts.stage1)" in panel
     assert "!(S.dev && S.dev.ok) || !ticked" in panel
-    for tick in ("+Drive", "Stable power", "Transfer, Overbridge", "DIN MIDI cable", "UPGRADE OS NOW?"):
+    for tick in ("+Drive", "Stable power", "DIN MIDI cable", "UPGRADE OS NOW?"):
         assert tick in mod.split('data-r="risk"', 1)[0].rsplit("<label", 1)[1], tick
 
 
@@ -90,3 +90,15 @@ def test_the_site_carries_the_flasher(tmp_path):
     assert "flasherEl: document.getElementById(\"flasher\")" in inst
     assert not (out / "flash.html").exists() and not (out / "install.html").exists()
     assert (out / "multitone.json").read_text().strip() == "[]"             # no cleared stage 1 yet: nothing flashes as one
+
+
+def test_no_blame_on_overbridge():
+    """the User, 2026-11-25: "midi works in overbridge": no component tells the user to close it, ports named
+    "Digitone OB" are the Digitone's"""
+    for f in [*SITE.glob("*.js"), *SITE.glob("*.html"), *(SITE / "manager").glob("*.js"), SITE / "parts" / "wishes-samples.html"]:
+        text = f.read_text(encoding="utf-8")
+        for line in text.splitlines():
+            if "Overbridge" in line:
+                assert "Digitone OB" in line, f"{f.name}: {line.strip()[:120]}"
+    mod = (SITE / "multitone-midi.js").read_text()
+    assert "/Digitone (II|OB)\\b/i" in mod

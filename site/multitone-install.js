@@ -46,11 +46,62 @@
     return errors;
   }
 
+
+  // -- the input: a .syx, or the published .zip holding exactly one (the User, 2026-11-25: "accept zip and sysex and
+  //    validate it is the correct one") --
+  const u16 = (b, i) => b[i] | (b[i + 1] << 8);
+  const u32 = (b, i) => (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0;
+  /** a zip's entries from its central directory: [{name, method, crc, size, packed, local}] */
+  function zipEntries(z) {
+    let e = -1;
+    for (let i = z.length - 22; i >= Math.max(0, z.length - 22 - 65535); i--) if (u32(z, i) === 0x06054B50) { e = i; break; }
+    if (e < 0) throw new Error("not a zip");
+    const n = u16(z, e + 10), out = [];
+    let at = u32(z, e + 16);
+    for (let k = 0; k < n; k++) {
+      if (u32(z, at) !== 0x02014B50) throw new Error("a damaged zip");
+      const nl = u16(z, at + 28), xl = u16(z, at + 30), cl = u16(z, at + 32);
+      out.push({ name: new TextDecoder().decode(z.subarray(at + 46, at + 46 + nl)), method: u16(z, at + 10), crc: u32(z, at + 16),
+        packed: u32(z, at + 20), size: u32(z, at + 24), local: u32(z, at + 42) });
+      at += 46 + nl + xl + cl;
+    }
+    return out;
+  }
+  const isSyx = (name) => /\.syx$/i.test(name) && !/(^|\/)__MACOSX\//.test(name) && !/(^|\/)\._/.test(name);
+  /** NAME, BYTES (a .syx or a .zip) -> {name, syx} (the zip's one .syx, its CRC checked); throws "not the right file" reasons */
+  async function readInput(name, bytes) {
+    if (!/\.zip$/i.test(name) && !(bytes.length > 4 && u32(bytes, 0) === 0x04034B50)) return { name, syx: bytes };
+    const syx = zipEntries(bytes).filter((x) => isSyx(x.name));
+    if (syx.length !== 1) throw new Error(syx.length ? "more than one .syx in the zip" : "no .syx in the zip");
+    const x = syx[0], lo = x.local;
+    if (u32(bytes, lo) !== 0x04034B50) throw new Error("a damaged zip");
+    const data = bytes.subarray(lo + 30 + u16(bytes, lo + 26) + u16(bytes, lo + 28), lo + 30 + u16(bytes, lo + 26) + u16(bytes, lo + 28) + x.packed);
+    let out;
+    if (x.method === 0) out = data.slice();
+    else if (x.method === 8) {
+      const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+      out = new Uint8Array(await new Response(stream).arrayBuffer());
+    } else throw new Error("a zip method this page does not read");
+    const fw = mods().fw;
+    if (out.length !== x.size || fw.crc32(out) !== x.crc) throw new Error("a damaged zip");
+    return { name: x.name.split("/").pop(), syx: out };
+  }
+  /** SYX (its SHA256) -> {kind: "stock" | "stage1" | "wrong", label, row}: stock 1.12 by sha256; a Multitone stage 1 by
+   *  structure AND sha256 on CLEARED (multitone.json's rows); anything else is not the right file */
+  function classify(syx, sha, cleared) {
+    const { fw } = mods();
+    if (sha === fw.C.STOCK_112_SHA256) return { kind: "stock", label: "stock 1.12 ✓" };
+    const row = (cleared || []).find((b) => b.sha256 === sha);
+    const c = fw.checkFirmware(syx);
+    if (row && c.bytes && fw.stage1Info(c.bytes).ok) return { kind: "stage1", label: `Multitone stage 1 ${row.version || ""} ✓`.replace("  ", " "), row };
+    return { kind: "wrong", label: "not the right file" };
+  }
+
   const HTML = `
 <ol class="steps">
- <li><b>Stock OS 1.12</b> <span class="mono">.syx</span>
-  <div class="row"><button type="button" data-r="choose">Choose…</button><span class="note" data-r="sname">not chosen</span></div>
-  <p class="note" data-r="scheck"></p><input type="file" accept=".syx" data-r="file" hidden></li>
+ <li><b>Stock OS 1.12 or Multitone</b> <span class="mono">.syx .zip</span>
+  <div class="row"><button type="button" data-r="choose">Choose…</button><span class="note" data-r="sname">not chosen</span><span class="tag" data-r="scheck"></span></div>
+  <input type="file" accept=".syx,.zip" data-r="file" hidden></li>
  <li><b>Build</b>
   <div class="row"><button type="button" class="primary" data-r="build" disabled>Build</button><span class="tag" data-r="bstate"></span></div>
   <p class="note" data-r="release"></p>
@@ -83,30 +134,38 @@
       : "<b>No cleared Multitone build yet.</b>";
     const draw = () => { r("build").disabled = !newest || !S.stockOk || S.building; r("choose").disabled = S.building; };
 
-    async function setStock(bytes, name) {
-      S.stock = bytes; S.result = null;
-      r("sname").textContent = `${name} · ${bytes.length.toLocaleString("en-US")} bytes`;
-      const errors = checkStock(bytes, await hex(bytes));
-      S.stockOk = !errors.length;
-      r("scheck").className = "note " + (S.stockOk ? "ok" : "bad");
-      r("scheck").textContent = S.stockOk ? "Elektron's Digitone II OS 1.12: checked (sha256)." : "Not used: " + errors.join("; ") + ".";
+    /** a picked .syx or .zip: stock 1.12 (Build opens), a cleared stage 1 (straight to the flasher), or not the right file */
+    async function setInput(bytes, name) {
+      S.stock = null; S.stockOk = false; S.result = null;
+      r("sname").textContent = name;
+      let got;
+      try { got = await readInput(name, bytes); } catch (e) { got = null; }
+      const c = got ? classify(got.syx, await hex(got.syx), cleared) : { kind: "wrong", label: "not the right file" };
+      r("scheck").className = "tag " + (c.kind === "wrong" ? "err" : "accent");
+      r("scheck").textContent = c.label;
+      if (c.kind === "stock") { S.stock = got.syx; S.stockOk = true; }
+      if (c.kind === "stage1") { S.result = got.syx; await flasher.setImage(got.syx, got.name); }
       draw();
-      return errors;
+      return c;
+    }
+    /** (the build input alone: stock 1.12 by sha256) */
+    async function setStock(bytes, name) {
+      const c = await setInput(bytes, name);
+      return c.kind === "stock" ? [] : ["this is not Elektron's Digitone II OS 1.12 file"];
     }
     /** checks 2 and 3 on a built file; when they pass, the flasher gets it */
     async function takeResult(bytes) {
       const sha = await hex(bytes);
       const errors = checkResult({ stock: S.stock, result: bytes, sha256: sha, cleared });
       r("rcheck").className = "note " + (errors.length ? "bad" : "ok");
-      r("rcheck").textContent = errors.length ? "Not flashed: " + errors.join("; ") + "."
-        : "Built: the cleared Multitone file (sha256), a stage 1, bootstrap and updater untouched. Flash it below.";
+      r("rcheck").textContent = errors.length ? "not the right file: " + errors.join("; ") : "Multitone stage 1 ✓";
       if (!errors.length) { S.result = bytes; await flasher.setImage(bytes, `Multitone_${(newest && newest.version) || "stage1"}.syx`); }
       return errors;
     }
     r("choose").onclick = () => r("file").click();
     r("file").onchange = async () => {
       const f = r("file").files[0];
-      if (f) await setStock(new Uint8Array(await f.arrayBuffer()), f.name);
+      if (f) await setInput(new Uint8Array(await f.arrayBuffer()), f.name);
     };
     r("build").onclick = () => {
       if (!newest || !S.stockOk || S.building) return;
@@ -126,10 +185,10 @@
         stock: S.stock.slice() });
     };
     draw();
-    return { setStock, takeResult, flasher, RECOVERY_URL };
+    return { setInput, setStock, takeResult, flasher, RECOVERY_URL };
   }
 
-  const api = { checkStock, checkResult, mount, RECOVERY_URL };
+  const api = { checkStock, checkResult, readInput, classify, zipEntries, mount, RECOVERY_URL };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.MultitoneInstall = api;
 })(typeof self !== "undefined" ? self : this);

@@ -609,7 +609,7 @@ if (typeof module !== "undefined") module.exports = DN2;
       const go = (left) => {
         seq = ((seq + 1) & 0xFFFF) || 1;
         const s = seq;
-        const timer = setTimeout(() => { waiting = null; left > 1 ? go(left - 1) : reject(new Error("no answer from the instrument (USB CONFIG: USB MIDI or Overbridge?)")); }, timeout);
+        const timer = setTimeout(() => { waiting = null; left > 1 ? go(left - 1) : reject(new Error("no answer from the instrument")); }, timeout);
         waiting = { seq: s, cmd, timer, resolve: r => r.status ? reject(new Error(`command ${cmd}: ${["ok", "refused", "unknown command", "the +Drive refused the write"][r.status] || r.status}`)) : resolve(r) };
         out.send(DN2.request(s, cmd, payload));
       };

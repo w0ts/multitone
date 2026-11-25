@@ -56,6 +56,8 @@ TRIMS = (
     (r'out = midi\.outputs\.get\(\$\("outSel"\)\.value\); inp = midi\.inputs\.get\(\$\("inSel"\)\.value\);',
      'const mp = window.MultitoneMidiPorts ? window.MultitoneMidiPorts() : null; '
      'out = midi.outputs.get(mp ? mp.out : $("outSel").value); inp = midi.inputs.get(mp ? mp.in : $("inSel").value);'),
+    # no blame on Overbridge (the User, 2026-11-25: "midi works in overbridge")
+    (r'no answer from the instrument \(USB CONFIG: USB MIDI or Overbridge\?\)', 'no answer from the instrument'),
     (r'  if \(navigator\.requestMIDIAccess\) navigator\.requestMIDIAccess\(\{ sysex: true \}\)\.then\(m => \{ midi = m; m\.onstatechange = fillPorts; fillPorts\(\); \}\)\.catch\(\(\) => \{\}\);\n  else \{',
      '  if (!navigator.requestMIDIAccess) {'),
 )

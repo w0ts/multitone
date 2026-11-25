@@ -3,7 +3,7 @@
  *
  *   MultitoneManager.mount(el, { base, flags, samples, link, midi, firmware, storageKey }) -> { show(name), tabs }
  *
- * A plain script, on purpose: it builds the tab bar, the panels, the WRITE switch and the dialog inside EL and
+ * A plain script, on purpose: it builds the tab bar, the panels and the confirm dialog inside EL and
  * switches the tabs itself, synchronously, before any module loads. The tabs' contents come from manager/main.js
  * (an ES module, loaded beside: it fills a panel on the "manager-tab" event) and DNX behind it; when either is slow
  * or fails, the tabs still switch (2026-11-25, the User: "none of the tabs work": the tab code once sat behind the
@@ -26,7 +26,7 @@
 "use strict";
 (function (root) {
   const TABS = [["firmware", "Firmwares"], ["projects", "Projects"], ["presets", "Presets"], ["kits", "Kits"],
-    ["backup", "Backup"], ["samples", "Samples"]];
+    ["samples", "Samples"], ["backup", "Backup"]];
   const DNX_TABS = ["projects", "presets", "kits", "backup"];
   const here = root.document && root.document.currentScript ? new URL(".", root.document.currentScript.src).href : "";
   const CSS = `
@@ -36,11 +36,6 @@
 .mgr .mbar .spacer { flex: 1; }
 .mgr nav.mtabs a { color: var(--accent-text); text-decoration: none; cursor: pointer; } .mgr nav.mtabs a:hover { text-decoration: underline; }
 .mgr nav.mtabs a[aria-current="page"] { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
-.mgr .wswitch { flex-direction: row; align-items: center; gap: var(--sp-2); padding: var(--sp-1) var(--sp-3); min-height: var(--ctl-h);
-  border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--panel); color: var(--ink); font-size: var(--fs-2); font-weight: 600; cursor: pointer; }
-body.writing { box-shadow: inset 0 0 0 4px var(--err); }
-body.writing .mgr .wswitch { border-color: var(--err); color: var(--err); background: var(--err-soft); }
-.mgr .wswitch input { accent-color: var(--err); }
 .mgr #mgrState:empty { display: none; }
 .mgr .banks .bankbtn { min-width: 2.6em; font-family: var(--font-mono); }
 .mgr .slot { font-family: var(--font-mono); }
@@ -69,7 +64,6 @@ body.writing .mgr .wswitch { border-color: var(--err); color: var(--err); backgr
     <span class="spacer"></span>
     <nav class="mtabs" role="tablist" aria-label="Manager">${tabs.map(([n, label]) =>
       `<a href="#${n}" class="mtab" role="tab" data-panel="${n}" aria-selected="false">${label}</a>`).join("")}</nav>
-    <label class="check wswitch" title="Nothing is written to the instrument while this is off"><input type="checkbox" id="writeSw"> WRITE</label>
   </div>
   <p id="mgrState" class="note"></p>
   ${tabs.map(([n]) => `<div class="mpanel" id="p-${n}" hidden>${n === "firmware" ? '<section><div id="mtPanel"></div></section>'
@@ -100,8 +94,6 @@ body.writing .mgr .wswitch { border-color: var(--err); color: var(--err); backgr
       return true;
     }
     for (const b of el.querySelectorAll(".mtab")) b.addEventListener("click", (e) => { e.preventDefault(); show(b.dataset.panel); });
-    // the WRITE switch's red edge round the page, here (DNX's own gate follows it in manager/main.js)
-    el.querySelector("#writeSw").addEventListener("change", (e) => doc.body.classList.toggle("writing", e.target.checked));
     let saved = null;
     try { saved = win.localStorage.getItem(key); } catch (_) { /* none */ }
     if (!(saved && show(saved))) show(tabs[0][0]);

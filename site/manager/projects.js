@@ -57,8 +57,8 @@ export function mountProjects(panel, ctx) {
       overwrite: !!current, onStatus: (t) => st.set(t),
     });
     if (samples.some((s) => s.path === "wishes/list.bin")) {
-      // the samples' list back (POOL PUT): the WRITE switch and its own yes, as every write
-      if (!ctx.dnx.isWriteEnabled()) throw new Error("the WRITE switch is off: the samples' list was not put back");
+      // the samples' list back (POOL PUT): its own yes, as every write
+      if (!ctx.dnx.isWriteEnabled()) throw new Error("writing is off: the samples' list was not put back");
       if (await ask([`Put the samples' list back into project ${slot}?`])) {
         const { restoreProjectSamples } = await import("./samplesback.js");
         await restoreProjectSamples(ctx.link(), slot, samples, (t) => st.set(t));

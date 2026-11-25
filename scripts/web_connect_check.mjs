@@ -54,7 +54,7 @@ try {
   await load({ perm: "granted", pairs: ["Digitone II"] }, "localStorage.removeItem('multitone.midi.auto')");
   check("permission granted, a Digitone II there: connected at load", await b.waitFor(pressed, 3000));
   const order = await b.evaluate("[...document.querySelector('.mbar').children].map((c) => c.className || c.tagName).join(' | ')");
-  check("one row: the connection and the (?) left, the tabs on the right, WRITE at the end", /^mconn mcon \| quiet mhelp \| spacer \| mtabs \| check wswitch$/.test(order), order);
+  check("one row: the connection and the (?) left, the tabs on the right", /^mconn mcon \| quiet mhelp \| spacer \| mtabs$/.test(order), order);
   check("no Connect button, no port selects shown", await b.evaluate("!document.querySelector('#connectBtn')?.offsetParent && !document.querySelector('#outSel')?.offsetParent"));
   check("one Digitone II: no port choice", await b.evaluate("document.querySelector('.mc-ports').hidden"));
 

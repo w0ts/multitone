@@ -2,7 +2,7 @@
 """Make the manager page: python3 scripts/make_page.py site/manager.html site/parts/wishes-samples.html OUT/manager.html
 
 site/manager.html is a template: Multitone's own content (what it is, the power-on keys, what each tab needs) and the
-device manager (tabs Firmware, Projects, Presets, Kits, Backup, Samples; the WRITE switch; the dialog; manager/main.js).
+device manager (tabs Firmwares, Projects, Presets, Kits, Samples, Backup; the confirm dialog; manager/main.js).
 Its Samples tab is Wishes' Sample import itself: each line "<!-- include:NAME -->" (and "/* include:style */" in its
 <style>) is replaced by the part of site/parts/wishes-samples.html (scripts/vendor_samples.py) marked
 "<!-- shared:NAME -->" ... "<!-- /shared:NAME -->" (the style: that file's <style> block).

@@ -188,7 +188,7 @@ export function listProblem(bytes) {
 }
 
 /** Puts a project's list (wishes/list.bin from its .wishesprj.zip) back into SLOT (1-based), through POOL PUT: BEGIN
- *  (length, CRC-32), WRITE in order, END; the DN2 writes the header last. The caller has the WRITE switch on and the
+ *  (length, CRC-32), WRITE in order, END; the DN2 writes the header last. The caller has DNX writing on and the
  *  user's yes. -> {seq, copy} */
 export async function restoreProjectSamples(link, slot, samples, say = () => {}) {
   const missing = readbackMissing(link);

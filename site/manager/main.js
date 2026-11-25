@@ -1,4 +1,4 @@
-// The device manager's contents: the WRITE switch, the instrument (through DNX) and one job at a time on the
+// The device manager's contents: the instrument (through DNX) and one job at a time on the
 // port. Each tab is its own module with mount(panel, ctx). Design: docs/design/device-manager.md in Wishes.
 //
 // multitone-manager.js builds the tabs and switches them itself (a plain script), then imports this module and
@@ -28,9 +28,9 @@ export function start(opts = {}) {
   let dnxError = "";
   const dnxReady = import("./dnx.js").then((m) => {
     dnx = m;
-    // the WRITE switch: DNX's own gate (the switch may already be on when DNX arrives)
+    // DNX keeps its own backup-first writes; its gate is simply open
     m.setHooks({ confirm: ask, backup: ({ name, bytes }) => download(name, bytes) });
-    m.setWriteEnabled($("writeSw").checked);
+    m.setWriteEnabled(true);   // writing is what this page is for: no switch (the User, 2026-11-25)
     return m;
   }, (e) => {
     dnxError = errorText(e);
@@ -42,9 +42,6 @@ export function start(opts = {}) {
     if (!dnx && !dnxError) say(`DNX is still loading after ${SLOW_MS / 1000} s: Projects, Presets, Kits and Backup wait for it. Reload the page if it stays so.`, "warn");
   }, SLOW_MS);
 
-  // ---- WRITE switch: DNX's gate ---------------------------------------------------------------------
-  // (the red edge is the component's own, multitone-manager.js; here only DNX's gate follows the switch)
-  $("writeSw").addEventListener("change", (e) => { dnx?.setWriteEnabled(e.target.checked); });
 
   // ---- one job at a time on the port --------------------------------------------------------------
   let running = null;

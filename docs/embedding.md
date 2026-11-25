@@ -7,7 +7,7 @@ difference is the builder recipe"):
 | component | file | global | what |
 |---|---|---|---|
 | connection | `site/multitone-midi.js` | `MultitoneMidi` | finds the Digitone II's ports and connects by itself; an icon to connect/eject, a gear with the port choice |
-| manager | `site/multitone-manager.js` + `site/manager/*.js` + DNX | `MultitoneManager` | the tabs Firmwares, Projects, Presets, Kits, Backup, Samples; the WRITE switch and its dialog |
+| manager | `site/multitone-manager.js` + `site/manager/*.js` + DNX | `MultitoneManager` | the tabs Firmwares, Projects, Presets, Kits, Samples, Backup; the confirm dialog (no WRITE switch: writing is always on) |
 | flasher | `site/multitone-flash.js` | `MultitoneFlash` | a `.syx` to the flash (the OS update; only a Multitone stage 1 or a cleared Wishes build) or to a Multitone slot on the +Drive |
 | slot panel | `site/multitone-fw.js` | `MultitoneFw` | Multitone's slots (the protocol: [protocol-7d03.md](protocol-7d03.md)); the flasher's +Drive target |
 | installer | `site/multitone-install.js` + `site/install-worker.js` | `MultitoneInstall` | builds stage 1 from the user's stock 1.12, checks it, hands it to a flasher |
@@ -73,7 +73,7 @@ One manager per page (ids `writeSw`, `mgrState`, `mgrDlg`, `mgrPop`, `mtPanel`, 
 **Projects**: each project has **Download** (the `.dn2prj`) and **Download with samples** (a `.wishesprj.zip`: the
 `.dn2prj` and `wishes/`: `list.bin`, `pool.json`, a WAV a sample), read back over Wishes' sample link 8 (HELLO protocol
 ≥ 8: dn2-wishes main since 2026-11-25, in no released build yet; off with a short tooltip otherwise). Uploading a
-`.wishesprj.zip` puts its list back with POOL PUT, behind the WRITE switch and a confirm (`site/manager/samplesback.js`).
+`.wishesprj.zip` puts its list back with POOL PUT, behind a confirm (`site/manager/samplesback.js`).
 
 ## 5. The flasher
 

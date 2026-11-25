@@ -27,7 +27,8 @@ questions Q1..Q8 are still open.
 | `site/multitone-manager.js`, `site/manager/` | the device manager component |
 | `site/multitone-flash.js` | the flasher component: the manager's Firmwares tab (Flash only for Multitone or a cleared Wishes build; any other .syx to a Multitone slot) |
 | `site/multitone-midi.js` | the connection component: finds the Digitone II and connects by itself (eject, settings) |
-| `site/convert.html` | Convert: what a firmware needs to be a Multitone guest and to live beside others (tables) |
+| `site/protocol.html` | Protocol: what a firmware must do to run as a Multitone guest, the shared data rule (designed), how to check a build |
+| `conformance/` | the conformance kit: `check.py` (a firmware file as a guest), `host.py` (a 7D 03 host against a fake DN2), its tests |
 | `site/multitone-fw.js` | the firmware receiver's panel and protocol (the manager's Firmwares tab, the flasher's target (b)) |
 | `site/parts/wishes-samples.html` | Wishes' sample import, taken by `scripts/vendor_samples.py` (the Samples tab) |
 | `docs/protocol-7d03.md` | the 7D 03 protocol (frames, commands, slot formats v1 and v2) |
@@ -36,7 +37,8 @@ questions Q1..Q8 are still open.
 
 The site: `git submodule update --init`, then `bash scripts/make_site.sh OUT` (needs python3 and node), served at
 https://w0ts.github.io/multitone/. Tests: `python -m pytest test` (node and a Chrome; Elektron's OS 1.12 file in
-`DN2_OS112` for the container tests).
+`DN2_OS112` for the container tests). The kit: `python3 -m unittest discover -s conformance/tests` (standard library
+only; `DN2_OS112` and `MT_GUEST_SYX` for its file tests).
 
 ## How a firmware adopts it (later)
 

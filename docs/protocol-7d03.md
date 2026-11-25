@@ -11,6 +11,8 @@ store a firmware in one of Multitone's slots on the +Drive, pick the slot stage 
 - The checks: `scripts/web_mt_check.mjs doc` reads the tables and examples marked `<!-- check:NAME -->` below and
   tests the page's module against them (`test/test_web_mt.py`). The receiver is checked against the same file from
   the Wishes side. **A change to the protocol is made here first**, then in both implementations.
+- The conformance kit (`conformance/`, Python): a fake receiver written from this document, to test a host
+  (`conformance/host.py`); its tests read the `frames`, `status`, `commands` and `stock112` blocks below.
 
 All numbers are big-endian (the ColdFire's own order): `u32` is 4 bytes, most significant first. Offsets are in bytes.
 

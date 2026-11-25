@@ -51,9 +51,9 @@ try {
   check("the page opens on Firmware", await b.waitFor(`(${visible}) === 'p-firmware'`, 2000), await b.evaluate(visible));
   const head = await b.evaluate(`(() => { const h = document.querySelector('header.site');
     return h.querySelector('h1').textContent.trim() + ' | ' + [...h.querySelectorAll('nav.site a')].map((a) => a.getAttribute('href')).join(' '); })()`);
-  check("the header: w0ts / Multitone, About, Manager and Flash, GitHub",
-    /^w0ts \/ Multitone.* \| about\.html manager\.html flash\.html https:\/\/github\.com\/w0ts\/multitone$/.test(head), head);   // (switcher.js adds its project list to the h1)
-  check("tab order: Firmware first, then Projects, Presets, Kits, Backup, Samples",
+  check("the header: w0ts / Multitone, About, Installer, Manager and Convert, GitHub",
+    /^w0ts \/ Multitone.* \| about\.html installer\.html manager\.html convert\.html https:\/\/github\.com\/w0ts\/multitone$/.test(head), head);   // (switcher.js adds its project list to the h1)
+  check("tab order: Firmwares first, then Projects, Presets, Kits, Backup, Samples",
     (await b.evaluate("[...document.querySelectorAll('.mtab')].map((t) => t.dataset.panel).join(',')")) === "firmware,projects,presets,kits,backup,samples");
   for (const name of TABS) {
     await b.click(`.mtab[data-panel=${name}]`);
@@ -67,9 +67,10 @@ try {
     if (name === "samples") {
       check("samples: the sample import is in the tab", await b.evaluate("!!document.querySelector('#p-samples #xfer') && !!document.querySelector('#outSel')"));
     }
-    if (name === "firmware" && hang !== "manager/main.js") {   // (the Firmware tab's panel comes with main.js)
+    if (name === "firmware" && hang !== "manager/main.js") {   // (the Firmwares tab's panel comes with main.js)
       const fw = await b.waitFor("document.querySelector('#mtPanel').childNodes.length > 0", 4000);
-      check("firmware: the Multitone panel answers", fw, await b.evaluate("document.querySelector('#mtPanel').innerText.slice(0, 120)"));
+      check("firmware: the Firmwares tab's flasher mounts", fw && await b.evaluate("document.querySelector('#mtPanel').classList.contains('mfl')"),
+        await b.evaluate("document.querySelector('#mtPanel').innerText.slice(0, 120)"));
     }
   }
   await b.click("#writeSw");

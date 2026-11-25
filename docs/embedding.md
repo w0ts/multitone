@@ -1,128 +1,123 @@
 # Embedding Multitone's web components
 
-This repository owns two web components that more than one site shows (the User, 2026-11-25: "manager moves in
-multitone and Wishes just embeds it as submodule to display on its site. flasher the same, only difference is the
-builder recipe. and the flasher must allow in both sites, to send to flash or send to drive using manager"):
+This repository owns the web components that both Multitone's site and Wishes' site show (the User, 2026-11-25:
+"manager moves in multitone and Wishes just embeds it as submodule to display on its site. flasher the same, only
+difference is the builder recipe"):
 
-1. **The device manager** (`site/multitone-manager.js` + `site/manager/*.js` + DNX): tabs Firmware, Projects,
-   Presets, Kits, Backup, Samples, the WRITE switch and its confirm dialog.
-2. **The flasher** (`site/multitone-flash.js`): given a `.syx`, either **(a) Flash** it (the Digitone II's own USB OS
-   update, as Elektron Transfer sends it) or **(b) Send it to the +Drive**, into a Multitone slot, through the
-   manager's Firmware panel (`site/multitone-fw.js`; the protocol: [protocol-7d03.md](protocol-7d03.md)).
+| component | file | global | what |
+|---|---|---|---|
+| connection | `site/multitone-midi.js` | `MultitoneMidi` | finds the Digitone II's ports and connects by itself; an icon to connect/eject, a gear with the port choice |
+| manager | `site/multitone-manager.js` + `site/manager/*.js` + DNX | `MultitoneManager` | the tabs Firmwares, Projects, Presets, Kits, Backup, Samples; the WRITE switch and its dialog |
+| flasher | `site/multitone-flash.js` | `MultitoneFlash` | a `.syx` to the flash (the OS update; only a Multitone stage 1 or a cleared Wishes build) or to a Multitone slot on the +Drive |
+| slot panel | `site/multitone-fw.js` | `MultitoneFw` | Multitone's slots (the protocol: [protocol-7d03.md](protocol-7d03.md)); the flasher's +Drive target |
+| installer | `site/multitone-install.js` + `site/install-worker.js` | `MultitoneInstall` | builds stage 1 from the user's stock 1.12, checks it, hands it to a flasher |
 
-Multitone's own site (`scripts/make_site.sh`: `manager.html`, `flash.html`) mounts them exactly as a host does. Wishes
-keeps only its **builder recipe** (building Wishes from Elektron's stock files) and its sample import; the builder hands
-its result to the shared flasher.
+Multitone's own site (`scripts/make_site.sh`): `about.html`, `installer.html`, `manager.html`, `convert.html`. There is no
+flash page: the flasher is the manager's **Firmwares** tab (the tab's id and flag stay `firmware`). Wishes keeps only its
+builder recipe; its builder hands its result to the flasher (`setImage`).
 
 ## 1. Getting the files
 
-The host adds this repository as a git submodule (with its own submodule, DNX):
-
     git submodule add https://github.com/w0ts/multitone.git third_party/multitone
     git submodule update --init --recursive third_party/multitone
-
-and, in its site build, lays the components out beside its pages:
-
     bash third_party/multitone/scripts/make_components.sh OUT/mt [--no-dnx]
 
-| file in OUT/mt | what |
-|---|---|
-| `multitone-fw.js` | the firmware receiver's panel and its protocol (global `MultitoneFw`) |
-| `multitone-manager.js` | the device manager (global `MultitoneManager`) |
-| `multitone-flash.js` | the flasher (global `MultitoneFlash`) |
-| `manager/*.js` | the manager's ES modules (`main.js` and one per tab) |
-| `manager/dnx/` | DNX (NoiseAndMatter/DNX, AGPL-3.0, pinned in `third_party/DNX`) compiled for the browser by `scripts/build_dnx.sh`, with its `LICENSE` and `DNX-COMMIT`. Needs node; `--no-dnx` leaves it out and the Projects, Presets, Kits and Backup tabs then say DNX did not load |
-
-Nothing is fetched from another site: everything a component loads is in that folder.
+`OUT/mt` then holds the five components, `manager/*.js` and `manager/dnx/` (DNX, AGPL-3.0, compiled by
+`scripts/build_dnx.sh`, with its `LICENSE` and `DNX-COMMIT`; `--no-dnx` leaves it out and the DNX tabs say so).
+Nothing is fetched from another site.
 
 ## 2. What the host page gives
 
-- **The header and the style.** The components draw no page header and set no accent. The page loads the shared
-  w0ts style first (`https://w0ts.github.io/site-style/common.css`), then its own accent; the components use its
-  tokens (`--accent`, `--line`, `--err`, `--sp-*`, ...) and classes (`.tabs`, `.msg`, `.check`, `.row`, `.note`, ...).
-- **The import map** (manager only), in `<head>`, before any module script, pointing at the folder above:
+- **The header and the style**: the shared w0ts style first (`https://w0ts.github.io/site-style/common.css`), then its
+  accent. The components draw no header and no explanatory text.
+- **The import map** (the manager), before any module script:
+  `<script type="importmap">{ "imports": { "@noiseandmatter/dnx-core/": "./mt/manager/dnx/packages/core/src/" } }</script>`
+- **The scripts, in this order** (plain scripts): `multitone-midi.js`, `multitone-fw.js`, `multitone-flash.js`, then
+  `multitone-manager.js` and/or `multitone-install.js`, then the page's mount calls.
 
-      <script type="importmap">{ "imports": { "@noiseandmatter/dnx-core/": "./mt/manager/dnx/packages/core/src/" } }</script>
+## 3. The connection
 
-- **The scripts, in this order** (plain scripts, no `type="module"`): `mt/multitone-fw.js`, then
-  `mt/multitone-manager.js` and/or `mt/multitone-flash.js`, then the page's own mount calls.
+    const c = MultitoneMidi.mount(el, { storageKey, match });
 
-## 3. The manager
+At load, only when the browser already holds the MIDI permission with SysEx (`navigator.permissions.query`), it asks
+for MIDI and connects to the Digitone II's input and output (by name, `/Digitone II/i`); with no port yet it waits and
+connects when one shows up (statechange); unplugged is disconnected, replugged connects again. The main icon connects
+(a first visit needs that click for the browser's prompt) or, connected, ejects, which turns the automatic connection
+off in this browser (`localStorage[storageKey]`, default `multitone.midi.auto`). The gear opens the port choice, shown
+only with more than one Digitone II. State: the icon's (`aria-pressed`), plus a few words (`waiting`, `port busy`,
+`SysEx refused`, `no Web MIDI`). API: `access()`, `connect()`, `disconnect()`, `on(fn)` (fn gets `{connected, input,
+output, access}`), `ports`, `connected`. Jank's pattern (`page/src/jank.html` `#c-midi`, `autoConnect`, `waitForJank`).
 
-    const mgr = MultitoneManager.mount(element, { base, flags, samples, link, midi, storageKey });
-    mgr.show("kits");        // -> true, or false for a tab this mount does not have
-    mgr.tabs;                // the tabs this mount shows, in order
+## 4. The manager
 
-| option | default | what |
-|---|---|---|
-| `base` | the folder `multitone-manager.js` was loaded from | where `manager/` (and `manager/dnx/`) is served; relative to the page |
-| `flags.firmware` | `true` | `false` hides the Firmware tab (a host before Multitone is released) |
-| `samples` | none | an element the host owns (its sample import): moved into the Samples tab and shown. Without it there is no Samples tab |
-| `link` | `() => window.WishesLink` | the host's sample link (`{inName, midi, dev}`), for samples inside projects and backups |
-| `midi` | the link's, else `navigator.requestMIDIAccess({sysex: true})` when the Firmware tab first shows | a `MIDIAccess`, or a function returning a promise of one |
-| `storageKey` | `"multitone.manager.tab"` | the localStorage key of the last tab shown |
+    const mgr = MultitoneManager.mount(el, { base, flags, samples, help, link, firmware, connection, storageKey });
+    mgr.show("kits"); mgr.tabs; mgr.connection;
 
-`mount` builds the tab bar, the panels, the WRITE switch (a red edge round the page while on) and the dialog inside
-`element`, and **switches the tabs itself, synchronously**: the tabs work before, and without, `manager/main.js` and
-DNX (2026-11-25, the User: "none of the tabs work", when the tab code waited behind the DNX import). The panels are
-filled by `manager/main.js` when their tab first shows (the `manager-tab` event on `document`). **One manager per
-page**: it uses the ids `writeSw`, `mgrState`, `mgrDlg`, `mgrDlgBody`, `mtPanel` and `p-<tab>`, and listens to the
-host's `connectBtn` (the sample link's Connect) when there is one.
-
-## 4. The flasher
-
-    const fl = MultitoneFlash.mount(element, { midi, flags, pick, fw, known, verify, confirm, log });
-    await fl.setImage(bytes, "DN2wishes_v0.72.1.syx");   // -> the OS-file check {ok, errors, packets, ...}
-    fl.target("drive");                                     // "flash" or "drive" -> false when not offered
-    fl.busy; fl.destroy();
+One row, nothing above it: the connection (its own, unless `connection` is given), the tabs (text links, the Optimist
+manual's sub-navigation style; `role="tab"`, `aria-selected`, `aria-current`), the (?) when `help` is given, WRITE at
+the right end. The tabs switch in this plain script, before and without `manager/main.js` and DNX.
 
 | option | default | what |
 |---|---|---|
-| `midi` | `navigator.requestMIDIAccess({sysex: true})` on the first Connect | a `MIDIAccess`, or a function returning a promise of one |
-| `flags.drive` | `true` | `false` hides target (b), Send to the +Drive (a host before Multitone is released) |
-| `pick` | `true` | `false` hides the file picker: the host hands the file with `setImage` (Wishes' builder) |
-| `fw` | `window.MultitoneFw` | the firmware panel's module, for target (b); without it there is no target (b) |
-| `known` | none | `(sha256) => name` for a file the host lists (Elektron's stock 1.12 is known already); any other file is marked **Unchecked file** |
-| `verify` | none | `async (bytes) => boolean`: the host's last check of the exact bytes before (a) sends them (Wishes: the build is the cleared file) |
-| `confirm`, `log` | `window.confirm`, none | the confirm question; a log line sink |
+| `base` | this script's folder | where `manager/` is served |
+| `flags.firmware` | `true` | `false` hides the Firmwares tab (a host before Multitone is released) |
+| `samples` | none | the host's sample import element, moved into the Samples tab; none: no Samples tab |
+| `help` | none | the host's notes element, behind the (?) beside the tabs, in a popover |
+| `link` | `() => window.WishesLink` | the host's sample link `{call, dev, midi, inName}` (Wishes' page) |
+| `firmware` | `{}` | the Firmwares tab's flasher options: `stage1(sha)`, `verify(bytes, sha)`, `known(sha)` |
+| `connection` | its own | a `MultitoneMidi` connection to share |
+| `storageKey` | `multitone.manager.tab` | the last tab shown |
 
-**Target (a), Flash.** Connect probes the DN2 (Ping, SoftwareVersion: a Digitone II on OS 1.12 with the update
-opcodes), then asks Multitone's receiver (7D 03 INFO) whether this firmware was booted from a slot. Flash stays off until
-the DN2 answered, the risks are ticked, the host's `verify` passed and the user confirmed; the DN2 itself asks
-UPGRADE OS NOW? at the end, and its YES is the only commit. The panel always shows what an OS update does to
-Multitone (Wishes' `docs/design/multiboot.md`, "Stage 1 = stock 1.12 + the Multitone kernel only" and 1.3; its
-`csrc/multitone/kernel.c` site U):
+One manager per page (ids `writeSw`, `mgrState`, `mgrDlg`, `mgrPop`, `mtPanel`, `p-<tab>`).
 
-- Multitone's stage 1 **is** the OS in the flash (stock 1.12 and the boot loader). An OS update replaces it with the
-  file sent: the DN2 then starts that file directly, with no FIRMWARE list (PLAY) and no stock 1.12 recovery (STOP).
-- The firmwares in Multitone's slots are on the +Drive and stay; installing Multitone again brings them back.
-- While a firmware Multitone booted from a slot runs, Multitone closes the update (stock's own "Could not initiate OS
-  upgrade"); the user powers on with STOP held (stock 1.12, recovery) to flash. When INFO says "booted as a guest",
-  the panel says so and keeps Flash off.
+**Projects**: each project has **Download** (the `.dn2prj`) and **Download with samples** (a `.wishesprj.zip`: the
+`.dn2prj` and `wishes/`: `list.bin`, `pool.json`, a WAV a sample), read back over Wishes' sample link 8 (HELLO protocol
+≥ 8: dn2-wishes main since 2026-11-25, in no released build yet; off with a short tooltip otherwise). Uploading a
+`.wishesprj.zip` puts its list back with POOL PUT, behind the WRITE switch and a confirm (`site/manager/samplesback.js`).
 
-These come from the design and the emulator; none of them has been tried on a DN2 yet.
+## 5. The flasher
 
-**Target (b), Send to the +Drive.** The firmware panel of `multitone-fw.js` (the manager's Firmware tab) is mounted
-inside the flasher and given the same file; it checks it as a container (built on OS 1.12, a Digitone II MAIN OS),
-stores it in a slot (format v2 to a receiver of protocol 2, else v1) and picks the slot. The flash is not written.
+    const fl = MultitoneFlash.mount(el, { connection, midi, flags, pick, fw, stage1, verify, known, busy, confirm, log });
+    await fl.setImage(bytes, name);   fl.target("drive" | "flash");   fl.state();   fl.busy;   fl.destroy();
 
-## 5. Flags for a host before Multitone is released
+**What may be flashed** (the User, 2026-11-25: "we only allow to flash multitone and wishes to flash, other firmware
+must go on drive+"): a Multitone stage 1 whose sha256 is on the host's list (`stage1`; on Multitone's site
+`multitone.json`; the structure is checked too: stock 1.12's MAIN OS and an area with one CODE chunk at 0x47F00000
+starting 'MTKT', no other CODE chunk), or a Wishes build the host clears (`verify`; on Multitone's site
+`wishes-builds.json`, by sha256; Wishes passes its own check). Anything else goes to the +Drive only. An empty list
+refuses everything.
 
-Wishes, until the User releases Multitone:
+**Defaults**: Multitone answers (7D 03 INFO): Send to the +Drive; Flash stays behind the warnings ("This replaces
+Multitone in the DN2's flash…"; for a stage 1 a plain "Updating Multitone (stage 1)."). A firmware from the +Drive runs
+(booted as a guest): "Multitone is protecting the flash…", Flash off. No Multitone: Flash only, Send greyed out.
 
-    MultitoneManager.mount(el, { flags: { firmware: false }, samples: wishesSampleImport, link: () => window.WishesLink });
+| option | default | what |
+|---|---|---|
+| `connection` | none | a `MultitoneMidi`: it connects, the panel follows it, no Connect button of its own |
+| `midi` | `requestMIDIAccess` on Connect | without `connection` |
+| `flags.drive` | `true` | `false` hides Send to the +Drive |
+| `pick` | `true` | `false` hides the file picker (the host hands the file) |
+| `stage1`, `verify`, `known` | none | what may be flashed (above) |
+| `busy` | none | the host's own use of the port |
+
+## 6. The installer
+
+    MultitoneInstall.mount(el, { flasherEl | flasher, cleared, connection, worker });
+
+Stock 1.12 by sha256 → Pyodide build (`install-worker.js`, the code bundle multitone.json lists; mod list
+`["multitone"]`) → the result's sha256 must be a cleared stage 1's, its sections 2 and 4 byte for byte stock's, a stage
+1 by structure → the flasher. Pending on Multitone's side: `web_bundle.py --multitone` and dn2patch's mod list; until
+then multitone.json is empty and the page says there is no cleared build.
+
+## 7. Flags for a host before Multitone is released (Wishes)
+
+    MultitoneManager.mount(el, { flags: { firmware: false }, samples, link: () => window.WishesLink });
     const fl = MultitoneFlash.mount(el2, { flags: { drive: false }, pick: false, verify: isTheClearedBuild });
-    fl.setImage(built.syx, name);                         // the builder's result
 
-and later the same calls without the flags. Multitone's own site uses the defaults (everything on, any `.syx` may be
-picked, unknown files marked Unchecked).
+## 8. Tests
 
-## 6. Tests
-
-`scripts/web_components_check.mjs` (pytest `test/test_web_components.py`) mounts both components in a headless Chrome
-against the laid-out site with a fake MIDIAccess: setImage, both targets, the Multitone warning, `flags.drive`,
-`pick`, the manager's `flags.firmware`, no Samples without `samples`, `base` and `show()`.
-`test/test_web_manager_tabs.py` clicks every tab of `manager.html`, also with `manager/dnx.js`,
-`manager/dnx/web/src/devicesource.js` or `manager/main.js` held unanswered. The protocols: `test/test_web_mt.py`
-(against [protocol-7d03.md](protocol-7d03.md)) and `test/test_web_flash.py` (against a fake DN2 and Elektron
-Transfer's recorded update).
+`test/test_web_connect.py` (the connection, fake Web MIDI), `test_web_components.py` (the flasher's rules and defaults
+with a pretend DN2, the installer, the manager's options), `test_web_manager_tabs.py` (every tab, also with DNX or
+`main.js` held), `test_web_install.py` (stage 1 checks, real files when given), `test_web_samplesback.py` (link 8
+against a fake), `test_web_mt.py` (7D 03 against [protocol-7d03.md](protocol-7d03.md)), `test_web_flash.py` (the OS
+update against a fake DN2 and Transfer's recording).

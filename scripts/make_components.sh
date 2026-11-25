@@ -3,6 +3,7 @@
 # (scripts/make_site.sh calls this) and Wishes' (with this repository as its submodule).
 #
 # usage: scripts/make_components.sh OUT [--no-dnx]
+#   OUT/multitone-midi.js      the connection: finds the Digitone II's ports, connects by itself (MultitoneMidi.mount)
 #   OUT/multitone-fw.js        the firmware receiver's panel and protocol (docs/protocol-7d03.md)
 #   OUT/multitone-manager.js   the device manager (MultitoneManager.mount)
 #   OUT/multitone-flash.js     the flasher (MultitoneFlash.mount): (a) the OS update, (b) a Multitone slot
@@ -16,7 +17,7 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 site="$here/site"
 
 mkdir -p "$out/manager"
-cp "$site/multitone-fw.js" "$site/multitone-manager.js" "$site/multitone-flash.js" "$out/"
+cp "$site/multitone-midi.js" "$site/multitone-fw.js" "$site/multitone-manager.js" "$site/multitone-flash.js" "$out/"
 cp "$site/manager/"*.js "$out/manager/"
 rm -rf "$out/manager/dnx"
 if [ "${2:-}" != "--no-dnx" ]; then

@@ -34,19 +34,17 @@ tr.folder td, tr.up td { cursor: pointer; } tr.up td { color: var(--dim); }
 </style>
 <!-- shared:instrument -->
   <section>
-    <h2>1 · Instrument</h2>
     <div class="row">
       <label>to <select id="outSel" aria-label="MIDI output"></select></label>
       <label>from <select id="inSel" aria-label="MIDI input"></select></label>
       <button id="connectBtn">Connect</button>
       <span id="connState" class="tag">not connected</span>
     </div>
-    <p id="devInfo" class="note">Allow MIDI (with SysEx) when the browser asks. Two ports, both named Digitone II: the one this page sends to, and the one it listens on (USB MIDI has one of each).</p>
+    <p id="devInfo" class="note"></p>
   </section>
 <!-- /shared:instrument -->
 <!-- shared:samples -->
   <section id="xfer" class="lib-mode">
-    <h2>2 · Transfer</h2>
     <div class="row">
       <div class="tabs" role="tablist">
         <button id="tabLib" role="tab" aria-selected="true">+Drive library</button>
@@ -70,7 +68,7 @@ tr.folder td, tr.up td { cursor: pointer; } tr.up td { color: var(--dim); }
     <div class="panes">
       <div class="pane" id="drop">
         <div class="pane-head"><b>This computer</b><span class="spacer"></span>
-          <button class="quiet" id="browseBtn">Add files…</button> <button class="quiet" id="folderBtn" title="Your system's folder dialog shows folders only; every audio file inside the one you pick is added, subfolders included">Add a folder…</button>
+          <button class="quiet" id="browseBtn">Add files…</button> <button class="quiet" id="folderBtn">Add a folder…</button>
           <input id="fileIn" type="file" accept="audio/*,.wav,.wave,.aif,.aiff,.aifc,.flac,.mp3,.ogg,.oga,.opus,.m4a,.aac,.caf" multiple hidden>
           <input id="dirIn" type="file" webkitdirectory multiple hidden>
         </div>
@@ -104,11 +102,10 @@ tr.folder td, tr.up td { cursor: pointer; } tr.up td { color: var(--dim); }
       </div>
     </div>
     <datalist id="folderList"></datalist>
-    <p class="note">Select samples on the left and press Send, or drag them onto the right; audio files dropped straight onto the +Drive go into the folder that is open. Names: the instrument's list shows the whole name (up to 35 characters); the seven letters under it are its short name. A dropped folder's samples get its name as their folder, and its folders stay folders inside it (v0.40 or later on the instrument; six levels at most, deeper files go into the sixth; before v0.40, each path is one folder). Ticked folders are deleted with their samples (v0.35 or later on the instrument; before that, empty folders go on the instrument: +DRIVE, RIGHT). Moving and renaming: on the instrument.</p>
   </section>
 
   <section>
-    <h2>3 · Memory</h2>
+    <h2>Memory</h2>
     <div class="segments" id="bar"></div>
     <div class="legend">
       <span><i style="background:var(--rec)"></i>recordings (kept)</span>
@@ -126,7 +123,7 @@ tr.folder td, tr.up td { cursor: pointer; } tr.up td { color: var(--dim); }
   </section>
 
   <section>
-    <h2>4 · Transfers</h2>
+    <h2>Transfers</h2>
     <div class="row"><span id="sendState" class="tag">idle</span></div>
     <p id="sendNote" class="note"></p>
     <progress id="prog" value="0" max="1"></progress>
@@ -135,24 +132,13 @@ tr.folder td, tr.up td { cursor: pointer; } tr.up td { color: var(--dim); }
   </section>
 
   <section>
-    <h2>5 · Firmware</h2>
-    <p class="note" style="margin-top:0">The mod itself (the sample machines, the recorder, PERC and the rest) is a Digitone II OS update file.
-      Every build is checked by the project's ship gate before it is published, and only that exact file (its sha256) is cleared.
-      <b><a href="https://w0ts.github.io/dn2-wishes/builder.html" target="_blank" rel="noopener">The Wishes builder</a></b> builds Wishes in your browser from your own copies of Elektron's stock OS files, and lets you save it only if it is byte for byte the cleared file.
-      Flash it as any Digitone II OS update (Elektron Transfer, or the instrument's SysEx receive), after backing up the +Drive.
-      Upstream's own cleared builds and their notes: <a href="https://de-pattern.github.io/dn2mk2/patcher.html" target="_blank" rel="noopener">the dn2mk2 patcher</a>, <a href="https://github.com/De-Pattern/dn2mk2-firmware/blob/builds/README.md" target="_blank" rel="noopener">FIRMWARE.md</a>.</p>
-  </section>
-
-  <section>
-    <h2>6 · Diagnostics</h2>
-    <p class="note" style="margin-top:0">For bug reports: asks the instrument what its DSP has seen (needs v0.34 or later, connected above). It only reads. Run it right after power-on, again right after a note goes silent, and once more after a minute with nothing playing; press Copy each time and paste the results into your report.</p>
+    <h2>Diagnostics</h2>
     <div class="row"><button class="quiet" id="diagBtn" disabled>Run diagnostics</button> <button class="quiet" id="diagCopy" disabled>Copy</button> <span id="diagState" class="tag">idle</span></div>
     <pre id="diagOut" class="log scrollbox" style="white-space:pre-wrap;min-height:3em;margin-top:var(--sp-2)"></pre>
   </section>
 
   <section>
-    <h2>7 · Erase mod data</h2>
-    <p class="note" style="margin-top:0">Before going back to stock firmware (needs v0.39 or later, connected above): erases everything the mod keeps on the +Drive (the samples in the pool, the projects' sample lists, the +Drive library, the mod's settings) and nothing of Elektron's (projects, sounds, presets are untouched). Then restart the instrument. The same is on the instrument: in the sample browser, +DRIVE, RIGHT, ERASE MOD DATA.</p>
+    <h2>Erase mod data</h2>
     <div class="row"><button class="quiet" id="eraseBtn" disabled>Erase mod data…</button> <span id="eraseState" class="tag">idle</span></div>
   </section>
 <!-- /shared:samples -->
@@ -596,7 +582,7 @@ if (typeof module !== "undefined") module.exports = DN2;
     try {
       if (!navigator.requestMIDIAccess) throw new Error("this browser has no Web MIDI: use Chrome or Edge");
       if (!midi) { midi = await navigator.requestMIDIAccess({ sysex: true }); midi.onstatechange = fillPorts; fillPorts(); }
-      out = midi.outputs.get($("outSel").value); inp = midi.inputs.get($("inSel").value);
+      const mp = window.MultitoneMidiPorts ? window.MultitoneMidiPorts() : null; out = midi.outputs.get(mp ? mp.out : $("outSel").value); inp = midi.inputs.get(mp ? mp.in : $("inSel").value);
       if (!out || !inp) throw new Error("pick the Digitone II's ports");
       inp.onmidimessage = e => {
         const r = DN2.parse(e.data);
@@ -825,16 +811,16 @@ if (typeof module !== "undefined") module.exports = DN2;
       fill: "Everything of yours on the instrument is replaced by this list. Recordings stay.",
       pick: "Everything of yours on the instrument is replaced by this list, each sample in the slot you give it; the other slots are left empty. Recordings stay.",
       lib: dev && dev.proto < 5 ? "The library needs v0.31 or later on the instrument."
-        : "The +Drive library is shared by every project; the project's slots do not change. On the instrument: FUNC + YES in the sample list, +DRIVE, the sample, RIGHT, LOAD TO PROJ. Slices are not kept in the library.",
+        : "",
       add: keep && keep.kept ? "Your samples on the instrument stay where they are; these go into the slots you give them (a slot that holds one of yours is replaced). Only the new samples are sent."
         : (keep ? keep.why : ""),
     }[mode];
     $("modeNote").className = "note " + ((mode === "add" && keep && !keep.kept) || (mode === "lib" && dev && dev.proto < 5) ? "warn" : "");
     $("sendNote").textContent = mode === "lib"
-      ? "Each sample goes into the +Drive library one at a time, each checked as it lands. The project's samples and their slots stay as they are."
+      ? ""
       : mode === "add"
-      ? "Sends the new samples and the slot list only. They go to the +Drive first, then everything loads into the DSP again; they load at every power-on. If a send is cut off, send again with Replace all."
-      : "Sending replaces your samples on the instrument with this list; recordings stay. The samples go to the +Drive first, then into the DSP; they load at every power-on.";
+      ? ""
+      : "";
 
     /* memory */
     const ramOk = dev ? dev.ram === 1 : true;
@@ -1320,8 +1306,7 @@ if (typeof module !== "undefined") module.exports = DN2;
   $("delSelBtn").onclick = () => libDelete(selEntries().map(e => e.k), [...libSel].filter(k => typeof k === "string" && k[0] === "f").map(k => +k.slice(1)));
   $("reloadBtn").onclick = async () => { if (busy || !dev) return; busy = true; refresh(); try { await readDir(); await readLib(); } catch (x) { log(String(x.message || x)); } busy = false; refresh(); };
   $("sendBtn").onclick = send;
-  if (navigator.requestMIDIAccess) navigator.requestMIDIAccess({ sysex: true }).then(m => { midi = m; m.onstatechange = fillPorts; fillPorts(); }).catch(() => {});
-  else { $("devInfo").textContent = "This browser has no Web MIDI: use Chrome or Edge."; $("devInfo").className = "note bad"; }
+  if (!navigator.requestMIDIAccess) { $("devInfo").textContent = "This browser has no Web MIDI: use Chrome or Edge."; $("devInfo").className = "note bad"; }
   refresh();
 })();
 </script>

@@ -33,6 +33,42 @@ def absolute_links(text: str) -> str:
     return text
 
 
+# Multitone's site carries no explanatory text (the User, 2026-11-25: "i am tired of the your text"; "1 · Instrument =>
+# remove"): what is cut from Wishes' parts, by regular expression, each one required to match exactly once. Labels,
+# status and error lines, and the replace warnings stay.
+TRIMS = (
+    (r"\n    <h2>1 · Instrument</h2>", ""),
+    (r'(<p id="devInfo" class="note">)Allow MIDI \(with SysEx\) when the browser asks\..*?(</p>)', r"\1\2"),
+    (r"\n    <h2>2 · Transfer</h2>", ""),
+    (r' title="Your system\'s folder dialog shows folders only;[^"]*"', ""),
+    (r'\n    <p class="note">Select samples on the left and press Send,.*?</p>', ""),
+    (r"<h2>3 · Memory</h2>", "<h2>Memory</h2>"),
+    (r"<h2>4 · Transfers</h2>", "<h2>Transfers</h2>"),
+    (r"\n  <section>\n    <h2>5 · Firmware</h2>.*?</section>\n", ""),
+    (r"<h2>6 · Diagnostics</h2>\n    <p class=\"note\" style=\"margin-top:0\">For bug reports:.*?</p>", "<h2>Diagnostics</h2>"),
+    (r"<h2>7 · Erase mod data</h2>\n    <p class=\"note\" style=\"margin-top:0\">Before going back to stock firmware.*?</p>", "<h2>Erase mod data</h2>"),
+    (r'(lib: dev && dev\.proto < 5 \? "The library needs v0\.31 or later on the instrument\."\n        : )"The \+Drive library is shared by every project;[^"]*"', r'\1""'),
+    (r'(\$\("sendNote"\)\.textContent = mode === "lib"\n      \? )"Each sample goes into the \+Drive library[^"]*"', r'\1""'),
+    (r'(      : mode === "add"\n      \? )"Sends the new samples and the slot list only\.[^"]*"', r'\1""'),
+    (r'(\n      : )"Sending replaces your samples on the instrument with this list;[^"]*";', r'\1"";'),
+    # the connection is Multitone's (multitone-midi.js, the User: "automatically find the ports and automatically
+    # connect"): the ports it found (window.MultitoneMidiPorts), and no MIDI request at load (it would prompt)
+    (r'out = midi\.outputs\.get\(\$\("outSel"\)\.value\); inp = midi\.inputs\.get\(\$\("inSel"\)\.value\);',
+     'const mp = window.MultitoneMidiPorts ? window.MultitoneMidiPorts() : null; '
+     'out = midi.outputs.get(mp ? mp.out : $("outSel").value); inp = midi.inputs.get(mp ? mp.in : $("inSel").value);'),
+    (r'  if \(navigator\.requestMIDIAccess\) navigator\.requestMIDIAccess\(\{ sysex: true \}\)\.then\(m => \{ midi = m; m\.onstatechange = fillPorts; fillPorts\(\); \}\)\.catch\(\(\) => \{\}\);\n  else \{',
+     '  if (!navigator.requestMIDIAccess) {'),
+)
+
+
+def trim(text: str) -> str:
+    for pattern, new in TRIMS:
+        text, n = re.subn(pattern, new, text, count=0, flags=re.S)
+        if n != 1:
+            raise SystemExit(f"vendor_samples: trim {pattern[:60]!r} matched {n} times, not once")
+    return text
+
+
 def vendor(index: str, commit: str) -> str:
     style = re.search(r"<style>\n(.*?)</style>", index, re.S)
     if not style:
@@ -40,7 +76,7 @@ def vendor(index: str, commit: str) -> str:
     head = (f"<!-- Wishes' Sample import page (github.com/w0ts/dn2-wishes tools/web/index.html), commit {commit}: its style\n"
             "     and its marked parts, taken by scripts/vendor_samples.py. Do not edit here: change Wishes, then take it again. -->\n")
     body = "".join(part(index, name) for name in PARTS)
-    return head + "<style>\n" + style.group(1) + "</style>\n" + absolute_links(body)
+    return head + "<style>\n" + style.group(1) + "</style>\n" + trim(absolute_links(body))
 
 
 def main(argv: list[str]) -> int:

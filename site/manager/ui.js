@@ -13,8 +13,9 @@ export function el(tag, attrs = {}, ...kids) {
   return n;
 }
 
+/** a box; TITLE null: no heading (a panel's only part: the tab names it) */
 export function section(title, ...kids) {
-  return el("section", {}, el("h2", {}, title), ...kids);
+  return el("section", {}, title ? el("h2", {}, title) : null, ...kids);
 }
 
 /** Save bytes as a file in the browser's download folder. */

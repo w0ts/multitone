@@ -42,7 +42,7 @@ def test_tabs_switch_while_dnx_never_answers(site):
 
 
 def test_tabs_switch_while_the_manager_module_never_answers(site):
-    """manager/dnx.js itself held: the tabs still switch, and the Firmware tab still mounts"""
+    """manager/dnx.js itself held: the tabs still switch, and the Firmwares tab still mounts"""
     url, _ = site
     run_check("web_manager_tabs_check.mjs", url, "--hang", "manager/dnx.js")
 

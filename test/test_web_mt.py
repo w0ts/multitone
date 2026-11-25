@@ -100,7 +100,7 @@ def test_stock_112_in_both_formats_as_the_document_says(tmp_path):
 def test_the_manager_only_mounts_the_panel():
     """the panel is one module: the manager mounts it once, with the browser's MIDI; the module has no globals but its own"""
     main = (SITE / "manager" / "main.js").read_text()
-    assert main.count("opts.fw.mount(") == 1 and "fw: opts.fw || root.MultitoneFw" in (SITE / "multitone-manager.js").read_text()
+    assert main.count("opts.fw.mount(") == 1 and main.count("opts.flash.mount(") == 1 and "fw: opts.fw || root.MultitoneFw" in (SITE / "multitone-manager.js").read_text()
     assert "busy: () => running !== null" in main                    # one user of the port at a time
     mod = (SITE / "multitone-fw.js").read_text()
     assert "requestMIDIAccess" not in mod and "document." not in mod and "window." not in mod

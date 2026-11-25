@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>w0ts / Multitone · Convert</title>
+<meta name="description" content="Making a Digitone II firmware a Multitone guest: dual boot, and living beside other firmwares on one DN2.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect width=%2716%27 height=%2716%27 rx=%273%27 fill=%27%2367d0ca%27/%3E%3Cpath d=%27M3 12V4l2.5 4L8 4l2.5 4L13 4v8%27 fill=%27none%27 stroke=%27%23000%27 stroke-width=%271.6%27/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://w0ts.github.io/site-style/common.css">
+<link rel="stylesheet" href="multitone.css">
+<style>
+/* the two states every row carries (no prose): built and tested on the DN2, or designed and not built */
+.st { display: inline-block; font: 600 11px/1.6 var(--font-mono); padding: 0 6px; border-radius: 3px; white-space: nowrap; }
+.st.b { background: var(--accent); color: #000; }
+.st.d { border: 1px solid var(--line); color: var(--dim); }
+td, th { vertical-align: top; }
+.wrap { overflow-x: auto; }
+</style>
+<script src="https://w0ts.github.io/site-style/switcher.js" defer></script>
+</head>
+<body>
+<main>
+  <header class="site"><div class="titlebar"><h1><a href="https://w0ts.github.io/">w0ts</a> / Multitone</h1></div><nav class="site" aria-label="Multitone pages"><a href="about.html">About</a><a href="installer.html">Installer</a><a href="manager.html">Manager</a><a href="convert.html" aria-current="page">Convert</a><a href="https://github.com/w0ts/multitone" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a></nav></header>
+
+  <section>
+    <h2>Key</h2>
+    <p><span class="st b">BUILT · DN2</span> built, tested on the DN2 &nbsp; <span class="st d">DESIGNED</span> designed, not built &nbsp; (to confirm): no value in any source</p>
+  </section>
+
+  <section>
+    <h2>1 · Dual boot</h2>
+    <h3>Pieces</h3>
+    <div class="wrap"><table>
+      <thead><tr><th>piece</th><th>state</th><th>facts</th><th>source</th></tr></thead>
+      <tbody>
+        <tr><td>stage 1</td><td><span class="st b">BUILT · DN2</span></td><td>stock 1.12 MAIN OS (3,196,288 B) + platform area with one CODE chunk: load 0x47F00000, image starts 'MTKT' (0x4D544B54), u32 build id at +4; no other CODE chunk</td><td>dnfw/mods/multitone.py, platform.py, patch/area.py</td></tr>
+        <tr><td>stage 1 edits of stock</td><td><span class="st b">BUILT · DN2</span></td><td>0x400CF086 DSP upload's early call → nops; 0x400CF0F2 decision point → jsr mt1_hook; UI loop redraw test 0x4002E464 → the PLAY list</td><td>multitone.py; s1.h</td></tr>
+        <tr><td>power-on keys</td><td><span class="st b">BUILT · DN2</span></td><td>none: the root's pick · PLAY: FIRMWARE list (STOCK 1.12 last row) · STOP: stock 1.12, no chain</td><td>multiboot.md "Stage 1 = stock 1.12 + the Multitone kernel only"</td></tr>
+        <tr><td>+Drive range</td><td><span class="st b">BUILT · DN2</span></td><td>sectors 0x4D8000..0x5D7FFF, 64 parts × 0x4000 sectors (8 MiB); part 0 = root (sector 0x4D8000); part n = slot n (1..62); header sector 0x4D8000 + n × 0x4000, payload from the next</td><td>s1.h</td></tr>
+        <tr><td>root (32 B)</td><td><span class="st b">BUILT · DN2</span></td><td>'MTRO', version 1, pick, pending, tries, last_why, spare, CRC-32</td><td>s1.h struct mt1_root</td></tr>
+        <tr><td>slot format v1</td><td><span class="st b">BUILT · DN2</span></td><td>64 B header ('MTSL', 1, base 0x0112, len, crc, flags, name[32], spare, CRC-32); payload: the OS container from 'ELE3'; stage 1 unpacks MAIN OS each boot; max 0x2FFE00 B</td><td>s1.h struct mt1_slot; <a href="https://github.com/w0ts/multitone/blob/main/docs/protocol-7d03.md">protocol-7d03.md</a></td></tr>
+        <tr><td>slot format v2</td><td><span class="st b">BUILT · DN2</span></td><td>128 B header (+ img_len, img_crc, nranges, 4 × (off, len, crc), CRC-32 at 124); payload: MAIN OS unpacked, padded to 512, then the container minus section 3's stored bytes (ranges padded to 4); image 0x100000..0x400000 B</td><td>s1.h struct mt1_slot2, mt1_slot2_room</td></tr>
+        <tr><td>7D 03 receiver in the guest</td><td><span class="st b">BUILT · DN2</span></td><td>F0 00 20 3C 7D 03, USB only; INFO, BEGIN, WRITE, END, PICK, FORGET, SLOT, BEGIN2; protocol 2; writes only Multitone's range; header written last</td><td>guestrx.c; protocol-7d03.md</td></tr>
+        <tr><td>healthy report</td><td><span class="st b">BUILT · DN2</span></td><td>guest: after 30 s of UI clears the root's pending and tries; stage 1: tries max 2 (MT1_TRIES_MAX), then stock 1.12 until a new pick</td><td>guestrx.c mt_healthy; s1.h</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>At chain time</h3>
+    <div class="wrap"><table>
+      <thead><tr><th>step</th><th>where</th><th>what</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>stage 1, decision point 0x400CF0F2</td><td>keys; root; the pick's header (v1 or v2, CRC, mt1_slot2_room)</td></tr>
+        <tr><td>2</td><td>stage 1</td><td>read the slot into the window 0x47800000 (image part 4 MiB, then container part 0x47C00000, 3 MiB); v1: unpack MAIN OS; v2: check img_crc and range CRCs</td></tr>
+        <tr><td>3</td><td>stage 1</td><td>root: pending 1, tries + 1; MBHO mark (0x4D42484F) at 0x47F0FF00; soft reset</td></tr>
+        <tr><td>4</td><td>kernel mt_init, pre-main (0x4000053E on stock 1.12)</td><td>check the mark and the staged bytes (fail open); copy the image over 0x40000400</td></tr>
+        <tr><td>5</td><td>kernel</td><td>patch the guest: R1 (SPI NOR read → staged copy; COKi probes answered as erased) · U (OsUpgradeStart → stock's "Could not initiate OS upgrade")</td></tr>
+        <tr><td>6</td><td>kernel</td><td>clear the maintenance bit (bit 5) of the boot flags; jump through the guest's vector at 0x40000400</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>What a guest needs</h3>
+    <div class="wrap"><table>
+      <thead><tr><th>need</th><th>state</th><th>facts</th><th>source</th></tr></thead>
+      <tbody>
+        <tr><td>stock base</td><td><span class="st b">BUILT · DN2</span></td><td>built on stock OS 1.12 (base 0x0112); stage 1 takes 1.12 only</td><td>s1.h; guestrx.c</td></tr>
+        <tr><td>the 7D 03 receiver</td><td><span class="st b">BUILT · DN2</span></td><td>in Wishes: from link.c's SysEx router; 1.12 sites: block read 0x4012C87A, write 0x4012CA60, ready 0x4461C68C, sector count 0x4461C6B0, SysEx send 0x401236D2</td><td>guestrx.c</td></tr>
+        <tr><td>the healthy report</td><td><span class="st b">BUILT · DN2</span></td><td>call mt_healthy after 30 s of UI; a guest that never reports: dropped after 2 tries</td><td>guestrx.c; s1.h</td></tr>
+        <tr><td>keep out of the kernel's RAM</td><td><span class="st b">BUILT · DN2</span></td><td>window 0x47800000..0x47F00000; kernel 0x47F00000..0x47F10000 (mark 0x47F0FF00); start-up stack above</td><td>mt.h</td></tr>
+        <tr><td>address table per stock version</td><td><span class="st d">DESIGNED</span></td><td>one generated, byte-checked site table per stock version; a version not in the table: the kernel switches itself off. Today: 1.12 sites in the code</td><td>multiboot.md 3.2</td></tr>
+        <tr><td>build glue</td><td><span class="st d">DESIGNED</span></td><td>a dnfw mod (multiboot): the kernel as the first CODE chunk, the unpatch table, the 'MBFW' descriptor from multiboot.toml (number, id, name, version, stock base, ranges, machine block); without dnfw: a pre-main hook before the BSS clear + the table generator</td><td>multiboot.md 3.2, 3.4</td></tr>
+        <tr><td>MBFW descriptor</td><td><span class="st d">DESIGNED</span></td><td>magic, abi, number, id[4], name[16], version, stock_os, stock_crc, build_id, drive ranges, RAM ranges, machine_lo/hi, unpatch table, known formats</td><td>multiboot.md 3.2</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section>
+    <h2>2 · Side by side on one DN2</h2>
+    <div class="wrap"><table>
+      <thead><tr><th>rule</th><th>state</th><th>facts</th><th>source</th></tr></thead>
+      <tbody>
+        <tr><td>registry line</td><td><span class="st d">DESIGNED</span></td><td>number (u16, 1..0x3FFF; 0 = stock), id (4 ASCII letters), brand, name, machine types, +Drive ranges, RAM ranges; first come, never reused</td><td>registry/firmwares.txt; design.md 2.1</td></tr>
+        <tr><td>adding a line</td><td><span class="st d">DESIGNED</span></td><td>pull request to registry/firmwares.txt; merged only when it overlaps no other line; a member's gate refuses a build that differs from its line</td><td>design.md 2.1</td></tr>
+        <tr><td>identity</td><td><span class="st d">DESIGNED</span></td><td>brand . name . version (e.g. Elektron . DN2 . 1.12, w0ts . Wishes . 0.69.6); binary 'MTID' record 64 B</td><td>spec/identity.md</td></tr>
+        <tr><td>open list</td><td><span class="st d">DESIGNED</span></td><td>brand . name . min . max per entry; a project opens only inside an entry; 'MTOL', at most 16 entries of 48 B</td><td>spec/identity.md</td></tr>
+        <tr><td>project ids</td><td><span class="st d">DESIGNED</span></td><td>PID: random 64-bit project id at first save; MADE, LAST (firmware number, version); USES (firmware numbers in the project, MUST flags)</td><td>design.md 2.4, 2.5</td></tr>
+        <tr><td>machine types</td><td><span class="st d">DESIGNED</span></td><td>a block per firmware; types up to 62 (the DSP's lookup has 63 words); stock 0..17 (to confirm: the stock count); Wishes 50..62 proposed, 50..55 in use</td><td>registry/firmwares.txt; design.md 2.1</td></tr>
+        <tr><td>+Drive ranges</td><td><span class="st d">DESIGNED</span></td><td>owned by formats (magic, owner, ranges); one sector, one owner; no overlap. Today: below 0x458000 stock store · 0x458000..0x5D7FFF stock factory buffer · 0x5D8000..0x5FFFFF Wishes · 0x600000..0x6FFFFF upstream · 0x700000.. upstream library</td><td>design.md 2.2, 2.3</td></tr>
+        <tr><td>RAM ranges</td><td><span class="st d">DESIGNED</span></td><td>above stock BSS (ends 0x466b84d0 on 1.12); Wishes 0x4670c000..0x47800000; kernel 0x476F8000..0x47700000 and 0x47800000..0x47FFFFFF</td><td>registry/firmwares.txt</td></tr>
+        <tr><td>erase</td><td><span class="st d">DESIGNED</span></td><td>ERASE MOD DATA: the running firmware's formats; ERASE ALL MOD DATA: every registered range</td><td>design.md 2.7</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>The trailer on every item type</h3>
+    <p><span class="st d">DESIGNED</span> one shared envelope per item: a 14-byte link ('W', link version 2, 64-bit hash, length, check) in the item's one free place; the record: TLV, one top-level field per firmware number (bit 15 MUST, bit 14 tied to the stock part); a firmware edits only its own field. Today Wishes writes link version 1 (its fields only). Source: design.md 2.4; Wishes docs/wishes-record.md.</p>
+    <div class="wrap"><table>
+      <thead><tr><th>item</th><th>stored size</th><th>the link's place (stored bytes)</th></tr></thead>
+      <tbody>
+        <tr><td>sound / preset</td><td>359 B</td><td>lane ids 4..28 (bytes 36, 44 .. 84)</td></tr>
+        <tr><td>kit</td><td>10,752 B</td><td>10,416..10,429</td></tr>
+        <tr><td>pattern</td><td>89,088 B</td><td>the body of the last unused lock record (68,148 + 258 i, + 2)</td></tr>
+        <tr><td>song</td><td>3,072 B</td><td>2,900..2,913</td></tr>
+        <tr><td>project settings</td><td>1,024 B</td><td>544..557</td></tr>
+      </tbody>
+    </table></div>
+    <div class="wrap"><table>
+      <thead><tr><th>an item from another firmware</th><th>shown</th><th>done</th></tr></thead>
+      <tbody>
+        <tr><td>no MUST fields, none of its machine types</td><td>nothing</td><td>normal</td></tr>
+        <tr><td>fields of a firmware not running, none MUST</td><td>"HAS DATA FROM &lt;NAME&gt;: KEPT, NOT USED"</td><td>kept byte for byte</td></tr>
+        <tr><td>MUST fields, or another firmware's machine types</td><td>"MADE WITH &lt;NAME&gt; V&lt;x&gt;" / "OPEN READ-ONLY? Y/N"</td><td>YES: SAVE refused ("READ-ONLY: SAVE AS A NEW PROJECT"); NO: "SAVING LOSES &lt;NAME&gt;'S SOUNDS"</td></tr>
+      </tbody>
+    </table></div>
+    <p class="note">Source: design.md 2.6 <span class="st d">DESIGNED</span></p>
+  </section>
+</main>
+</body>
+</html>

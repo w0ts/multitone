@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later
  * multitone-manager.js: the device manager, as one component a page mounts (docs/embedding.md).
  *
- *   MultitoneManager.mount(el, { base, flags, samples, link, midi, storageKey }) -> { show(name), tabs }
+ *   MultitoneManager.mount(el, { base, flags, samples, link, midi, firmware, storageKey }) -> { show(name), tabs }
  *
  * A plain script, on purpose: it builds the tab bar, the panels, the WRITE switch and the dialog inside EL and
  * switches the tabs itself, synchronously, before any module loads. The tabs' contents come from manager/main.js
@@ -10,22 +10,32 @@
  * DNX import). No page header, no site style: the host page gives both (common.css, then its own accent).
  *
  *   base        where manager/ and its dnx/ are served (default: this script's own folder)
- *   flags       { firmware: true }: false hides the Firmware tab (a host before Multitone is released)
+ *   flags       { firmware: true }: false hides the Firmwares tab (a host before Multitone is released)
  *   samples     an element the host owns (its sample import): moved into the Samples tab; none -> no Samples tab
  *   link        () -> the host's sample link (Wishes' window.WishesLink), for samples inside projects and backups
  *   midi        a MIDIAccess (with SysEx) the host already holds, or () -> Promise<MIDIAccess>
+ *   firmware    the Firmwares tab's flasher options: { stage1(sha), verify(bytes, sha), known(sha) } (what may be flashed)
+ *   help        an element the host owns (its notes): behind a (?) button beside the tab bar, in a popover
+ *   instrument  an element the host owns: placed under the tab bar
+ *   connection  a MultitoneMidi connection (multitone-midi.js); default: one of its own, at the row's left
  *   storageKey  the localStorage key of the last tab (default "multitone.manager.tab")
- * The Firmware tab mounts MultitoneFw (multitone-fw.js, loaded by the page before this script).
+ * The Firmwares tab is the shared flasher (multitone-flash.js: pick a .syx; Send to the +Drive, or Flash for a Multitone
+ * stage 1 or a cleared Wishes build), with MultitoneFw's slot panel (multitone-fw.js) as its +Drive target; both are
+ * loaded by the page before this script.
  */
 "use strict";
 (function (root) {
-  const TABS = [["firmware", "Firmware"], ["projects", "Projects"], ["presets", "Presets"], ["kits", "Kits"],
+  const TABS = [["firmware", "Firmwares"], ["projects", "Projects"], ["presets", "Presets"], ["kits", "Kits"],
     ["backup", "Backup"], ["samples", "Samples"]];
   const DNX_TABS = ["projects", "presets", "kits", "backup"];
   const here = root.document && root.document.currentScript ? new URL(".", root.document.currentScript.src).href : "";
   const CSS = `
-.mgr .mbar { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin: 0 0 var(--sp-3); }
-.mgr .mbar .tabs { flex-wrap: wrap; }
+.mgr .mbar { display: flex; align-items: center; gap: var(--sp-2) var(--sp-3); flex-wrap: wrap; margin: 0 0 var(--sp-3); }
+/* the tabs: the Optimist manual's sub-navigation (web/site_manual.py nav.manual): text links, right-aligned */
+.mgr nav.mtabs { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 6px 14px; font-size: 14px; }
+.mgr .mbar .spacer { flex: 1; }
+.mgr nav.mtabs a { color: var(--accent-text); text-decoration: none; cursor: pointer; } .mgr nav.mtabs a:hover { text-decoration: underline; }
+.mgr nav.mtabs a[aria-current="page"] { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 .mgr .wswitch { flex-direction: row; align-items: center; gap: var(--sp-2); padding: var(--sp-1) var(--sp-3); min-height: var(--ctl-h);
   border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--panel); color: var(--ink); font-size: var(--fs-2); font-weight: 600; cursor: pointer; }
 body.writing { box-shadow: inset 0 0 0 4px var(--err); }
@@ -33,7 +43,11 @@ body.writing .mgr .wswitch { border-color: var(--err); color: var(--err); backgr
 .mgr .wswitch input { accent-color: var(--err); }
 .mgr #mgrState:empty { display: none; }
 .mgr .banks .bankbtn { min-width: 2.6em; font-family: var(--font-mono); }
-.mgr .slot { font-family: var(--font-mono); }`;
+.mgr .slot { font-family: var(--font-mono); }
+.mgr .mhelp { min-height: 28px; min-width: 28px; padding: 0 8px; border-radius: 50%; font-weight: 600; }
+.mgr-pop { max-width: min(640px, calc(100vw - 32px)); padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl);
+  background: var(--panel, var(--bg)); color: var(--ink, var(--text)); }
+.mgr-pop::backdrop { background: rgb(0 0 0 / .3); }`;
 
   function mount(el, opts = {}) {
     const doc = el.ownerDocument, win = doc.defaultView;
@@ -50,28 +64,42 @@ body.writing .mgr .wswitch { border-color: var(--err); color: var(--err); backgr
     const loading = '<p class="note">Loading the manager (DNX)…</p>';
     el.innerHTML = `
   <div class="mbar">
-    <div class="tabs" role="tablist" aria-label="Manager">${tabs.map(([n, label]) =>
-      `<button class="mtab" role="tab" data-panel="${n}" aria-selected="false">${label}</button>`).join("")}</div>
+    <span class="mconn"></span>
+    <nav class="mtabs" role="tablist" aria-label="Manager">${tabs.map(([n, label]) =>
+      `<a href="#${n}" class="mtab" role="tab" data-panel="${n}" aria-selected="false">${label}</a>`).join("")}</nav>
+    ${opts.help ? '<button type="button" class="quiet mhelp" popovertarget="mgrPop" aria-label="What each tab needs" title="What each tab needs">?</button>' : ""}
     <span class="spacer"></span>
     <label class="check wswitch" title="Nothing is written to the instrument while this is off"><input type="checkbox" id="writeSw"> WRITE</label>
   </div>
   <p id="mgrState" class="note"></p>
-  ${tabs.map(([n]) => `<div class="mpanel" id="p-${n}" hidden>${n === "firmware" ? '<section><h2>Firmwares</h2><div id="mtPanel"></div></section>'
+  ${tabs.map(([n]) => `<div class="mpanel" id="p-${n}" hidden>${n === "firmware" ? '<section><div id="mtPanel"></div></section>'
       : DNX_TABS.includes(n) ? loading : ""}</div>`).join("\n  ")}
   <dialog id="mgrDlg"><form method="dialog"><div id="mgrDlgBody"></div><div class="row"><span class="spacer"></span><button value="no" class="quiet">Cancel</button> <button value="yes">Continue</button></div></form></dialog>`;
+    const connection = opts.connection || (root.MultitoneMidi ? root.MultitoneMidi.mount(el.querySelector(".mconn")) : null);
+    if (opts.connection || !connection) el.querySelector(".mconn").remove();
+    if (opts.instrument) { el.querySelector(".mbar").after(opts.instrument); opts.instrument.hidden = false; }
     if (opts.samples) { el.querySelector("#p-samples").append(opts.samples); opts.samples.hidden = false; }
+    if (opts.help) {
+      const pop = doc.createElement("div");
+      pop.id = "mgrPop"; pop.className = "mgr-pop"; pop.setAttribute("popover", "");
+      pop.append(opts.help); opts.help.hidden = false;
+      el.append(pop);
+    }
 
     function show(name) {
       const tab = el.querySelector(`.mtab[data-panel="${name}"]`);
       if (!tab) return false;
-      for (const b of el.querySelectorAll(".mtab")) b.setAttribute("aria-selected", String(b.dataset.panel === name));
+      for (const b of el.querySelectorAll(".mtab")) {
+        b.setAttribute("aria-selected", String(b.dataset.panel === name));
+        if (b.dataset.panel === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+      }
       for (const p of el.querySelectorAll(".mpanel")) p.hidden = p.id !== "p-" + name;
       try { win.localStorage.setItem(key, name); } catch (_) { /* no storage: the page starts on the first tab */ }
       root.MultitoneManagerTab = name;
       doc.dispatchEvent(new win.CustomEvent("manager-tab", { detail: name }));
       return true;
     }
-    for (const b of el.querySelectorAll(".mtab")) b.addEventListener("click", () => show(b.dataset.panel));
+    for (const b of el.querySelectorAll(".mtab")) b.addEventListener("click", (e) => { e.preventDefault(); show(b.dataset.panel); });
     // the WRITE switch's red edge round the page, here (DNX's own gate follows it in manager/main.js)
     el.querySelector("#writeSw").addEventListener("change", (e) => doc.body.classList.toggle("writing", e.target.checked));
     let saved = null;
@@ -80,13 +108,14 @@ body.writing .mgr .wswitch { border-color: var(--err); color: var(--err); backgr
 
     // the contents: manager/main.js, beside the tabs (never in front of them)
     import(new URL("manager/main.js", base).href)
-      .then((m) => m.start({ flags, link: opts.link, midi: opts.midi, fw: opts.fw || root.MultitoneFw }))
+      .then((m) => m.start({ flags, link: opts.link, midi: opts.midi, fw: opts.fw || root.MultitoneFw,
+        flash: opts.flash || root.MultitoneFlash, firmware: opts.firmware || {}, connection }))
       .catch((e) => {
         const s = el.querySelector("#mgrState");
         s.className = "note bad";
         s.textContent = `The manager did not load (${e && e.message || e}): only the Samples tab works.`;
       });
-    return { show, tabs: tabs.map(([n]) => n) };
+    return { show, tabs: tabs.map(([n]) => n), connection };
   }
 
   root.MultitoneManager = { mount, TABS: TABS.map(([n]) => n) };

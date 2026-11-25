@@ -49,24 +49,26 @@ def test_the_flasher_replays_transfers_recorded_update_byte_for_byte():
 
 
 def test_the_panel_never_starts_by_itself():
-    """MIDI only on a click; Flash only after a device answered, the risks ticked, the host's verify and a confirm"""
+    """MIDI only on Connect; Flash only for a stage 1 or a Wishes build (the host's lists), after a device answered, the
+    risks ticked and a confirm"""
     mod = (SITE / "multitone-flash.js").read_text(encoding="utf-8")
     panel = mod.split("function mount(el, opts = {}) {", 1)[1]
     assert panel.count("requestMIDIAccess({ sysex: true })") == 1 and "async function access()" in panel
     assert panel.count(".flash(") == 1
     go = panel.split('r("go").onclick = async () => {', 1)[1]
-    assert go.index("opts.verify") < go.index("ask(") < go.index(".flash(")
+    assert go.index("!p.flash") < go.index("ask(") < go.index(".flash(")
+    assert "await opts.verify(S.bytes, sha)" in panel and "stage1Of(fw, S.bytes, sha, opts.stage1)" in panel
     assert "!(S.dev && S.dev.ok) || !ticked" in panel
     for tick in ("+Drive", "Stable power", "Transfer, Overbridge", "DIN MIDI cable", "UPGRADE OS NOW?"):
         assert tick in mod.split('data-r="risk"', 1)[0].rsplit("<label", 1)[1], tick
 
 
 def test_the_panel_warns_about_multitone_and_checks_for_a_guest():
-    """(a) says what a stock OS update does to Multitone (docs/embedding.md: the design's rule); a firmware Multitone
-    booted from a slot (7D 03 INFO, booted as a guest) keeps Flash off"""
+    """the User's warnings (2026-11-25), and Multitone's receiver asked on Connect (7D 03 INFO: present, guest)"""
     mod = (SITE / "multitone-flash.js").read_text(encoding="utf-8")
-    assert "replaces Multitone's stage 1 in the flash" in mod and "stay on the +Drive" in mod and "STOP held" in mod
-    assert "await bootedAsGuest()" in mod and "{ ok: false }" in mod
+    assert "This replaces Multitone in the DN2's flash." in mod and "Multitone is protecting the flash" in mod
+    assert "Updating Multitone (stage 1)." in mod
+    assert "const mt = await multitone();" in mod and "S.mt = mt ? { present: true, guest: mt.guest } : { present: false };" in mod
 
 
 def test_the_module_has_no_globals_but_its_own():
@@ -79,6 +81,12 @@ def test_the_site_carries_the_flasher(tmp_path):
     out = tmp_path / "site"
     subprocess.run(["bash", str(ROOT / "scripts" / "make_site.sh"), str(out), "--no-dnx"], check=True, capture_output=True)
     assert (out / "multitone-flash.js").read_bytes() == (SITE / "multitone-flash.js").read_bytes()
-    page = (out / "flash.html").read_text(encoding="utf-8")
-    assert page.index('<script src="multitone-fw.js"></script>') < page.index('<script src="multitone-flash.js"></script>')
-    assert "MultitoneFlash.mount(" in page
+    mgr = (out / "manager.html").read_text(encoding="utf-8")         # the Firmwares tab
+    assert mgr.index('<script src="multitone-fw.js"></script>') < mgr.index('<script src="multitone-flash.js"></script>') \
+        < mgr.index('<script src="multitone-manager.js"></script>')
+    assert "stage1: (sha) => S1.has(sha)" in mgr
+    inst = (out / "installer.html").read_text(encoding="utf-8")       # the installer's own flasher
+    assert inst.index('<script src="multitone-flash.js"></script>') < inst.index('<script src="multitone-install.js"></script>')
+    assert "flasherEl: document.getElementById(\"flasher\")" in inst
+    assert not (out / "flash.html").exists() and not (out / "install.html").exists()
+    assert (out / "multitone.json").read_text().strip() == "[]"             # no cleared stage 1 yet: nothing flashes as one

@@ -14,7 +14,8 @@ const $ = (id) => document.getElementById(id);
 
 let started = false;
 
-/** opts: {flags, link: () => the host's sample link, midi: MIDIAccess | () => Promise<MIDIAccess>, fw: MultitoneFw} */
+/** opts: {flags, link: () => the host's sample link, midi: MIDIAccess | () => Promise<MIDIAccess>, fw: MultitoneFw,
+ *  flash: MultitoneFlash (the Firmwares tab; without it, MultitoneFw's slot panel alone), firmware: the flasher's options} */
 export function start(opts = {}) {
   if (started) return;
   started = true;
@@ -110,6 +111,7 @@ export function start(opts = {}) {
 
   // ---- Firmware: the Multitone panel (multitone-fw.js; its protocol: docs/protocol-7d03.md), mounted as it is ----
   async function midiAccess() {
+    if (opts.connection) return opts.connection.access();
     if (typeof opts.midi === "function") return opts.midi();
     if (opts.midi) return opts.midi;
     return link()?.midi || navigator.requestMIDIAccess({ sysex: true });
@@ -118,6 +120,14 @@ export function start(opts = {}) {
     const panel = $("mtPanel");
     if (!panel) return;
     if (!opts.fw) { panel.textContent = "The firmware panel did not load."; return; }
+    // the shared flasher (multitone-flash.js): a .syx to the +Drive (the slot panel below it) or, for a Multitone stage 1
+    // or a cleared Wishes build only, to the flash; MIDI is asked for on its Connect
+    if (opts.flash) {
+      mt = opts.flash.mount(panel, Object.assign({}, opts.firmware, {
+        midi: midiAccess, connection: opts.connection, fw: opts.fw, busy: () => running !== null, log: (text) => say(text),
+      }));
+      return;
+    }
     try {
       mt = opts.fw.mount(panel, await midiAccess(), {
         busy: () => running !== null,

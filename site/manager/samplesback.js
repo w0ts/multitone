@@ -1,31 +1,210 @@
-// Our samples in backups: read back over the sample link (F0 00 20 3C 7D 01; csrc/sampler/link.c,
-// lib.c). The read-back commands come with the firmware's link protocol that adds them
-// (docs/sampler.md, "Reading back (backup)"). Until the instrument runs such a build, a backup holds
-// the stock parts only and says so.
+// Our samples in backups: read back over Wishes' sample link (F0 00 20 3C 7D 01), sample link 8 (dn2-wishes
+// docs/sampler.md, "Reading back (backup)"; docs/project-pools.md; the host reference tools/dn2readback.py).
+//   11 READ       u32 sector, u8 quarter -> u32 sector, u8 quarter, 128 bytes (sectors 0x600000 .. the device's end)
+//   14 POOL       u8 op first, echoed: 0 LIST u8 project -> 48 bytes; 1 BEGIN, 2 WRITE, 3 END (PUT); 4 REREAD
+//   15 LIB ENTRY  u16 k -> u16 k, the entry's 64 bytes
+// Every field is little-endian; status 4 is busy (asked again). `link` is the host's sample link:
+// {call(cmd, payload, timeout, tries) -> {payload}, dev: {proto, lib}} (Wishes' window.WishesLink).
 
-/** The link protocol from which the read-back exists (set with the firmware change). */
-export const READBACK_PROTO = Infinity;
+/** The link protocol from which the read-back exists (HELLO's protocol byte). */
+export const READBACK_PROTO = 8;
+/** Why "with samples" is off, short (dn2-wishes main 0.72.1: link 8 merged 2026-11-25, in no released build yet). */
+export const NEEDS = "needs Wishes with sample link 8 (not in a release yet)";
 
-function readbackMissing(link) {
-  if (!link?.dev) return "the sample link is not connected (press Connect above): samples left out";
-  if (link.dev.proto < READBACK_PROTO) return `the instrument's sample link (${link.dev.proto}) cannot read samples back yet: samples left out`;
+const READ = 11, POOL = 14, LIB_ENTRY = 15;
+const LIST = 0, PUT_BEGIN = 1, PUT_WRITE = 2, PUT_END = 3;
+const QUARTER = 128, IMAGE_SECTOR = 0x600000, DSP_RATE = 48000;
+const DATA_OFFSET = 0x1000, NAMES_OFFSET = 0x808, NAME_BYTES = 8, SLOTS = 128;
+const META_MAGIC = 0x54454D53, META_SLOTS_AT = 12 + 64 * 32, META_SLOT_BYTES = 40, META_NAME_BYTES = 36;
+const L_META_AT = 10, META_ROOM = 0x2000, FMT_I16 = 1;
+const LIST_SECTORS = [10, 26, 218];
+const POOL_KEYS = ["project", "flags", "listFlags", "copy", "sector", "sectors", "seq", "generation", "owner",
+  "bankSector", "bankSectors", "imageSector", "imageSectors", "poolDdr", "dataOffset"];
+
+const le32 = (b, i) => (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0;
+const put32 = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
+const f32 = (b, i) => new DataView(b.buffer, b.byteOffset + i, 4).getFloat32(0, true);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const CRC = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  return t;
+})();
+/** zlib's CRC-32 */
+export function crc32(b) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+/** zlib's adler-32 */
+export function adler32(b) {
+  let a = 1, s = 0;
+  for (let i = 0; i < b.length; i++) { a = (a + b[i]) % 65521; s = (s + a) % 65521; }
+  return ((s << 16) | a) >>> 0;
+}
+
+/** why the read-back cannot run on this link, or "" */
+export function readbackMissing(link) {
+  if (!link?.dev) return "the sample link is not connected (Connect above)";
+  if (!(link.dev.proto >= READBACK_PROTO)) return NEEDS;
   return "";
 }
 
-/** A project's samples: {files: [{path, bytes}], missing: "" | why they were left out}. */
-export async function projectSamples(link, _slot, _say) {
-  const missing = readbackMissing(link);
-  if (missing) return { files: [], missing };
-  throw new Error("sample read-back: not built yet");
+/** one call, asked again while the DN2 answers busy (status 4) */
+async function call(link, cmd, payload, { timeout = 3000, busyTries = 40 } = {}) {
+  for (let k = 0; ; k++) {
+    try {
+      const r = await link.call(cmd, payload, timeout, 3);
+      return r.payload instanceof Uint8Array ? r.payload : Uint8Array.from(r.payload || []);
+    } catch (e) {
+      if (!/: 4$|busy/.test(String(e && e.message)) || k >= busyTries) throw e;
+      await sleep(250);
+    }
+  }
 }
 
-/** Every library sample, the pool image and the 128 pool lists, for a full backup. */
-export async function allSamples(link, _say) {
-  const missing = readbackMissing(link);
-  if (missing) return { files: [], missing };
-  throw new Error("sample read-back: not built yet");
+export async function readSector(link, sector) {
+  const out = new Uint8Array(512);
+  for (let q = 0; q < 4; q++) {
+    const r = await call(link, READ, [...put32(sector), q]);
+    if (r.length !== 5 + QUARTER || le32(r, 0) !== sector || r[4] !== q) throw new Error(`READ ${sector}.${q}: a reply that is not its quarter`);
+    out.set(r.subarray(5), QUARTER * q);
+  }
+  return out;
+}
+export async function readSectors(link, first, count, progress = () => {}) {
+  const out = new Uint8Array(512 * count);
+  for (let k = 0; k < count; k++) { out.set(await readSector(link, first + k), 512 * k); progress(k + 1, count); }
+  return out;
 }
 
-export async function restoreProjectSamples(_link, _slot, _samples, _say) {
-  throw new Error("restoring a project's samples needs the sample link's read-back firmware: not built yet");
+/** POOL LIST: project 0..127, 128 the legacy list, 255 the pool loaded now */
+export async function poolInfo(link, project) {
+  const r = await call(link, POOL, [LIST, project]);
+  if (r.length !== 49 || r[0] !== LIST) throw new Error(`POOL LIST: a reply of ${r.length} bytes`);
+  const v = [r[1], r[2], r[3], r[4]];
+  for (let i = 0; i < 11; i++) v.push(le32(r, 5 + 4 * i));
+  const d = Object.fromEntries(POOL_KEYS.map((k, i) => [k, v[i]]));
+  d.owner = d.owner >= 0x80000000 ? d.owner - 0x100000000 : d.owner;
+  return d;
+}
+
+/** the samples a directory page names (slots with frames); long names from the meta block */
+export function slotsOf(dirpage, meta = null) {
+  const out = [];
+  const useMeta = !!meta && meta.length >= META_SLOTS_AT && le32(meta, 0) === META_MAGIC;
+  for (let k = 0; k < SLOTS; k++) {
+    const at = 8 + 16 * k, addr = le32(dirpage, at), frames = le32(dirpage, at + 4), fw = le32(dirpage, at + 12);
+    if (!frames || !addr) continue;
+    const text = (b, o, n) => { let s = ""; for (let i = 0; i < n && b[o + i]; i++) s += String.fromCharCode(b[o + i]); return s; };
+    let name = text(dirpage, NAMES_OFFSET + NAME_BYTES * k, NAME_BYTES);
+    if (useMeta) name = text(meta, META_SLOTS_AT + META_SLOT_BYTES * k + 4, META_NAME_BYTES) || name;
+    out.push({ slot: k, addr, frames, rate: f32(dirpage, at + 8), fmt: fw & 255, slices: (fw >>> 8) & 255, name });
+  }
+  return out;
+}
+
+/** a mono WAV: 16-bit PCM (format 1) or 32-bit float (0), at the sample's own rate */
+export function wavBytes(frames, fmt, rateRatio) {
+  const rate = Math.max(1, Math.round(rateRatio * DSP_RATE)), width = fmt === FMT_I16 ? 2 : 4, tag = fmt === FMT_I16 ? 1 : 3;
+  const body = frames.length & 1 ? [...frames, 0] : frames;
+  const u16 = (v) => [v & 255, (v >>> 8) & 255];
+  const fmtChunk = [...u16(tag), ...u16(1), ...put32(rate), ...put32(rate * width), ...u16(width), ...u16(8 * width)];
+  const head = [..."RIFF"].map((c) => c.charCodeAt(0)).concat(put32(4 + 8 + fmtChunk.length + 8 + body.length),
+    [..."WAVEfmt "].map((c) => c.charCodeAt(0)), put32(fmtChunk.length), fmtChunk, [..."data"].map((c) => c.charCodeAt(0)), put32(frames.length));
+  const out = new Uint8Array(head.length + body.length);
+  out.set(head, 0); out.set(body, head.length);
+  return out;
+}
+
+const safeName = (s) => (s.replace(/[^A-Za-z0-9 \-_.]/g, "_").trim() || "SAMPLE");
+const pad3 = (n) => String(n).padStart(3, "0");
+
+/** a slot's frames, read from the pool image (its byte 0 is sector IMAGE_SECTOR + 1) */
+async function imageFrames(link, slot, ddr) {
+  const off = slot.addr - ddr, n = slot.frames * (slot.fmt === FMT_I16 ? 2 : 4);
+  const first = IMAGE_SECTOR + 1 + Math.floor(off / 512), count = Math.ceil((off % 512 + n) / 512);
+  return (await readSectors(link, first, count)).slice(off % 512, off % 512 + n);
+}
+
+/** one project's list (its sectors exactly) and the samples it names, under PREFIX */
+async function listAndSamples(link, info, prefix, say, seen = null) {
+  const raw = await readSectors(link, info.sector, info.sectors, (k, n) => say(`project ${info.project}: list sector ${k}/${n}`));
+  const dirpage = raw.subarray(1024, 1024 + DATA_OFFSET);
+  const meta = info.listFlags & 1 ? raw.subarray(512 * L_META_AT, 512 * L_META_AT + META_ROOM) : null;
+  const files = [{ path: `${prefix}list.bin`, bytes: raw }];
+  const samples = [];
+  for (const s of slotsOf(dirpage, meta)) {
+    const file = `${pad3(s.slot + 1)} ${safeName(s.name)}.wav`;
+    samples.push({ ...s, file });
+    if (seen && seen.has(s.addr)) continue;
+    seen?.add(s.addr);
+    say(`project ${info.project}: ${s.name}`);
+    files.push({ path: `${prefix}${file}`, bytes: wavBytes(await imageFrames(link, s, info.poolDdr), s.fmt, s.rate) });
+  }
+  files.push({ path: `${prefix}pool.json`, bytes: new TextEncoder().encode(JSON.stringify({ project: info.project, info, samples }, null, 1)) });
+  return files;
+}
+
+/** A project's samples: {files: [{path, bytes}], missing: "" | why they were left out}. SLOT is 1-based. */
+export async function projectSamples(link, slot, say = () => {}) {
+  const missing = readbackMissing(link);
+  if (missing) return { files: [], missing };
+  const info = await poolInfo(link, slot - 1);
+  if (!info.sectors) return { files: [], missing: `project ${slot}: no sample list` };
+  return { files: await listAndSamples(link, info, "wishes/", say), missing: "" };
+}
+
+/** Every project's own list and its samples, and the library's samples (as the page read the library), for a full
+ *  backup: {files, missing} */
+export async function allSamples(link, say = () => {}) {
+  const missing = readbackMissing(link);
+  if (missing) return { files: [], missing };
+  const files = [], notes = [], seen = new Set();
+  for (let p = 0; p < 128; p++) {
+    const info = await poolInfo(link, p);
+    if (!(info.flags & 2) || !info.sectors) continue;
+    files.push(...await listAndSamples(link, info, `wishes/projects/${pad3(p + 1)}/`, say, seen));
+  }
+  const rows = link.dev?.lib?.rows;
+  if (!rows) notes.push("the library was not read (Connect above): its samples left out");
+  for (const e of rows || []) {
+    const r = await call(link, LIB_ENTRY, [e.k & 255, e.k >> 8]);
+    if (r.length !== 66) throw new Error(`ENTRY ${e.k}: a reply of ${r.length} bytes`);
+    const x = r.subarray(2), start = le32(x, 0), frames = le32(x, 4), fmt = x[12], sum = le32(x, 16);
+    const n = frames * (fmt === FMT_I16 ? 2 : 4);
+    say(`library: ${e.name}`);
+    const data = (await readSectors(link, start, Math.ceil(n / 512))).slice(0, n);
+    if (adler32(data) !== sum) throw new Error(`library sample ${e.k}: the frames read back do not match its check`);
+    files.push({ path: `wishes/library/${String(e.k).padStart(5, "0")} ${safeName(e.name)}.wav`, bytes: wavBytes(data, fmt, f32(x, 8)) });
+  }
+  return { files, missing: notes.join("; ") };
+}
+
+/** a list file's length check: 10, 26 or 218 sectors */
+export function listProblem(bytes) {
+  return LIST_SECTORS.includes(bytes.length / 512) ? "" : `a list of ${bytes.length} B: not 10, 26 or 218 sectors`;
+}
+
+/** Puts a project's list (wishes/list.bin from its .wishesprj.zip) back into SLOT (1-based), through POOL PUT: BEGIN
+ *  (length, CRC-32), WRITE in order, END; the DN2 writes the header last. The caller has the WRITE switch on and the
+ *  user's yes. -> {seq, copy} */
+export async function restoreProjectSamples(link, slot, samples, say = () => {}) {
+  const missing = readbackMissing(link);
+  if (missing) throw new Error(missing);
+  const list = samples.find((s) => s.path === "wishes/list.bin");
+  if (!list) throw new Error("no wishes/list.bin in the file");
+  const bytes = list.bytes instanceof Uint8Array ? list.bytes : Uint8Array.from(list.bytes);
+  const bad = listProblem(bytes);
+  if (bad) throw new Error(bad);
+  await call(link, POOL, [PUT_BEGIN, slot - 1, ...put32(bytes.length), ...put32(crc32(bytes))]);
+  for (let o = 0; o < bytes.length; o += 512) {
+    const piece = bytes.subarray(o, o + 512);
+    const r = await call(link, POOL, [PUT_WRITE, ...put32(o), ...piece]);
+    if (le32(r, 1) !== o + piece.length) throw new Error(`PUT WRITE at ${o}: the DN2 wants ${le32(r, 1)} next`);
+    say(`project ${slot}: list ${o + piece.length} of ${bytes.length} B`);
+  }
+  const r = await call(link, POOL, [PUT_END], { timeout: 10000 });
+  return { seq: le32(r, 1), copy: r[5] };
 }

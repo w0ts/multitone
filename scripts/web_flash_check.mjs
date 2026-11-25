@@ -180,6 +180,54 @@ async function synthetic() {
     /function cancelMessage\(seq\) \{ return rpc\(seq, OP\.END, \[0x00\]\); \}/.test(src) && (src.match(/OP\.END/g) || []).length === 3);
 }
 
+// -- what may be flashed (the User, 2026-11-25) and the defaults; the stage-1 check on synthetic MAIN OS images --
+function rules() {
+  const P = F.policy, T = F.TEXT;
+  const none = null, noMt = { present: false }, mt = { present: true, guest: false }, guest = { present: true, guest: true };
+  // flash only for a stage 1 or a Wishes build
+  check("rules: a stage 1 or a Wishes build may be flashed", P("stage1", none).flash && P("wishes", none).flash);
+  check("rules: any other file may not be flashed, and goes to the +Drive", !P("other", none).flash && P("other", none).target === "drive" && P("other", none).why === "only");
+  // Multitone detected: Send to the +Drive by default; Flash behind the warnings
+  check("rules: Multitone answers: the default is the +Drive", P("wishes", mt).target === "drive" && P("stage1", mt).target === "drive" && P("other", mt).target === "drive");
+  check("rules: Multitone answers, a Wishes build: Flash stays, behind the 'replaces Multitone' warning",
+    P("wishes", mt).flash && P("wishes", mt).warning === "replace" && P("wishes", mt).confirm === "replace");
+  check("rules: Multitone answers, a stage 1: a plain 'Updating Multitone (stage 1)' confirm", P("stage1", mt).flash && P("stage1", mt).warning === "" && P("stage1", mt).confirm === "stage1");
+  check("rules: a guest runs: Multitone protects the flash", !P("wishes", guest).flash && !P("stage1", guest).flash && P("wishes", guest).warning === "guest");
+  // no Multitone: Flash only, the +Drive greyed out
+  check("rules: no Multitone: Flash only, no +Drive", P("wishes", noMt).target === "flash" && !P("wishes", noMt).drive && P("wishes", noMt).flash);
+  check("rules: no Multitone, another file: nothing (install Multitone)", !P("other", noMt).flash && !P("other", noMt).drive);
+  check("rules: a host without target (b)", !P("other", mt, false).drive && P("wishes", mt, false).target === "flash");
+  check("rules: the User's texts", /Multitone is protecting the flash: OS updates are refused while a firmware from the \+Drive runs\. To replace Multitone itself, switch the DN2 off, hold STOP, switch it on \(stock 1\.12\), then flash\./.test(T.guest)
+    && /^This replaces Multitone in the DN2's flash\. The DN2 will boot this firmware directly: no firmware list, no STOP recovery\. Your firmwares on the \+Drive stay and come back when you reinstall Multitone\. To keep Multitone, choose Send to \+Drive\.$/.test(T.replace)
+    && T.stage1 === "Updating Multitone (stage 1).");
+
+  // the stage-1 check (multitone-fw.js stage1FromImage) on synthetic images: stock 1.12's length, then an area
+  const W = require("../site/multitone-fw.js");
+  const STOCK = W.STAGE1.STOCK_MAIN_LEN;
+  const code = (load, head) => { const img = new Uint8Array(32); img.set(be(head), 0); img.set(be(0x12345678), 4); return Uint8Array.from([...be(load), ...be(img.length), ...be(0), ...be(0), ...img]); };
+  const area = (chunks) => {
+    const head = 12 + 12 * chunks.length; let off = head; const dir = [], body = [];
+    for (const [id, data] of chunks) { dir.push(...Array.from(id, (c) => c.charCodeAt(0)), ...be(off), ...be(data.length)); body.push(...data); off += data.length; }
+    return Uint8Array.from([0x44, 0x4E, 0x46, 0x57, ...be(head + body.length), ...be(chunks.length), ...dir, ...body]);
+  };
+  const image = (a) => { const out = new Uint8Array(STOCK + (a ? a.length : 0)); if (a) out.set(a, STOCK); return out; };
+  const boot = Uint8Array.from([1, 2, 3, 4]);
+  let s = W.stage1FromImage(image(area([["BOOT", boot], ["CODE", code(0x47F00000, 0x4D544B54)]])));
+  check("stage 1: the 'MTKT' kernel CODE chunk at 0x47F00000, alone: a stage 1, its build id read", s.ok && s.buildId === 0x12345678, JSON.stringify(s));
+  s = W.stage1FromImage(image(area([["CODE", code(0x47F00000, 0x4D544B54)], ["CODE", code(0x46A00000, 0x11111111)]])));
+  check("stage 1: the kernel and another CODE chunk: refused", !s.ok && /alone/.test(s.why), s.why);
+  s = W.stage1FromImage(image(area([["BOOT", boot], ["CODE", code(0x46A00000, 0x4E714E71)]])));
+  check("stage 1: a Wishes-style area (code elsewhere, no MTKT): refused", !s.ok && /without Multitone's kernel/.test(s.why), s.why);
+  s = W.stage1FromImage(image(area([["CODE", code(0x47F00000, 0x4E714E71)]])));
+  check("stage 1: code at 0x47F00000 that is not 'MTKT': refused", !s.ok, s.why);
+  check("stage 1: stock 1.12's MAIN OS (no area): refused", !W.stage1FromImage(image(null)).ok);
+  check("stage 1: bytes after stock that are not an area: refused", !W.stage1FromImage(image(Uint8Array.from([9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9]))).ok);
+  const cut = area([["CODE", code(0x47F00000, 0x4D544B54)]]); cut.set(be(cut.length + 100), 4);
+  check("stage 1: an area that claims more than it holds: refused", !W.stage1FromImage(image(cut)).ok);
+  // the list is the gate: stage1Of with an empty list refuses even a real-looking stage 1
+  check("stage 1: an empty list refuses everything", F.stage1Of(W, new Uint8Array(0), "x", () => false).ok === false && F.stage1Of(W, new Uint8Array(0), "x", null).ok === false);
+}
+
 // -- the recording --
 function readLog(path) {
   const msgs = [], buf = { TX: null, RX: null }, t0 = {};
@@ -254,7 +302,8 @@ const [mode, a, b] = process.argv.slice(2);
 let extra = {};
 if (mode === "synthetic") await synthetic();
 else if (mode === "replay") extra = await replay(a, b);
-else { console.error("usage: web_flash_check.mjs synthetic | replay CAPTURE.log FILE.syx"); process.exit(2); }
+else if (mode === "rules") rules();
+else { console.error("usage: web_flash_check.mjs synthetic | rules | replay CAPTURE.log FILE.syx"); process.exit(2); }
 const failed = checks.filter((c) => !c.ok);
 console.log(JSON.stringify({ mode, ok: !failed.length, failed: failed.length, checks, ...extra }, null, 1));
 process.exit(failed.length ? 1 : 0);

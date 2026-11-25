@@ -1,22 +1,23 @@
 /**
- * The two shared components' mount APIs (docs/embedding.md), in a real headless Chrome (scripts/web_cdp.mjs) against
- * the laid-out site: the flasher (multitone-flash.js on flash.html) and the manager (multitone-manager.js). Every MIDI
- * access below is a FAKE MIDIAccess made in the page (no port, no device): nothing here opens a MIDI port, and the
- * browser is never granted MIDI.
+ * The shared components' mount APIs (docs/embedding.md), in a real headless Chrome (scripts/web_cdp.mjs) against the
+ * laid-out site: the flasher (multitone-flash.js; the Manager's Firmwares tab), the installer (installer.html) and the manager
+ * (multitone-manager.js). Every MIDI access below is a FAKE MIDIAccess made in the page: a pretend Digitone II that
+ * answers Ping/SoftwareVersion and, as asked, Multitone's 7D 03 INFO. Nothing here opens a MIDI port, and the browser
+ * is never granted MIDI.
  *
  *   node scripts/web_components_check.mjs SITE_URL
  *
- * The flasher: an OS file handed over with setImage() is checked (packets, receive buffer); target (a) Flash shows
- * the Multitone warning and keeps Flash off until a device answered and the risks are ticked; target (b) mounts
- * Multitone's slot panel and hands it the same file; flags.drive false hides (b); pick false hides the file picker.
- * The manager: flags.firmware false hides the Firmware tab; no samples element, no Samples tab; a base option.
- * Prints one JSON report and exits 1 if a check fails, 2 if there is no Chrome.
+ * The flasher: what may be flashed (a Multitone stage 1 or a Wishes build; anything else to the +Drive only) and the
+ * defaults (Multitone answers: the +Drive, Flash behind the warnings; a guest runs: Flash refused; no Multitone: Flash
+ * only), setImage, flags.drive, pick. The installer: an empty multitone.json says there is no cleared build and keeps
+ * Build off; a file that is not stock 1.12 is refused. The manager: flags.firmware, no Samples without samples, base,
+ * show(). Prints one JSON report and exits 1 if a check fails, 2 if there is no Chrome.
  */
 import { findChrome, openChrome } from "./web_cdp.mjs";
 
 const base = process.argv[2];
 const checks = [];
-const check = (name, ok, detail = "") => checks.push({ name, ok: !!ok, detail: String(detail) });
+const check = (name, ok, detail = "") => { checks.push({ name, ok: !!ok, detail: String(detail) }); if (process.env.CHECK_TRACE) console.error((ok ? "ok   " : "FAIL ") + name); };
 const chrome = findChrome();
 if (!base || !chrome) {
   console.log(JSON.stringify({ skip: !base ? "usage: SITE_URL" : "no Chrome", checks }));
@@ -41,49 +42,112 @@ const MAKE_IMAGE = `(n) => {
   out.push(...ctl(2));
   return Uint8Array.from(out);
 }`;
-// a MIDIAccess with no ports at all
-const FAKE_MIDI = `({ inputs: new Map(), outputs: new Map(), addEventListener() {}, removeEventListener() {} })`;
+// a pretend Digitone II on OS 1.12: MODE "none" (no Multitone receiver), "mt" (it answers, not a guest), "guest"
+const FAKE_DN2 = `(mode) => {
+  const F = MultitoneFlash, W = MultitoneFw, ascii = (s) => Array.from(s, (c) => c.charCodeAt(0));
+  const be = (v) => [(v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255];
+  const ls = new Set();
+  const port = (extra) => Object.assign({ name: "Digitone II", state: "connected" }, extra);
+  const input = port({ addEventListener(t, f) { if (t === "midimessage") ls.add(f); }, removeEventListener(t, f) { ls.delete(f); } });
+  const reply = (b) => setTimeout(() => ls.forEach((f) => f({ data: Uint8Array.from(b) })), 2);
+  const output = port({ send(raw) {
+    const b = Uint8Array.from(raw);
+    if (b[4] === 0x10) {
+      const q = F.parse(b);
+      let p = null;
+      if (q.op === 0x01) p = [0x2B, 3, 0x50, 0x51, 0x52, ...ascii("Digitone II"), 0];
+      if (q.op === 0x02) p = [...ascii("0062"), 0, ...ascii("1.12"), 0];
+      if (p) reply([0xF0, 0, 0x20, 0x3C, 0x10, 0, ...F.encode87([0, 1, q.seq >> 8, q.seq & 255, q.op | 0x80, ...p]), 0xF7]);
+    } else if (b[4] === 0x7D && b[5] === 0x03 && mode !== "none") {
+      const q = W.unpack7(b.subarray(6, b.length - 1));
+      const data = q[2] === 1 ? [2, 0, 0, 0, 0, 0, 0, mode === "guest" ? 1 : 0, 63, 0, 0].flatMap(be) : q[2] === 7 ? new Array(128).fill(0) : [];
+      reply([...W.HEADER, ...W.pack7([q[0], q[1], q[2] | 0x80, q[2] === 1 || q[2] === 7 ? 0 : 2, ...data]), 0xF7]);
+    }
+  } });
+  return { inputs: new Map([["in", input]]), outputs: new Map([["out", output]]), addEventListener() {}, removeEventListener() {} };
+}`;
 
 let b = null;
 try {
   b = await openChrome(chrome);
-  await b.navigate(base + "flash.html");
-  const P = "window.multitoneFlasher";
-  check("flash.html mounts the flasher", await b.waitFor(`!!${P} && !!document.querySelector('#flasher.mfl [data-r=go]')`, 3000));
-  check("no global header inside the component", await b.evaluate("!document.querySelector('#flasher header, #flasher nav')"));
-  const img = await b.evaluate(`(async () => { const r = await ${P}.setImage((${MAKE_IMAGE})(40), "test.syx"); return r.ok + " " + r.packets; })()`);
-  check("setImage: an OS file of 40 packets, checked", img === "true 40", img);
-  check("the check line: packets and the receive buffer", /40 packets in order/.test(await b.evaluate("document.querySelector('#flasher [data-r=check]').textContent")));
-  check("an unknown file is marked unchecked", /Unchecked file/.test(await b.evaluate("document.querySelector('#flasher [data-r=check]').textContent")));
-  const warn = await b.evaluate("(() => { const w = document.querySelector('#flasher [data-r=mtWarn]'); return w.offsetParent !== null ? w.textContent : ''; })()");
-  check("target (a): the Multitone warning shows (stage 1 replaced, slots kept, STOP to flash)",
-    /replaces Multitone's stage 1/.test(warn) && /slots stay on the \+Drive/.test(warn) && /STOP held/.test(warn), warn.slice(0, 160));
-  await b.click("#flasher [data-r=risk]");
-  check("target (a): Flash stays off without a device that answered", await b.evaluate("document.querySelector('#flasher [data-r=go]').disabled"));
-  const bad = await b.evaluate(`(async () => { const r = await ${P}.setImage(new Uint8Array([1, 2, 3]), "bad.syx"); return r.ok; })()`);
-  check("setImage: a broken file is refused", bad === false && /Not sendable/.test(await b.evaluate("document.querySelector('#flasher [data-r=check]').textContent")));
+  // the Manager's Firmwares tab: the shared flasher, with a file picker and both targets
+  await b.navigate(base + "manager.html");
+  await b.click(".mtab[data-panel=firmware]");
+  check("manager.html: the Firmwares tab is the shared flasher (pick a .syx; Flash; Send to the +Drive)", await b.waitFor(
+    "!!document.querySelector('#mtPanel.mfl') && !document.querySelector('#mtPanel [data-r=filebox]').hidden && !document.querySelector('#mtPanel [data-r=tDriveBox]').hidden", 4000));
+  check("no global header inside the component", await b.evaluate("!document.querySelector('#mtPanel header, #mtPanel nav')"));
 
-  // (b) through a fresh mount with a fake MIDIAccess
-  await b.evaluate(`(() => { const d = document.createElement('div'); d.id = 'fl2'; document.querySelector('main').append(d);
-    window.fl2 = MultitoneFlash.mount(d, { midi: ${FAKE_MIDI} }); })()`);
-  await b.evaluate(`window.fl2.setImage((${MAKE_IMAGE})(12), "slot-test.syx")`);
-  check("target (b) offered", await b.evaluate("!document.querySelector('#fl2 [data-r=tDriveBox]').hidden"));
-  check("target (b) chosen", await b.evaluate("window.fl2.target('drive')"));
-  const panel = await b.waitFor("!!document.querySelector('#fl2 [data-r=fwPanel].mtp [data-r=slots]')", 3000);
-  check("target (b): Multitone's slot panel mounts", panel);
-  const handed = await b.waitFor("/slot-test\\.syx/.test(document.querySelector('#fl2 .mtp [data-r=fname]').textContent)", 3000);
-  check("target (b): the panel gets the same file", handed, await b.evaluate("document.querySelector('#fl2 .mtp [data-r=fname]')?.textContent"));
-  check("target (b): the flash part is hidden", await b.evaluate("document.querySelector('#fl2 [data-r=flash]').hidden && !document.querySelector('#fl2 [data-r=drive]').hidden"));
+  // setImage on a mount of its own (no MIDI asked: nothing connects)
+  await b.evaluate(`(() => { const d = document.createElement('div'); d.id = 'fSet'; document.querySelector('main').append(d);
+    window.fSet = MultitoneFlash.mount(d, { midi: () => Promise.reject(new Error("no MIDI in this check")) }); })()`);
+  const P = "window.fSet";
+  const img = await b.evaluate(`(async () => { const r = await ${P}.setImage((${MAKE_IMAGE})(40), "test.syx"); return r.ok + " " + r.packets + " " + r.kind; })()`);
+  check("setImage: an OS file of 40 packets, checked; not one the site lists", img === "true 40 other", img);
+  check("another file: Flash off, it goes to the +Drive", await b.evaluate(`(() => { const s = ${P}.state(); return !s.rules.flash && s.target === "drive"; })()`));
+  const bad = await b.evaluate(`(async () => (await ${P}.setImage(new Uint8Array([1, 2, 3]), "bad.syx")).ok)()`);
+  check("setImage: a broken file is refused", bad === false);
 
-  await b.evaluate(`(() => { const d = document.createElement('div'); d.id = 'fl3'; document.querySelector('main').append(d);
-    window.fl3 = MultitoneFlash.mount(d, { midi: ${FAKE_MIDI}, flags: { drive: false }, pick: false }); })()`);
-  check("flags.drive false: no target (b)", await b.evaluate("document.querySelector('#fl3 [data-r=tDriveBox]').hidden && window.fl3.target('drive') === false"));
-  check("pick false: no file picker (the host hands the file)", await b.evaluate("document.querySelector('#fl3 [data-r=filebox]').hidden"));
+  // the defaults, with a pretend DN2: mount(id, mode, wishes) -> a flasher that takes the synthetic file as a Wishes build or not
+  const mountFake = (id, mode, wishes, extra = "{}") => b.evaluate(`(async () => {
+    const d = document.createElement('div'); d.id = '${id}'; document.querySelector('main').append(d);
+    const f = MultitoneFlash.mount(d, Object.assign({ midi: (${FAKE_DN2})('${mode}'), verify: async () => ${wishes ? "'a test Wishes build'" : "false"}, confirm: () => false }, ${extra}));
+    window['${id}'] = f;
+    await f.setImage((${MAKE_IMAGE})(12), 'x.syx');
+    await f.connect();
+    return JSON.stringify(f.state());
+  })()`);
+  const st = (id) => `window['${id}'].state()`;
+  const q = (id, sel) => `document.querySelector('#${id} ${sel}')`;
+
+  let s = JSON.parse(await mountFake("fNone", "none", true));
+  check("no Multitone: Flash only, the +Drive greyed out with the install advice",
+    s.mt && !s.mt.present && s.target === "flash" && !s.rules.drive && await b.evaluate(`${q("fNone", "[data-r=tDrive]")}.disabled && /Install Multitone first/.test(${q("fNone", "[data-r=why]")}.textContent)`), JSON.stringify(s));
+  await b.click("#fNone [data-r=risk]");
+  check("no Multitone, a Wishes build: Flash opens once the DN2 answered and the risks are ticked", await b.evaluate(`!${q("fNone", "[data-r=go]")}.disabled`));
+
+  s = JSON.parse(await mountFake("fMt", "mt", true));
+  check("Multitone answers: the default is Send to the +Drive", s.mt && s.mt.present && !s.mt.guest && s.target === "drive", JSON.stringify(s));
+  check("Multitone answers: the slot panel mounts", await b.waitFor(`!!${q("fMt", "[data-r=fwPanel].mtp [data-r=slots]")}`, 3000));
+  await b.evaluate(`window.fMt.target('flash')`);
+  const warn = await b.evaluate(`${q("fMt", "[data-r=warn]")}.textContent`);
+  check("Multitone answers, Flash chosen, a Wishes build: the 'replaces Multitone' warning", /This replaces Multitone in the DN2's flash/.test(warn) && /To keep Multitone, choose Send to \+Drive/.test(warn), warn);
+  await b.waitFor("!window.fMt.busy", 5000);                  // (the slot panel reads the slots first)
+  await b.click("#fMt [data-r=risk]");
+  check("... and Flash stays available behind it", await b.waitFor(`!${q("fMt", "[data-r=go]")}.disabled`, 3000));
+
+  s = JSON.parse(await mountFake("fGuest", "guest", true));
+  await b.evaluate(`window.fGuest.target('flash')`);
+  await b.click("#fGuest [data-r=risk]");
+  const gw = await b.evaluate(`${q("fGuest", "[data-r=warn]")}.textContent`);
+  check("a guest runs: 'Multitone is protecting the flash', Flash off", s.mt.guest && /Multitone is protecting the flash/.test(gw) && /hold STOP/.test(gw)
+    && await b.evaluate(`${q("fGuest", "[data-r=go]")}.disabled`), gw);
+
+  s = JSON.parse(await mountFake("fOther", "mt", false));
+  await b.evaluate(`window.fOther.target('flash')`);
+  await b.click("#fOther [data-r=risk]");
+  check("Multitone answers, another firmware: never flashed, the +Drive only", s.kind === "other" && await b.evaluate(`${q("fOther", "[data-r=go]")}.disabled
+    && /Only Multitone \\(stage 1\\) or a Wishes build can be flashed/.test(${q("fOther", "[data-r=warn]")}.textContent)`));
+
+  s = JSON.parse(await mountFake("fNoDrive", "mt", true, "{ flags: { drive: false }, pick: false }"));
+  check("flags.drive false: no target (b), Flash; pick false: no file picker", s.target === "flash" && await b.evaluate(`${q("fNoDrive", "[data-r=tDriveBox]")}.hidden
+    && ${q("fNoDrive", "[data-r=filebox]")}.hidden && window.fNoDrive.target('drive') === false`), JSON.stringify(s));
+
+  // no flasher still busy (a busy one asks before the page unloads, which would hold the navigation)
+  check("every flasher idle", await b.waitFor("!['fMt', 'fGuest', 'fOther', 'fNone', 'fNoDrive'].some((k) => window[k] && window[k].busy)", 8000));
+  // the installer: installing Multitone only, its own flasher (no picker, no +Drive)
+  await b.navigate(base + "installer.html");
+  check("installer: no cleared Multitone build yet, Build off", await b.waitFor(`!!window.multitoneInstaller && /No cleared Multitone build yet/.test(document.querySelector('#installer [data-r=release]').textContent)
+    && document.querySelector('#installer [data-r=build]').disabled`, 3000));
+  const sc = await b.evaluate(`(async () => (await window.multitoneInstaller.setStock(new Uint8Array([1, 2, 3]), "x.syx")).join("; "))()`);
+  check("installer: a file that is not stock 1.12 is refused", /not Elektron's Digitone II OS 1\.12/.test(sc), sc);
+  check("installer: its flasher takes no picked file and has no +Drive target", await b.evaluate("document.querySelector('#flasher [data-r=filebox]').hidden && document.querySelector('#flasher [data-r=tDriveBox]').hidden"));
+  check("installer: the recovery route is linked", await b.evaluate("!!document.querySelector('a[href=\"https://github.com/w0ts/dn2-wishes/blob/main/docs/flashing.md\"]')"));
 
   // the manager's mount API, on the same page (its modules from the site's root by base)
+  await b.evaluate(`new Promise((res) => { const s = document.createElement('script'); s.src = 'multitone-fw.js'; s.onload = res; document.head.append(s); })`);
   await b.evaluate(`new Promise((res) => { const s = document.createElement('script'); s.src = 'multitone-manager.js'; s.onload = res; document.head.append(s); })`);
   await b.evaluate(`(() => { const d = document.createElement('div'); d.id = 'mg'; document.querySelector('main').append(d);
-    window.mg = MultitoneManager.mount(d, { base: './', flags: { firmware: false }, midi: ${FAKE_MIDI}, storageKey: 'test.tab' }); })()`);
+    window.mg = MultitoneManager.mount(d, { base: './', flags: { firmware: false }, midi: (${FAKE_DN2})('none'), storageKey: 'test.tab' }); })()`);
   const tabs = await b.evaluate("[...document.querySelectorAll('#mg .mtab')].map((t) => t.dataset.panel).join(',')");
   check("manager: flags.firmware false and no samples: Projects, Presets, Kits, Backup only", tabs === "projects,presets,kits,backup", tabs);
   check("manager: opens on its first tab", await b.evaluate("!document.querySelector('#p-projects').hidden"));

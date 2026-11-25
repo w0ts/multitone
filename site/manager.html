@@ -21,49 +21,54 @@
 </head>
 <body>
 <main>
-  <header class="site"><div class="titlebar"><h1><a href="https://w0ts.github.io/">w0ts</a> / Multitone</h1></div><nav class="site" aria-label="Multitone pages"><a href="about.html">About</a><a href="manager.html" aria-current="page">Manager</a><a href="flash.html">Flash</a><a href="https://github.com/w0ts/multitone" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a></nav></header>
-  <section>
-    <p class="lead">Multitone is a boot loader for the Digitone II: stock OS 1.12 plus a small Multitone kernel, in the flash.
-    It boots the firmware you pick from the +Drive (<a href="https://w0ts.github.io/dn2-wishes/">Wishes</a>, or any other built on OS 1.12),
-    and is stock 1.12 itself when you ask for it. This page is its device manager: firmwares, projects, presets, kits, backups and
-    samples over USB. Chrome or Edge; USB CONFIG on the instrument set to USB MIDI or Overbridge; close Elektron Transfer first.</p>
-    <p class="msg ok"><b>Recovery</b>STOP held at power-on always gives stock 1.12, whatever is picked. Storing a firmware here writes
-    only Multitone's slots on the +Drive, never the flash.</p>
-  </section>
-
-  <section>
-    <h2>At power-on</h2>
-    <dl class="kv">
-      <dt>No key</dt><dd>boots the picked firmware</dd>
-      <dt>PLAY held</dt><dd>the FIRMWARE list on the DN2: pick one (remembered); STOCK 1.12 is the last row</dd>
-      <dt>STOP held</dt><dd>stock 1.12 (recovery)</dd>
-    </dl>
-  </section>
-
-  <section>
+  <header class="site"><div class="titlebar"><h1><a href="https://w0ts.github.io/">w0ts</a> / Multitone</h1></div><nav class="site" aria-label="Multitone pages"><a href="about.html">About</a><a href="installer.html">Installer</a><a href="manager.html" aria-current="page">Manager</a><a href="convert.html">Convert</a><a href="https://github.com/w0ts/multitone" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a></nav></header>
+  <div id="manager"></div>
+  <div id="instHold" hidden>
+<!-- include:instrument -->
+  </div>
+  <div id="mgrHelp" hidden>
     <h2>What each tab needs</h2>
     <dl class="kv">
-      <dt>Firmware</dt><dd>Multitone on the Digitone II (its firmware receiver): works under Multitone, whatever firmware it booted.</dd>
+      <dt>Firmwares</dt><dd>pick a firmware (.syx): Send to the +Drive (needs Multitone on the Digitone II, its firmware receiver), or Flash,
+        only for Multitone itself or a cleared Wishes build. To install Multitone: the <a href="installer.html">Installer</a>.</dd>
       <dt>Projects, Presets, Kits, Backup</dt><dd>stock's own +Drive file commands (through DNX), so they should also work under stock 1.12 (not tested on stock yet).</dd>
       <dt>Samples</dt><dd><a href="https://w0ts.github.io/dn2-wishes/">Wishes</a> running on the Digitone II (its sample link, 7D 01); the samples inside a backup need it too.</dd>
     </dl>
-  </section>
-
-<!-- include:instrument -->
-
-  <div id="manager"></div>
+    <p class="note">Projects, presets, kits and backups use <a href="https://github.com/NoiseAndMatter/DNX" target="_blank" rel="noopener">DNX</a> by Noise and Matter (AGPL-3.0), with thanks.
+  The Samples tab is <a href="https://w0ts.github.io/dn2-wishes/">Wishes</a>' sample import. Unofficial: not made or supported by Elektron.</p>
+  </div>
   <div id="samplesHold" hidden>
 <!-- include:samples -->
   </div>
-  <p class="note">Projects, presets, kits and backups use <a href="https://github.com/NoiseAndMatter/DNX" target="_blank" rel="noopener">DNX</a> by Noise and Matter (AGPL-3.0), with thanks.
-  The Samples tab is <a href="https://w0ts.github.io/dn2-wishes/">Wishes</a>' sample import. Unofficial: not made or supported by Elektron.</p>
 </main>
 
 <!-- include:scripts -->
 <script src="multitone-fw.js"></script>
+<script src="multitone-flash.js"></script>
+<script src="multitone-midi.js"></script>
 <script src="multitone-manager.js"></script>
 <script>
-MultitoneManager.mount(document.getElementById("manager"), { samples: document.getElementById("samplesHold") });
+/* What the Firmware tab may flash (docs/embedding.md): a Multitone stage 1 on multitone.json or a Wishes build on
+   wishes-builds.json, each by its sha256 (this site's own files, read beside the mount: the tabs never wait on them);
+   anything else goes to the +Drive. */
+(function () {
+  const S1 = new Set(), W = new Map();
+  for (const [url, fill] of [["multitone.json", (b) => S1.add(b.sha256)], ["wishes-builds.json", (b) => W.set(b.sha256, b)]]) {
+    fetch(url, { cache: "no-cache" }).then((r) => (r.ok ? r.json() : [])).then((rows) => rows.forEach(fill)).catch(() => {});
+  }
+  const wname = (sha) => (W.has(sha) ? `the cleared Wishes build v${W.get(sha).version}` : "");
+  const mgr = MultitoneManager.mount(document.getElementById("manager"), {
+    samples: document.getElementById("samplesHold"),
+    help: document.getElementById("mgrHelp"),
+    firmware: { stage1: (sha) => S1.has(sha), verify: async (_b, sha) => wname(sha) || false, known: wname },
+  });
+  // Wishes' sample link (its Connect row stays hidden) takes the ports the connection found
+  if (mgr.connection) mgr.connection.on((s) => {
+    if (!s.connected) return;
+    window.MultitoneMidiPorts = () => ({ in: s.input.id, out: s.output.id });
+    document.getElementById("connectBtn")?.click();
+  });
+})();
 </script>
 </body>
 </html>

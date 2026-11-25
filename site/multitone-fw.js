@@ -288,6 +288,67 @@
     if (!room2(img.length, ranges, len)) throw new Error("the v2 slot is out of stage 1's bounds");
     return { imgLen: img.length, imgCrc: crc32(img), ranges, payload, len, crc: crc32(payload) };
   }
+  // -- what a MAIN OS image is: stock 1.12, a Multitone stage 1, or something with another platform area --
+  //    (Wishes' src/dnfw/mods/platform.py split(), src/dnfw/patch/area.py, src/dnfw/mods/multitone.py; branch
+  //    claude/multitone-s1. The area after stock's 3,196,288 bytes: 'DNFW', u32 total, u32 count, then per chunk a
+  //    4-byte id, u32 offset from the area's start, u32 length. A CODE chunk: u32 load, u32 image length, u32 bss,
+  //    u32 init, then the image.)
+  const STAGE1 = { STOCK_MAIN_LEN: 3196288, AREA_MAGIC: 0x444E4657, CODE: 0x434F4445, MT_LOAD: 0x47F00000, MAGIC_HEAD: 0x4D544B54 };
+  /** the platform area appended to IMG -> {chunks: [{id, data}]}, or {error}; null when IMG is stock's length */
+  function platformArea(img) {
+    if (img.length === STAGE1.STOCK_MAIN_LEN) return null;
+    if (img.length < STAGE1.STOCK_MAIN_LEN) return { error: `the MAIN OS is ${img.length} B, shorter than stock 1.12's` };
+    const a = img.subarray(STAGE1.STOCK_MAIN_LEN);
+    if (a.length < 12 || get32(a, 0) !== STAGE1.AREA_MAGIC) return { error: "bytes after stock 1.12's MAIN OS that are not a DNFW area" };
+    const total = get32(a, 4), count = get32(a, 8);
+    if (total > a.length || 12 + 12 * count > total) return { error: "a DNFW area that runs past its end" };
+    const chunks = [];
+    for (let i = 0; i < count; i++) {
+      const e = 12 + 12 * i, off = get32(a, e + 4), n = get32(a, e + 8);
+      if (off + n > total) return { error: "a DNFW chunk that runs past the area" };
+      chunks.push({ id: get32(a, e), data: a.subarray(off, off + n) });
+    }
+    return { chunks };
+  }
+  /** a MAIN OS image -> {ok, why, buildId}: a stage 1 is stock 1.12's MAIN OS with an area holding exactly one CODE
+   *  chunk, loaded at 0x47F00000, whose image starts with 'MTKT' (then its u32 build id), and no other CODE chunk */
+  function stage1FromImage(img) {
+    const area = platformArea(img);
+    if (!area) return { ok: false, why: "stock 1.12's MAIN OS: no Multitone kernel" };
+    if (area.error) return { ok: false, why: area.error };
+    const codes = area.chunks.filter((c) => c.id === STAGE1.CODE).map((c) => {
+      const d = c.data;
+      if (d.length < 16) return { load: -1, image: new Uint8Array(0) };
+      const n = get32(d, 4);
+      return { load: get32(d, 0), image: d.subarray(16, 16 + n) };
+    });
+    const mt = codes.filter((c) => c.load === STAGE1.MT_LOAD && c.image.length >= 8 && get32(c.image, 0) === STAGE1.MAGIC_HEAD);
+    if (!mt.length) return { ok: false, why: "a platform area without Multitone's kernel (a Wishes build, or another mod)" };
+    if (codes.length !== 1) return { ok: false, why: "Multitone's kernel with other code beside it: a stage 1 carries the kernel alone" };
+    return { ok: true, why: "", buildId: get32(mt[0].image, 4) };
+  }
+  /** a container -> stage1FromImage of its MAIN OS (unpacked with depack.S's bounds) */
+  function stage1Info(c) {
+    const m = mainOs(c);
+    if (!m) return { ok: false, why: "no MAIN OS (section 3) stage 1 could read" };
+    const img = depack(m.stream, C.IMG_MAX);
+    if (!img) return { ok: false, why: "the MAIN OS does not unpack" };
+    return stage1FromImage(img);
+  }
+  /** a container's section ID as stored (its table's offset and stored length), or null */
+  function sectionBytes(c, id) {
+    if (c.length < 0x20 || get32(c, 0) !== 0x454C4533) return null;
+    const count = get32(c, 0x1C);
+    if (count === 0 || count > 64 || 0x20 + 16 * count > c.length) return null;
+    for (let k = 0; k < count; k++) {
+      const e = 0x20 + 16 * k;
+      if (get32(c, e) !== id) continue;
+      const off = get32(c, e + 4), stored = get32(c, e + 8);
+      return off <= c.length && stored <= c.length - off ? c.subarray(off, off + stored) : null;
+    }
+    return null;
+  }
+
   /** BEGIN2's arguments */
   function begin2Args(n, v2, name) {
     const rr = v2.ranges.concat(Array(C.RANGES - v2.ranges.length).fill({ off: 0, len: 0, crc: 0 }));
@@ -495,15 +556,11 @@
 @keyframes mtp-s { to { transform: rotate(360deg); } }
 @media (max-width: 560px) { .mtp .mtp-bar { grid-template-columns: 1fr; } .mtp .mtp-fig { grid-column: 1; } .mtp .mtp-info { grid-template-columns: 1fr; } }`;
   const HTML = `
-<p class="note" style="margin-top:0">The connected Digitone II answers Multitone's firmware receiver. This panel stores a firmware in one of
- Multitone's slots on the +Drive (1 to 62, Multitone's own range; nothing else on the +Drive is written) and picks the slot Multitone boots.
- Storing is not flashing: the flash is not written. At power-on, Multitone's stage 1 (in the flash) boots the picked slot.
- STOP held at power-on: stock 1.12 (recovery). A pick booted twice without reporting healthy: stock 1.12, until a new pick.</p>
 <dl class="mtp-info" data-r="info"></dl>
 <div class="row"><button type="button" data-r="refresh">Refresh</button><button type="button" data-r="none">Pick none…</button><span class="pill" data-r="state"></span></div>
 <div class="mtp-wrap"><table><thead><tr><th>slot</th><th>name</th><th>size</th><th>CRC-32</th><th></th></tr></thead><tbody data-r="slots"></tbody></table></div>
 <h3>Install a firmware</h3>
-<label class="mtp-file"><span><b>Firmware</b> <span class="mono">.syx</span>: a Digitone II OS file built on OS 1.12 (unzip Elektron's .zip first)</span>
+<label class="mtp-file"><span><b>Firmware</b> <span class="mono">.syx</span></span>
  <button type="button" data-r="choose">Choose…</button><small data-r="fname">not chosen</small><input type="file" accept=".syx" data-r="file"></label>
 <p class="note mtp-check" data-r="check"></p>
 <div class="row" style="margin-top:var(--sp-2, 8px)"><label><b>Slot</b> <select data-r="slot"></select></label>
@@ -512,9 +569,6 @@
  <button type="button" data-r="abort" disabled>Abort</button><span class="pill" data-r="istate"></span></div>
 <div class="mtp-bar" data-r="bar" hidden><b>stored</b><div class="mtp-track"><div class="mtp-fill" data-r="fill"></div></div><span class="mtp-fig" data-r="fig"></span></div>
 <div class="mtp-msg" data-r="msg"></div>
-<p class="note">The DN2 zeroes the slot's header before the first sector and writes it again only after it has read every sector back with
- the right CRC-32. If anything fails or is stopped, the slot stays empty (a firmware stored there before is gone). One message a 512-byte
- sector (stock 1.12: 7,718 in format v2, 3,684 in v1); keep this tab open and the cable in.</p>
 <pre class="mtp-log" data-r="log"></pre>`;
 
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -781,7 +835,7 @@
   }
 
   const api = { C, CMD, STATUS, HEADER, pack7, unpack7, crc32, message, parse, nameBytes, cleanName, decodeSyx, checkFirmware,
-    mainOs, depack, slotV2, begin2Args,
+    mainOs, depack, slotV2, begin2Args, STAGE1, platformArea, stage1FromImage, stage1Info, sectionBytes,
     parseInfo, parseSlot, statusText, createManager, MtError, mount };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.MultitoneFw = api;

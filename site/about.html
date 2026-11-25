@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>w0ts / Multitone</title>
-<meta name="description" content="Multitone: a shared multi-boot kernel and data rule for Digitone II firmwares (design, not built).">
+<meta name="description" content="Multitone: a shared multi-boot kernel and data rule for Digitone II firmwares.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect width=%2716%27 height=%2716%27 rx=%273%27 fill=%27%2367d0ca%27/%3E%3Cpath d=%27M3 12V4l2.5 4L8 4l2.5 4L13 4v8%27 fill=%27none%27 stroke=%27%23000%27 stroke-width=%271.6%27/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://w0ts.github.io/site-style/common.css">
 <link rel="stylesheet" href="multitone.css">
@@ -12,46 +12,7 @@
 </head>
 <body>
 <main>
-  <header class="site"><div class="titlebar"><h1><a href="https://w0ts.github.io/">w0ts</a> / Multitone</h1></div><nav class="site" aria-label="Multitone pages"><a href="about.html" aria-current="page">About</a><a href="manager.html">Manager</a><a href="flash.html">Flash</a><a href="https://github.com/w0ts/multitone" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a></nav></header>
-  <section>
-    <p class="lead">A shared way for several Digitone II firmwares to live on one unit and share its +Drive. The device manager (firmwares, projects, presets, kits, backups, samples over USB) is on the <a href="manager.html">Manager</a> page; the flasher (a .syx to the flash, or to a Multitone slot) on the <a href="flash.html">Flash</a> page.</p>
-  </section>
-
-  <section>
-    <h2>What it is</h2>
-    <p>Two things that firmwares can share:</p>
-    <ol>
-      <li>a small boot kernel that can start a firmware kept on the +Drive instead of the one in flash, and fall back to a safe one when that fails;</li>
-      <li>one shared rule for where each firmware keeps its extra data, how a firmware is named, and how a project made with another firmware is recognised and shown to the user.</li>
-    </ol>
-  </section>
-
-  <section>
-    <h2>How it works</h2>
-    <p>Every firmware carries an identity, <span class="mono">brand . name . version</span> (for example <span class="mono">Elektron . DN2 . 1.12</span>, <span class="mono">w0ts . Wishes . 0.69.6</span>), and a list of the projects it opens, <span class="mono">brand . name . min . max</span>. A project records which firmware saved it; another firmware opens it only when that identity is on its list, and otherwise says which firmware made it.</p>
-    <p>Stock addresses come from one checked table per stock OS version; on a version without a table the kernel switches itself off and the firmware boots as usual. The first table is 1.12.</p>
-  </section>
-
-  <section>
-    <h2>Adopting it</h2>
-    <p>Planned, not built yet:</p>
-    <ol>
-      <li>add this repository to the firmware as a git submodule;</li>
-      <li>run the build glue that places the kernel and fills the firmware's identity, open list and ranges;</li>
-      <li>take a line in the registry by pull request;</li>
-      <li>build against the address table of the firmware's stock version.</li>
-    </ol>
-  </section>
-
-  <section>
-    <h2>The registry</h2>
-    <p>One line per firmware: number, 4-letter id, brand, name, its block of machine-type numbers, its +Drive ranges and its RAM ranges. A new line may overlap no other, so two firmwares never write the same place or give one machine-type number to two engines. The file is <span class="mono">registry/firmwares.txt</span> (a proposal; first entries: Elektron DN2 stock, w0ts Wishes).</p>
-  </section>
-
-  <section>
-    <h2>Status</h2>
-    <p><b>Design, not built.</b> Nothing has run on a unit or in an emulator. The licence is not chosen yet, so there is no licence file. Unofficial: not made or supported by Elektron.</p>
-  </section>
+  <header class="site"><div class="titlebar"><h1><a href="https://w0ts.github.io/">w0ts</a> / Multitone</h1></div><nav class="site" aria-label="Multitone pages"><a href="about.html" aria-current="page">About</a><a href="installer.html">Installer</a><a href="manager.html">Manager</a><a href="convert.html">Convert</a><a href="https://github.com/w0ts/multitone" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a></nav></header>
 </main>
 </body>
 </html>

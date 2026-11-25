@@ -22,10 +22,13 @@ questions Q1..Q8 are still open.
 | `registry/firmwares.txt` | the firmware registry: one line per firmware (proposal; first entries) |
 | `site/about.html` | the About page (shared w0ts style, teal accent) |
 | `site/manager.html` | the device manager page (firmwares, projects, presets, kits, backups, samples over USB) |
-| `site/flash.html` | the flasher page: a `.syx` to the flash (the OS update) or into a Multitone slot |
+| `site/installer.html` | the Installer: Multitone built from the user's own stock 1.12, checked, flashed (`multitone-install.js`, `install-worker.js`) |
+| `site/multitone.json`, `site/wishes-builds.json` | what may be flashed: the cleared stage-1 builds and the cleared Wishes builds, by sha256 (empty: nothing) |
 | `site/multitone-manager.js`, `site/manager/` | the device manager component |
-| `site/multitone-flash.js` | the flasher component |
-| `site/multitone-fw.js` | the firmware receiver's panel and protocol (the manager's Firmware tab, the flasher's target (b)) |
+| `site/multitone-flash.js` | the flasher component: the manager's Firmwares tab (Flash only for Multitone or a cleared Wishes build; any other .syx to a Multitone slot) |
+| `site/multitone-midi.js` | the connection component: finds the Digitone II and connects by itself (eject, settings) |
+| `site/convert.html` | Convert: what a firmware needs to be a Multitone guest and to live beside others (tables) |
+| `site/multitone-fw.js` | the firmware receiver's panel and protocol (the manager's Firmwares tab, the flasher's target (b)) |
 | `site/parts/wishes-samples.html` | Wishes' sample import, taken by `scripts/vendor_samples.py` (the Samples tab) |
 | `docs/protocol-7d03.md` | the 7D 03 protocol (frames, commands, slot formats v1 and v2) |
 | `docs/embedding.md` | how a site (Multitone's, Wishes') embeds the manager and the flasher |

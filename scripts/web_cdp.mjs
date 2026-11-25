@@ -23,7 +23,7 @@ export function findChrome() {
   return cands.find((c) => existsSync(c)) || null;
 }
 
-/** -> {send, evaluate, waitFor, navigate, reload, click, hold, shot, errors, failed, requests, close} on one page */
+/** -> {send, evaluate, waitFor, inject, navigate, reload, click, hold, shot, errors, failed, requests, close} on one page */
 export async function openChrome(chrome) {
   const profile = mkdtempSync(join(tmpdir(), "multitone-cdp-"));
   const proc = spawn(chrome, ["--headless=new", "--no-proxy-server", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
@@ -91,6 +91,8 @@ export async function openChrome(chrome) {
     send, evaluate, waitFor, errors, failed, requests,
     /** hold every request whose URL ends with `suffix` unanswered (Fetch.requestPaused is never answered) */
     hold: (suffix) => send("Fetch.enable", { patterns: [{ urlPattern: `*${suffix}` }] }),
+    /** run SOURCE in every new document before its own scripts (a fake navigator.requestMIDIAccess, for example) */
+    inject: (source) => send("Page.addScriptToEvaluateOnNewDocument", { source }),
     async navigate(url) { const l = loaded(); await send("Page.navigate", { url }); await l; },
     async reload() { const l = loaded(); await send("Page.reload", { ignoreCache: true }); await l; },
     /** a real mouse click at the centre of the element `selector` (scrolled into view first) */

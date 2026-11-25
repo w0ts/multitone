@@ -333,10 +333,51 @@
   }
 
 
+  // -- what may be flashed, and the defaults (the User, 2026-11-25: "we only allow to flash multitone and wishes to
+  //    flash, other firmware must go on drive+"; the defaults: Multitone's proposal) --
+
+  /** Is SYX a Multitone stage 1 the site has cleared? -> {ok, structural, listed, why}. The structure (multitone-fw.js
+   *  stage1Info: stock 1.12's MAIN OS plus an area with the 'MTKT' kernel CODE chunk at 0x47F00000 and no other CODE
+   *  chunk) gives the message; the gate is the sha256 on the host's list of cleared stage-1 builds (Multitone's site:
+   *  multitone.json; an empty list refuses everything). */
+  function stage1Of(fw, syx, sha, listed) {
+    if (!fw) return { ok: false, structural: false, listed: false, why: "multitone-fw.js is not loaded" };
+    const c = fw.checkFirmware(syx);
+    if (!c.bytes) return { ok: false, structural: false, listed: false, why: c.errors.join("; ") };
+    const s = fw.stage1Info(c.bytes);
+    const on = !!(s.ok && listed && listed(sha));
+    return { ok: on, structural: s.ok, listed: on, buildId: s.buildId, why: s.ok && !on ? "a Multitone stage 1 that is not on the list of cleared builds" : s.why };
+  }
+
+  const TEXT = {
+    only: "Only Multitone (stage 1) or a Wishes build can be flashed. Any other firmware (stock, other mods, unknown files) goes to the +Drive: choose Send to the +Drive.",
+    guest: "Multitone is protecting the flash: OS updates are refused while a firmware from the +Drive runs. To replace Multitone itself, switch the DN2 off, hold STOP, switch it on (stock 1.12), then flash.",
+    replace: "This replaces Multitone in the DN2's flash. The DN2 will boot this firmware directly: no firmware list, no STOP recovery. Your firmwares on the +Drive stay and come back when you reinstall Multitone. To keep Multitone, choose Send to +Drive.",
+    stage1: "Updating Multitone (stage 1).",
+    stage1Unlisted: "This is a Multitone stage 1, but not one on the list of cleared builds: it is not flashed from here.",
+    noMultitone: "Send to the +Drive needs Multitone on the Digitone II, and this one does not answer Multitone's receiver. Install Multitone first (the Installer page): then every other firmware lives on the +Drive.",
+  };
+
+  /** The rules as one function. kind: "stage1" | "wishes" | "other" | null (no file); mt: null (not connected yet),
+   *  {present: false} (no 7D 03 INFO answer), {present: true, guest} (INFO answered; guest: booted from a slot);
+   *  drive: target (b) offered by the host. -> {flash, drive, target, warning, confirm, why} */
+  function policy(kind, mt, drive = true) {
+    const flashable = kind === "stage1" || kind === "wishes";
+    const p = { flash: flashable, drive, target: "flash", warning: "", confirm: kind === "stage1" ? "stage1" : "plain", why: "" };
+    if (kind && !flashable) p.why = "only";
+    if (mt && !mt.present) { p.drive = false; if (drive) p.why = p.why || ""; }
+    if (mt && mt.present) {
+      if (mt.guest) { p.flash = false; p.warning = "guest"; }
+      else if (kind !== "stage1" && flashable) { p.warning = "replace"; p.confirm = "replace"; }
+    }
+    p.target = p.drive && (!flashable || (mt && mt.present)) ? "drive" : "flash";
+    return p;
+  }
+
   // -- the panel: mount(el, opts) builds the flasher in EL: a .syx (picked here, or handed over by the host with
-  //    setImage), then one of two targets. (a) Flash: the stock OS update above. (b) Send to the +Drive: Multitone's
-  //    firmware receiver (multitone-fw.js, its own panel, mounted inside this one), into a slot. The host gives the
-  //    MIDI access, the page header and the style; nothing here is global but MultitoneFlash.
+  //    setImage), then one of two targets. (a) Flash: the stock OS update above, only for Multitone's stage 1 or a
+  //    Wishes build. (b) Send to the +Drive: Multitone's firmware receiver (multitone-fw.js, its own panel, mounted
+  //    inside this one), into a slot. The host gives the MIDI access, the page header and the style.
   const PANEL_CSS = `
 .mfl p { margin: var(--sp-2, 8px) 0 0; }
 .mfl .mfl-file { display: grid; grid-template-columns: 1fr auto; gap: var(--sp-1, 4px) var(--sp-3, 12px); align-items: center; background: var(--bg);
@@ -344,32 +385,28 @@
 .mfl .mfl-file small { color: var(--dim); grid-column: 1 / -1; overflow-wrap: anywhere; font-size: var(--fs-2, 14px); }
 .mfl input[type=file] { display: none; }
 .mfl .mfl-targets { display: flex; flex-wrap: wrap; gap: var(--sp-2, 8px) var(--sp-4, 16px); margin: var(--sp-3, 12px) 0 0; }
+.mfl .mfl-targets label.off { opacity: .5; }
 .mfl .mfl-bar { display: grid; grid-template-columns: 120px 1fr; gap: 2px var(--sp-3, 12px); align-items: center; margin: var(--sp-2, 8px) 0; }
 .mfl .mfl-bar b { font-size: var(--fs-1, 13px); font-weight: 400; text-transform: uppercase; color: var(--dim); }
 .mfl .mfl-track { height: 6px; background: var(--s3); overflow: hidden; } .mfl .mfl-fill { height: 100%; width: 0; background: var(--accent); }
 .mfl .mfl-fig { grid-column: 2; color: var(--text); font: var(--fs-1, 13px) var(--font-mono, monospace); }
-.mfl .mfl-msg:empty, .mfl .mfl-log:empty, .mfl .mfl-check:empty { display: none; }
+.mfl .mfl-msg:empty, .mfl .mfl-log:empty, .mfl .mfl-check:empty, .mfl .mfl-warn:empty { display: none; }
 .mfl .mfl-log { font: var(--fs-1, 13px)/1.5 var(--font-mono, monospace); color: var(--dim); white-space: pre-wrap; max-height: 160px; overflow: auto;
   margin-top: var(--sp-2, 8px); background: var(--bg); border: 1px solid var(--line); padding: var(--sp-2, 8px); }
-.mfl [hidden] { display: none !important; }
+.mfl [hidden], .mfl .tag:empty { display: none !important; }
 @media (max-width: 560px) { .mfl .mfl-bar { grid-template-columns: 1fr; } .mfl .mfl-fig { grid-column: 1; } }`;
   const PANEL_HTML = `
-<label class="mfl-file" data-r="filebox"><span><b>Firmware</b> <span class="mono">.syx</span>: a Digitone II OS file (unzip Elektron's .zip first)</span>
+<label class="mfl-file" data-r="filebox"><span><b>Firmware</b> <span class="mono">.syx</span></span>
  <button type="button" data-r="choose">Choose…</button><small data-r="fname">not chosen</small><input type="file" accept=".syx" data-r="file"></label>
 <p class="note mfl-check" data-r="check"></p>
+<div class="row"><button type="button" class="quiet" data-r="connect">Connect to the Digitone II</button><span class="tag" data-r="dev">not connected</span><span class="tag" data-r="mt"></span></div>
 <div class="mfl-targets" role="radiogroup" aria-label="Target">
- <label class="check"><input type="radio" name="mfl-target" value="flash" data-r="tFlash" checked> <b>Flash</b>: the Digitone II's own OS update (replaces the OS in its flash)</label>
- <label class="check" data-r="tDriveBox"><input type="radio" name="mfl-target" value="drive" data-r="tDrive"> <b>Send to the +Drive</b>: into a Multitone slot (the flash is not written)</label>
+ <label class="check" data-r="tFlashBox"><input type="radio" name="mfl-target" value="flash" data-r="tFlash" checked> <b>Flash</b></label>
+ <label class="check" data-r="tDriveBox"><input type="radio" name="mfl-target" value="drive" data-r="tDrive"> <b>Send to the +Drive</b></label>
 </div>
+<p class="note" data-r="why"></p>
 <div data-r="flash">
- <p class="msg warn" data-r="mtWarn"><b>Multitone</b>If Multitone is installed on this Digitone II, this OS update replaces Multitone's stage 1 in the flash
-  (stock 1.12 and the boot loader) with the file you send. The DN2 then starts that file directly: no FIRMWARE list (PLAY), no stock 1.12 recovery
-  with STOP. The firmwares in Multitone's slots stay on the +Drive and come back when Multitone is installed again. While a firmware that Multitone
-  booted from a slot runs, Multitone closes the update (stock's own "Could not initiate OS upgrade"): power on with STOP held (stock 1.12) to flash.
-  To keep Multitone, use <b>Send to the +Drive</b>.</p>
- <div class="row"><button type="button" class="quiet" data-r="connect">Connect to the Digitone II</button><span class="tag" data-r="dev">not connected</span></div>
- <p class="msg err" data-r="guest" hidden><b>Booted by Multitone</b>This firmware was started by Multitone from a slot: the DN2 will refuse the update. Switch it off,
-  power on with STOP held (stock 1.12), connect again, then flash.</p>
+ <div class="mfl-warn" data-r="warn"></div>
  <div class="checks"><label class="check" title="The +Drive and the projects are backed up.&#10;Stable power: the DN2 on its own power supply, the computer on mains or charged, set not to sleep.&#10;Elektron Transfer, Overbridge and every other MIDI program are closed (they share the port).&#10;A DIN MIDI cable and Elektron's stock OS 1.12 .syx are at hand (the recovery route if the new OS does not start).&#10;I will answer UPGRADE OS NOW? on the DN2 myself, and leave the cable and this tab alone until it has restarted."><input type="checkbox" data-r="risk"> I understand the risks</label></div>
  <div class="row"><button type="button" class="primary" data-r="go" disabled>Flash…</button><button type="button" data-r="abort" disabled>Abort</button><span class="tag" data-r="state"></span></div>
  <div class="mfl-bar" data-r="bar" hidden><b>sent</b><div class="mfl-track"><div class="mfl-fill" data-r="fill"></div></div><span class="mfl-fig" data-r="fig"></span></div>
@@ -377,14 +414,16 @@
  <pre class="mfl-log" data-r="log"></pre>
 </div>
 <div data-r="drive" hidden>
- <div class="row"><button type="button" class="quiet" data-r="detect">Connect to Multitone's receiver</button></div>
  <div data-r="fwPanel"></div>
 </div>`;
 
-  /** -> {setImage(bytes, name), target(name), destroy(), busy}. opts: midi (a MIDIAccess with SysEx, or () ->
-   *  Promise<MIDIAccess>), flags {drive: true} (false: no target (b)), pick (true: a Choose button), fw (MultitoneFw;
-   *  default the page's), known(sha256) -> a name for a file the host lists, verify(bytes) -> Promise<boolean> (the
-   *  host's last check of the bytes about to be flashed), confirm(text), log(text). */
+  /** -> {setImage(bytes, name), target(name), connect(), state(), destroy(), busy}. opts: midi (a MIDIAccess with
+   *  SysEx, or () -> Promise<MIDIAccess>), flags {drive: true} (false: no target (b)), pick (true: a Choose button),
+   *  fw (MultitoneFw; default the page's), verify(bytes, sha256) -> Promise<boolean | string>: true (or the build's
+   *  name) when the bytes are a Wishes build this host lets be flashed, stage1(sha256) -> true for a cleared stage-1
+   *  build (the host's list), known(sha256) -> a name for a file the host lists, connection (a MultitoneMidi: it connects,
+   *  this panel follows it, no Connect button), busy() -> true while the host uses
+   *  the port, confirm(text), log(text). */
   function mount(el, opts = {}) {
     const doc = el.ownerDocument, win = doc.defaultView;
     const flags = Object.assign({ drive: true }, opts.flags || {});
@@ -399,21 +438,24 @@
     el.classList.add("mfl");
     el.innerHTML = PANEL_HTML;
     const r = (n) => el.querySelector(`[data-r="${n}"]`);
-    const S = { bytes: null, name: "", img: null, known: "", access: null, input: null, output: null, flasher: null, dev: null,
-      busy: false, fwPanel: null, target: "flash" };
+    const S = { bytes: null, name: "", img: null, kind: null, label: "", access: null, input: null, output: null, flasher: null,
+      dev: null, mt: null, busy: false, fwPanel: null, target: "flash", chosen: false };
     const fmt = (n) => Number(n).toLocaleString("en-US");
     const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
     const log = (t) => { const l = r("log"); l.textContent += new Date().toISOString().slice(11, 23) + " " + t + "\n"; l.scrollTop = l.scrollHeight; plog(t); };
     const msg = (cls, html) => { r("msg").innerHTML = html ? `<p class="msg ${cls}">${html}</p>` : ""; };
     const dev = (cls, text) => { r("dev").className = "tag " + (cls || ""); r("dev").textContent = text; };
     const progress = (n, total) => { r("bar").hidden = false; r("fill").style.width = (100 * n / total).toFixed(1) + "%"; r("fig").textContent = `${fmt(n)} of ${fmt(total)} B`; };
+    const driveOffered = flags.drive && !!fw;
 
     if (opts.pick === false) r("filebox").hidden = true;
-    if (!flags.drive || !fw) r("tDriveBox").hidden = true;
+    const conn = opts.connection || null;          // a MultitoneMidi connection: it connects; this panel follows it
+    if (conn) r("connect").hidden = true;
+    if (!driveOffered) r("tDriveBox").hidden = true;
 
     async function access() {
       if (S.access) return S.access;
-      S.access = typeof opts.midi === "function" ? await opts.midi() : opts.midi || await win.navigator.requestMIDIAccess({ sysex: true });
+      S.access = conn ? await conn.access() : typeof opts.midi === "function" ? await opts.midi() : opts.midi || await win.navigator.requestMIDIAccess({ sysex: true });
       S.access.addEventListener("statechange", onState);
       return S.access;
     }
@@ -422,6 +464,12 @@
       if (S.flasher && b && b.length > 6 && b[4] === 0x10 && b[5] === 0x00) S.flasher.receive(b);   // the OS update's RPC only
     };
     function ports(a) {
+      if (conn && conn.ports) {
+        const { input, output } = conn.ports;
+        if (S.input !== input) { if (S.input) S.input.removeEventListener("midimessage", onMessage); S.input = input; S.input.addEventListener("midimessage", onMessage); }
+        S.output = output;
+        return "";
+      }
       const dn2 = (m) => [...m.values()].filter((p) => /Digitone II/i.test(p.name || "") && p.state === "connected");
       const ins = dn2(a.inputs), outs = dn2(a.outputs);
       if (ins.length !== 1 || outs.length !== 1) return `Found ${ins.length} Digitone II input(s) and ${outs.length} output(s). Connect exactly one Digitone II by USB (USB CONFIG: USB MIDI or Overbridge) and close other MIDI programs.`;
@@ -439,44 +487,70 @@
       if (S.flasher && S.flasher.state === "confirm") log("the DN2's USB port went away: expected once it installs the OS and restarts");
       else if (S.flasher && S.busy) { log("the USB port went away during the transfer"); S.flasher.portLost(); }
       if (S.input) S.input.removeEventListener("midimessage", onMessage);
-      S.input = S.output = null; S.dev = null;
-      dev("", "not connected");
+      S.input = S.output = null; S.dev = null; S.mt = null;
+      dev("", "not connected"); r("mt").textContent = "";
       draw();
     }
-    const fwBusy = () => !!(S.fwPanel && S.fwPanel.busy);
+    const hostBusy = opts.busy || (() => false);         // the host's own use of the port (the manager's jobs)
+    const fwBusy = () => !!(S.fwPanel && S.fwPanel.busy) || hostBusy();
+    const rules = () => policy(S.kind, S.mt, driveOffered);
 
     function draw() {
+      const p = rules();
+      if (!S.chosen || (S.target === "flash" && !p.flash && p.drive) || (S.target === "drive" && !p.drive)) S.target = p.target;
       const drive = S.target === "drive";
+      r("tFlash").checked = !drive; r("tDrive").checked = drive;
+      r("tDriveBox").classList.toggle("off", !p.drive);
+      r("tFlashBox").classList.toggle("off", !p.flash);
+      const only = S.unlisted ? TEXT.stage1Unlisted + " " + TEXT.only : TEXT.only;
+      r("why").textContent = !drive && !p.flash && p.why === "only" ? only
+        : S.mt && !S.mt.present && driveOffered ? TEXT.noMultitone : "";
+      const warn = p.warning ? TEXT[p.warning] : (!p.flash && p.why === "only" ? only : "");
+      r("warn").innerHTML = warn ? `<p class="msg ${p.warning === "guest" ? "err" : "warn"}"><b>Multitone</b>${esc(warn)}</p>` : "";
+      if (S.kind === "stage1" && !p.warning) r("warn").innerHTML = `<p class="msg ok"><b>Multitone</b>${esc(TEXT.stage1)}</p>`;
       r("flash").hidden = drive;
       r("drive").hidden = !drive;
       const ticked = r("risk").checked;
       r("connect").disabled = S.busy || fwBusy();
-      r("go").disabled = S.busy || fwBusy() || !(S.img && S.img.ok) || !(S.dev && S.dev.ok) || !ticked;
+      r("go").disabled = S.busy || fwBusy() || !p.flash || !(S.img && S.img.ok) || !(S.dev && S.dev.ok) || !ticked;
       r("abort").disabled = !S.busy;
       r("choose").disabled = S.busy || fwBusy();
-      r("tFlash").disabled = r("tDrive").disabled = S.busy || fwBusy();
+      r("tFlash").disabled = S.busy || fwBusy();
+      r("tDrive").disabled = S.busy || fwBusy() || !p.drive;
+      if (drive && (S.access || S.chosen)) mountDrive();   // (MIDI is asked for only once there is a reason)
       if (S.fwPanel) S.fwPanel.redraw();
     }
 
-    /** the image: checked as an OS file for (a), handed to the slot panel for (b) */
+    /** the image: checked as an OS file, classified (stage 1, a Wishes build, other), handed to the slot panel */
     async function setImage(bytes, name) {
       S.bytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
       S.name = String(name || "firmware.syx");
       S.img = checkImage(S.bytes);
+      S.kind = null; S.label = "";
       r("fname").textContent = `${S.name} · ${fmt(S.bytes.length)} bytes`;
       let sha = "";
       try {
         const h = await win.crypto.subtle.digest("SHA-256", S.bytes);
         sha = [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("");
       } catch (_) { sha = ""; }
-      S.known = fw && sha === fw.C.STOCK_112_SHA256 ? "Elektron's Digitone II OS 1.12" : (opts.known ? opts.known(sha) || "" : "");
-      r("check").className = "note mfl-check " + (!S.img.ok ? "bad" : S.known ? "ok" : "warn");
-      r("check").innerHTML = !S.img.ok ? "Not sendable as an OS update: " + esc(S.img.errors.join("; ")) + "."
-        : `${fmt(S.bytes.length)} bytes, ${fmt(S.img.packets)} packets in order, ${fmt(S.img.usbBytes)} of ${fmt(C.USB_BUFFER)} bytes of the DN2's receive buffer.`
-          + (S.known ? ` Checked: ${esc(S.known)}.` : " <b>Unchecked file:</b> not one this page lists. Nothing here checks what it does on the DN2.");
+      let wishes = false;
+      try { wishes = opts.verify ? await opts.verify(S.bytes, sha) : false; } catch (_) { wishes = false; }
+      const st = stage1Of(fw, S.bytes, sha, opts.stage1);
+      S.kind = st.ok ? "stage1" : wishes && !st.structural ? "wishes" : "other";
+      S.unlisted = !!(st.structural && !st.ok);
+      S.label = S.kind === "stage1" ? `Multitone (stage 1, build ${(st.buildId >>> 0).toString(16).padStart(8, "0")})`
+        : S.kind === "wishes" ? (typeof wishes === "string" ? wishes : "a Wishes build")
+        : st.structural ? "a Multitone stage 1 not on the cleared list"
+        : fw && sha === fw.C.STOCK_112_SHA256 ? "Elektron's Digitone II OS 1.12" : (opts.known ? opts.known(sha) || "" : "");
+      r("check").className = "note mfl-check " + (!S.img.ok ? "bad" : S.kind !== "other" ? "ok" : "");
+      r("check").innerHTML = (!S.img.ok ? "Not an OS file the DN2's update takes: " + esc(S.img.errors.join("; ")) + "."
+        : `${fmt(S.bytes.length)} bytes, ${fmt(S.img.packets)} packets in order, ${fmt(S.img.usbBytes)} of ${fmt(C.USB_BUFFER)} bytes of the DN2's receive buffer.`)
+        + (S.label ? ` This is ${esc(S.label)}.` : " Not one this page knows.")
+        + (S.kind === "other" ? " It can go to the +Drive only." : "");
+      S.chosen = false;
       if (S.fwPanel) S.fwPanel.setFile({ name: S.name, size: S.bytes.length, arrayBuffer: async () => S.bytes.slice().buffer });
       draw();
-      return S.img;
+      return { ok: S.img.ok, kind: S.kind, packets: S.img.packets, errors: S.img.errors };
     }
     r("choose").onclick = () => r("file").click();
     r("file").onchange = async () => {
@@ -485,44 +559,48 @@
       try { await setImage(new Uint8Array(await f.arrayBuffer()), f.name); } catch (e) { r("check").textContent = "The file could not be read."; }
     };
 
-    async function mountDrive() {
-      if (S.fwPanel || !fw) return;
-      try {
-        S.fwPanel = fw.mount(r("fwPanel"), await access(), {
-          busy: () => S.busy, onBusy: () => draw(), log: plog, known: opts.known, confirm: opts.confirm,
-        });
-        if (S.bytes) S.fwPanel.setFile({ name: S.name, size: S.bytes.length, arrayBuffer: async () => S.bytes.slice().buffer });
-      } catch (e) {
-        r("fwPanel").textContent = "MIDI: " + (e && e.message || e);
-      }
-      draw();
+    let mounting = null;
+    function mountDrive() {
+      if (S.fwPanel || mounting || !fw) return mounting;
+      mounting = (async () => {
+        try {
+          S.fwPanel = fw.mount(r("fwPanel"), await access(), {
+            busy: () => S.busy || hostBusy(), onBusy: () => draw(), log: plog, known: opts.known, confirm: opts.confirm,
+          });
+          if (S.bytes) S.fwPanel.setFile({ name: S.name, size: S.bytes.length, arrayBuffer: async () => S.bytes.slice().buffer });
+          if (S.mt && S.mt.present) S.fwPanel.detect();
+        } catch (e) {
+          r("fwPanel").textContent = "MIDI: " + (e && e.message || e);
+        }
+        draw();
+      })();
+      return mounting;
     }
     function target(name) {
-      if (name === "drive" && r("tDriveBox").hidden) return false;
+      const p = rules();
+      if (name === "drive" && !p.drive) return false;
       S.target = name === "drive" ? "drive" : "flash";
-      r("tFlash").checked = S.target === "flash"; r("tDrive").checked = S.target === "drive";
-      if (S.target === "drive") mountDrive();
+      S.chosen = true;
       draw();
       return true;
     }
     r("tFlash").onchange = () => target("flash");
     r("tDrive").onchange = () => target("drive");
-    r("detect").onclick = async () => { await mountDrive(); if (S.fwPanel) await S.fwPanel.detect(); };
     r("risk").onchange = draw;
 
-    /** a 7D 03 INFO: booted by Multitone from a slot? (null: no receiver answers) */
-    async function bootedAsGuest() {
+    /** Multitone's receiver (7D 03 INFO): null (no answer: no Multitone), else {guest} */
+    async function multitone() {
       if (!fw || !S.output) return null;
       const m = fw.createManager({ send: (b) => S.output.send(b), INFO_TIMEOUT_MS: 1500 });
       const listen = (e) => { const b = e.data; if (b && b.length > 6 && b[4] === 0x7D && b[5] === 0x03) m.receive(b); };
       S.input.addEventListener("midimessage", listen);
-      try { return !!(await m.info(1)).bootedAsGuest; } catch (_) { return null; } finally { S.input.removeEventListener("midimessage", listen); }
+      try { return { guest: !!(await m.info(1)).bootedAsGuest }; } catch (_) { return null; } finally { S.input.removeEventListener("midimessage", listen); }
     }
-    r("connect").onclick = async () => {
+    async function connect() {
       if (S.busy || fwBusy()) return;
-      msg("", ""); S.dev = null; r("guest").hidden = true; dev("", "connecting");
+      msg("", ""); S.dev = null; S.mt = null; r("mt").textContent = ""; dev("", "connecting");
       let a;
-      try { a = await access(); } catch (e) { dev("err", "no MIDI access"); msg("err", "The browser refused MIDI access with SysEx: " + esc(e && e.message || e) + ". Allow it for this site and try again."); return; }
+      try { a = await access(); } catch (e) { dev("err", "no MIDI access"); msg("err", "The browser refused MIDI access with SysEx: " + esc(e && e.message || e) + ". Allow it for this site and try again."); draw(); return; }
       const why = ports(a);
       if (why) { dev("err", "no single Digitone II"); msg("err", esc(why)); draw(); return; }
       S.flasher = createFlasher({ send: (b) => S.output.send(b), log, progress });
@@ -532,19 +610,34 @@
         const what = `${d.ping.name || "?"} · OS ${d.version.version || "?"} (build ${d.version.build || "?"})`;
         dev(d.ok ? "accent" : "err", what);
         if (!d.ok) msg("err", "Not flashed from here: " + esc(d.errors.join("; ")) + ".");
-        if (d.ok && await bootedAsGuest()) { r("guest").hidden = false; S.dev = Object.assign({}, d, { ok: false }); }
       } catch (e) {
         dev("err", "no answer");
         msg("err", "The Digitone II did not answer Ping/SoftwareVersion (" + esc(e.message) + "). Is Transfer or Overbridge still open? If not, quit the browser completely and reopen this page.");
       }
+      const mt = await multitone();
+      S.mt = mt ? { present: true, guest: mt.guest } : { present: false };
+      r("mt").className = "tag " + (mt ? "accent" : "");
+      r("mt").textContent = !mt ? "no Multitone" : mt.guest ? "Multitone: a firmware from the +Drive runs" : "Multitone answers";
+      S.chosen = false;
       draw();
-    };
+      if (S.fwPanel && mt) S.fwPanel.detect();
+    }
+    r("connect").onclick = connect;
+    if (conn) conn.on((s) => {
+      if (s.connected) { if (!S.busy) connect(); return; }
+      if (S.flasher && S.busy) S.flasher.portLost();
+      if (S.input) S.input.removeEventListener("midimessage", onMessage);
+      S.input = S.output = null; S.dev = null; S.mt = null; S.chosen = false;
+      dev("", "not connected"); r("mt").textContent = "";
+      draw();
+    });
+
     r("go").onclick = async () => {
-      if (S.busy || fwBusy() || !S.flasher || !(S.dev && S.dev.ok) || !(S.img && S.img.ok)) return;
+      const p = rules();
+      if (S.busy || fwBusy() || !p.flash || !S.flasher || !(S.dev && S.dev.ok) || !(S.img && S.img.ok)) return;
       const bytes = S.bytes;
-      if (opts.verify && !(await opts.verify(bytes))) { msg("err", "The host page did not clear these bytes: not sent."); return; }
-      if (!ask(`Flash ${S.name} (${fmt(bytes.length)} bytes${S.known ? "" : ", UNCHECKED file"}) to the Digitone II now?\n\n`
-        + "If Multitone is installed, this replaces it in the flash (its slots stay on the +Drive).\n\n"
+      const head = p.confirm === "stage1" ? TEXT.stage1 + "\n\n" : p.confirm === "replace" ? TEXT.replace + "\n\n" : "";
+      if (!ask(`${head}Flash ${S.name} (${S.label}, ${fmt(bytes.length)} bytes) to the Digitone II now?\n\n`
         + "When all of it is sent, the DN2 asks UPGRADE OS NOW? on its own screen: YES installs it, NO keeps the current OS. Do not switch it off or unplug it while it installs.")) return;
       S.busy = true; msg("", ""); r("log").textContent = ""; progress(0, bytes.length);
       r("state").className = "tag"; r("state").textContent = "sending";
@@ -578,11 +671,12 @@
       el.innerHTML = ""; el.classList.remove("mfl");
     }
     draw();
-    return { setImage, target, destroy, get busy() { return S.busy || fwBusy(); } };
+    return { setImage, target, connect, destroy, state: () => ({ kind: S.kind, mt: S.mt, target: S.target, rules: rules() }),
+      get busy() { return S.busy || fwBusy(); } };
   }
 
   const api = { C, OP, ST, encode87, decode87, crc32, rpc, parse, startPayload, chunkLength, writeMessage, cancelMessage,
-    parseStatus, parseWriteReply, parsePing, parseVersion, checkImage, checkDevice, assembler, createFlasher, FlashError, mount };
+    parseStatus, parseWriteReply, parsePing, parseVersion, checkImage, checkDevice, assembler, createFlasher, FlashError, mount, policy, stage1Of, TEXT };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.MultitoneFlash = api;
 })(typeof self !== "undefined" ? self : this);

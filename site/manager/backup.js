@@ -88,16 +88,12 @@ export function mountBackup(panel, ctx) {
 
   panel.append(
     section("Full backup",
-      el("p", { class: "note", style: "margin-top:0" },
-        "Everything on the +Drive into one .dnx file (DNX opens it too): projects, presets (soundbanks), kits, and our samples. " +
-        "The instrument's global settings are not on the +Drive and no backup holds them. A project reads at about 350 KB/s; a full +Drive takes a while."),
       el("div", { class: "row" }, ...boxes),
       el("div", { class: "row" },
         el("button", { onclick: full }, "Back up now"),
         el("button", { class: "quiet", onclick: () => { stop = true; } }, "Stop")),
       prog, st.node),
     section("Restore",
-      el("p", { class: "note", style: "margin-top:0" }, "Open a backup, tick what goes back, Restore. Needs the WRITE switch; every replaced item is downloaded first and read back after."),
       el("div", { class: "row" }, el("button", { class: "quiet", onclick: open }, "Open a backup…"), el("button", { onclick: restore }, "Restore ticked")),
       el("div", { class: "scrollbox", style: "max-height:420px" },
         el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Kind"), el("th", {}, "Where"), el("th", {}, "Name"), el("th", { class: "num" }, "Size"))), rows))));

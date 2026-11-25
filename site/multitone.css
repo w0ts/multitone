@@ -1,0 +1,7 @@
+/* Multitone's own part of the style. Everything shared (tokens, light and dark, the page column, the .lead line, the
+   header, buttons, forms, tags, messages, boxes, tables, tabs, panes, the dialog) is common.css,
+   https://w0ts.github.io/site-style/common.css, which every page loads BEFORE this file. This file sets the accent
+   (the teal of the Digitone II's FUNC button, as Wishes sets it: bright for fills, darker for small text in light
+   mode) and the few things that are only Multitone's. */
+:root { --accent: #67d0ca; --accent-text-l: #247570; --accent-text-d: #67d0ca; }
+nav.site { gap: var(--sp-3); }

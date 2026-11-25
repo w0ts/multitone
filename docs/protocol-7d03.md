@@ -1,0 +1,295 @@
+# The 7D 03 protocol: Multitone's firmware receiver
+
+This is the one description of the SysEx channel the device manager's Firmware tab speaks to the Digitone II, to
+store a firmware in one of Multitone's slots on the +Drive, pick the slot stage 1 boots, forget a slot and list them.
+**Protocol 2** (formats v1 and v2); a page speaks protocol 1 and 2.
+
+- The DN2's side: `csrc/multitone/guestrx.c`, with `s1.h` (the root and slot structures) and `mt.h`, in the Wishes
+  repository (github.com/w0ts/dn2-wishes, branch `claude/mt-speed2`, commit 90647050); `scripts/mt_slot.py` there
+  makes a format v2 slot on the Mac.
+- The page's side: `site/multitone-fw.js` in this repository.
+- The checks: `scripts/web_mt_check.mjs doc` reads the tables and examples marked `<!-- check:NAME -->` below and
+  tests the page's module against them (`test/test_web_mt.py`). The receiver is checked against the same file from
+  the Wishes side. **A change to the protocol is made here first**, then in both implementations.
+
+All numbers are big-endian (the ColdFire's own order): `u32` is 4 bytes, most significant first. Offsets are in bytes.
+
+## 1. Frames
+
+    request  F0 00 20 3C 7D 03  <8-in-7 of BODY>  F7      BODY = u16 seq, u8 cmd, args
+    reply    F0 00 20 3C 7D 03  <8-in-7 of BODY>  F7      BODY = u16 seq, u8 cmd | 0x80, u8 status, data
+
+- `F0 00 20 3C` is Elektron's SysEx header; `7D` is the mods' private space; `03` is this channel (`7D 00` the probe,
+  `7D 01` Wishes' sample link, `7D 02` SAFE MODE's copy).
+- **8-in-7**: the body is cut in groups of 7 bytes (the last group may be shorter). Each group is sent as one leading
+  byte and then its bytes with bit 7 cleared; bit 7 of the group's byte k (k = 0..6) is bit (6 - k) of the leading
+  byte. A group of n bytes takes n + 1 bytes on the wire.
+- The receiver takes requests from USB only. A message is ignored (no reply) when it is shorter than 10 bytes,
+  longer than 7 + 600 × 8 / 7 = 692 bytes (the unpacked body is at most 600 bytes), does not end with `F7`, or does
+  not start with the six header bytes. A body shorter than 3 bytes is swallowed with no reply.
+- Every other request gets exactly one reply, with the request's seq and its cmd | 0x80. One request at a time: the
+  page sends the next one only after the reply (or a time-out), and takes a reply only when its seq and cmd match.
+- A lost request or reply is the page's to handle: it sends the same request again (same seq rules, a new seq).
+  WRITE is safe to repeat (section 3); END and BEGIN are not sent again by the page.
+
+<!-- check:status -->
+| status | meaning |
+|---|---|
+| 0 | ok |
+| 1 | refused (the request breaks a rule below; nothing was written) |
+| 2 | unknown command |
+| 3 | a +Drive error (a read or write failed, or the read-back CRC differs) |
+| 4 | no +Drive, or ERASE MOD DATA running |
+
+**Status 4 comes first**: while the +Drive is not ready (or has fewer than 0x5D8000 sectors), or Wishes' ERASE MOD
+DATA runs, every command answers status 4 with no data, and an open install is closed.
+
+## 2. Commands
+
+`args` start at BODY offset 3. "data" is what the reply carries after its status byte.
+
+<!-- check:commands -->
+| cmd | name | args | args bytes | reply data |
+|---|---|---|---|---|
+| 1 | INFO | none | 0 | 11 × u32 (section 2.1) |
+| 2 | BEGIN | u32 slot, u32 length, u32 CRC-32, u32 base, 32 B name | 48 | none |
+| 3 | WRITE | u32 offset, the sector's bytes (512, the last: the rest) | 4 + n | u32 next offset |
+| 4 | END | none | 0 | u32 the CRC-32 read back |
+| 5 | PICK | u32 slot (0: none) | 4 | none |
+| 6 | FORGET | u32 slot | 4 | none |
+| 7 | SLOT | u32 slot | 4 | 128 B: the first 128 bytes of the slot's header sector |
+| 8 | BEGIN2 | BEGIN's 48 bytes, then u32 img_len, u32 img_crc, u32 nranges, 4 × (u32 off, u32 len, u32 crc) | 108 | none |
+
+A receiver of protocol 1 has no BEGIN2 (it answers status 2) and answers SLOT with 64 bytes; the page reads INFO's
+protocol first and sends format v1 to it.
+
+### 2.1 INFO
+
+<!-- check:info -->
+| word | offset | field | page (parseInfo) |
+|---|---|---|---|
+| 0 | 0 | the protocol: 2 | proto |
+| 1 | 4 | an install is open: 1, else 0 | receiving |
+| 2 | 8 | the open install's slot | rxSlot |
+| 3 | 12 | the open install's next offset | next |
+| 4 | 16 | the root's pick (0: none) | pick |
+| 5 | 20 | the root's pending | pending |
+| 6 | 24 | the root's tries | tries |
+| 7 | 28 | 1: this firmware was booted by stage 1 from a slot | bootedAsGuest |
+| 8 | 32 | the number of parts: 63 (slots 1..62) | slots |
+| 9 | 36 | what the healthy report did (below) | healthState |
+| 10 | 40 | how many times the healthy report ran | healthCalls |
+
+The page needs words 0..8 (36 bytes) and takes 9 and 10 when they are there. A root that does not read valid
+(section 4) is shown as a fresh one: pick 0, pending 0, tries 0.
+
+The healthy report runs in the guest after 30 s of UI: when stage 1 booted this firmware, the root's pending and tries
+are cleared, so stage 1 keeps booting the pick. Its state: 0 not run, 1 not booted as a guest, 2 no +Drive or ERASE MOD
+DATA, 3 the root not read, 4 nothing pending, 5 the root written (pending 0, tries 0), 6 the write failed.
+
+### 2.2 BEGIN and BEGIN2: open an install
+
+<!-- check:begin -->
+| offset in args | size | field |
+|---|---|---|
+| 0 | 4 | slot (1..62) |
+| 4 | 4 | length: v1 the container's bytes; v2 the whole payload's |
+| 8 | 4 | CRC-32 of those bytes |
+| 12 | 4 | base: the firmware's stock version, 0x0112 |
+| 16 | 32 | name: printable ASCII, at most 31 characters, NUL-padded |
+| 48 | 4 | (BEGIN2) img_len |
+| 52 | 4 | (BEGIN2) img_crc |
+| 56 | 4 | (BEGIN2) nranges (1..4) |
+| 60 | 12 | (BEGIN2) range 0: u32 off, u32 len, u32 crc |
+| 72 | 12 | (BEGIN2) range 1 |
+| 84 | 12 | (BEGIN2) range 2 |
+| 96 | 12 | (BEGIN2) range 3 (the unused ranges: zeros) |
+
+In order:
+
+1. Any open install is closed (next offset 0).
+2. Refused (1) when the body is shorter than 51 bytes (BEGIN2: 111), the slot is 0 or above 62, or the base is not
+   0x0112; BEGIN: when the length is below 0x20 or above 0x2FFE00 (3 MiB - 512); BEGIN2: when the header's fields
+   fail stage 1's bounds (section 5.2). The receiver stores the unused ranges as zeros whatever was sent.
+3. **The slot's header sector is zeroed first** (status 3 if that write fails): from here on stage 1 never boots what
+   was in the slot before, even if the install breaks off.
+4. The install is open: slot, length, CRC, base, name (and v2's fields) are kept for END.
+
+### 2.3 WRITE: one sector
+
+`args`: u32 offset, then the sector's bytes. Taken (status 0) only when all hold:
+
+- an install is open;
+- the offset is the next offset, **or the sector just written** (offset = (next - 1) rounded down to 512, next > 0):
+  a repeat after a lost reply, full or the short last one; it is written again and next does not move;
+- the offset is below the length and a multiple of 512;
+- the bytes are exactly min(512, length - offset).
+
+Else status 1, nothing written. The bytes go, zero-padded to 512, to sector `header + 1 + offset / 512`. A failed
+write: status 3, and the install is closed. The reply's data is the next offset in every case.
+
+The page treats a repeat's status 1 with next = offset + n as "already taken" (an older receiver refused a repeated
+short last sector that way).
+
+### 2.4 END: read back, then the header, last
+
+Refused (1, data 0) unless an install is open and the next offset equals the length. Else every sector is read back
+from the +Drive and its CRC-32 (over exactly the length's bytes) is compared with BEGIN's: a failed read (data 0) or
+another CRC (data: the CRC read) is status 3, and no header is written. Only then is the slot's header written (v1 or
+v2, section 5; status 3 if that write fails). END always closes the install. The page waits up to 120 s for it (the
+read-back of 7,718 sectors).
+
+### 2.5 PICK, FORGET, SLOT
+
+- **PICK** slot: refused (1) for a slot above 62, or a slot that is not 0 and has no valid header (v1: magic, version
+  1, CRC; v2: magic, version 2, CRC and stage 1's bounds). Then the root is written: that pick, pending 0, tries 0,
+  last_why 0 (status 3 if the root cannot be read or written). PICK 0: nothing picked, stage 1 boots stock 1.12.
+- **FORGET** slot: refused (1) for 0 or above 62. The slot's header sector is zeroed (3 if that fails); when the root's
+  pick was that slot, the root is written with pick 0, pending 0, tries 0, last_why 0.
+- **SLOT** slot: refused (1) for 0, above 62, or a failed read. Else the first 128 bytes of the slot's header sector, as
+  they are: a v1 header (64 bytes, then whatever follows), a v2 header, or zeros for an empty slot.
+
+## 3. Constants
+
+<!-- check:constants -->
+| JS (multitone-fw.js C.) | value | what |
+|---|---|---|
+| PROTO | 2 | the protocol this document describes |
+| PROTO_MIN | 1 | the oldest protocol a page speaks |
+| SLOTS | 63 | parts of Multitone's +Drive range: 0 the root, 1..62 slots (part 63 is not used) |
+| FIRST | 1 | the first slot |
+| LAST | 62 | the last slot |
+| SECTOR | 512 | a +Drive sector; one WRITE |
+| BASE | 0x0112 | the only stock version stage 1 takes |
+| NAME_BYTES | 32 | a slot's name field |
+| MAGIC_SLOT | 0x4D54534C | 'MTSL', a slot header |
+| VERSION | 1 | format v1 |
+| VERSION2 | 2 | format v2 |
+| ROOM | 0x2FFE00 | the largest v1 container (3 MiB - 512) |
+| IMAGE | 0x40000400 | where the MAIN OS image runs (every stock version) |
+| IMG_MIN | 0x00100000 | the smallest MAIN OS image stage 1 takes |
+| IMG_MAX | 0x00400000 | the largest MAIN OS image (4 MiB) |
+| V2_ROOM | 0x2FFE00 | the largest sum of a v2 slot's padded ranges |
+| NOR_SPAN | 0x00380000 | the container's span in the SPI NOR (0x80000..0x400000) |
+| RANGES | 4 | ranges in a v2 header |
+| TRIES_MAX | 2 | boots of a pick without a healthy report before stage 1 boots stock 1.12 |
+
+## 4. The +Drive: Multitone's range
+
+Sectors 0x4D8000..0x5D7FFF (approved 2026-11-24), 64 parts of 0x4000 sectors (8 MiB). Part 0 is the root (sector
+0x4D8000). Part n (1..62) is slot n: its header at sector 0x4D8000 + n × 0x4000, its payload from the next sector on.
+Nothing else on the +Drive is ever written by this channel.
+
+The root, the first 32 bytes of its sector (`s1.h struct mt1_root`):
+
+| offset | size | field |
+|---|---|---|
+| 0 | 4 | magic 0x4D54524F ('MTRO') |
+| 4 | 4 | version 1 |
+| 8 | 4 | pick: the slot booted when no key is held (0: none, stock 1.12) |
+| 12 | 4 | pending: 1 while the pick was booted and has not reported healthy since |
+| 16 | 4 | tries: boots of the pick without a healthy report |
+| 20 | 4 | last_why: what stage 1 did at the last boot |
+| 24 | 4 | spare |
+| 28 | 4 | CRC-32 of the 28 bytes before it |
+
+## 5. Slot formats
+
+The receiver writes a slot's payload first and its header last (END), so a slot whose install broke off has no valid
+header and is never booted. The flags word is written as 0 by the receiver.
+
+### 5.1 Format v1 (protocol 1 and 2): the container as it is
+
+The payload is the firmware's OS container: the `.syx` decoded (Elektron's 126-byte data packets, 8-in-7), from its
+`ELE3` magic to the end of the stream, exactly as it sits in the SPI NOR at 0x80000. Stage 1 unpacks its MAIN OS
+(section 3) at every chained boot.
+
+<!-- check:slot1 -->
+| offset | size | field |
+|---|---|---|
+| 0 | 4 | magic 0x4D54534C ('MTSL') |
+| 4 | 4 | version 1 |
+| 8 | 4 | base 0x0112 |
+| 12 | 4 | len: the container's bytes |
+| 16 | 4 | crc: their CRC-32 |
+| 20 | 4 | flags |
+| 24 | 32 | name |
+| 56 | 4 | spare |
+| 60 | 4 | CRC-32 of the 60 bytes before it |
+
+### 5.2 Format v2 (protocol 2): the MAIN OS stored unpacked
+
+The payload:
+
+- at 0: the MAIN OS image, unpacked (img_len bytes), then zeros to the next multiple of 512;
+- then the container's ranges that the guest reads, one after the other, each padded with zeros to a multiple of 4:
+  every byte of the container except section 3's stored bytes (its ELE3 header and table, and sections 2, 4, 5, 7, 8
+  as they sit). A range's off is its offset in the container (the SPI NOR keeps it at 0x80000 + off).
+
+len and crc are the whole payload's (what WRITE sends and END reads back); img_crc and each range's crc are what
+stage 1 checks at power-on. Stage 1 unpacks nothing.
+
+<!-- check:slot2 -->
+| offset | size | field |
+|---|---|---|
+| 0 | 4 | magic 0x4D54534C ('MTSL') |
+| 4 | 4 | version 2 |
+| 8 | 4 | base 0x0112 |
+| 12 | 4 | len: the payload's bytes |
+| 16 | 4 | crc: its CRC-32 |
+| 20 | 4 | flags |
+| 24 | 32 | name |
+| 56 | 4 | img_len |
+| 60 | 4 | img_crc |
+| 64 | 4 | nranges |
+| 68 | 12 | range 0: off, len, crc |
+| 80 | 12 | range 1 |
+| 92 | 12 | range 2 |
+| 104 | 12 | range 3 |
+| 116 | 8 | spare |
+| 124 | 4 | CRC-32 of the 124 bytes before it |
+
+**Stage 1's bounds** (`s1.h mt1_slot2_room`; BEGIN2 is refused and a slot is not booted unless all hold): base 0x0112;
+IMG_MIN ≤ img_len ≤ IMG_MAX; 1 ≤ nranges ≤ 4; range 0 starts at off 0; each range is not empty, starts at or after the
+previous one's end, and lies inside NOR_SPAN; the ranges' padded sizes add up to at most V2_ROOM; and len is exactly
+img_len rounded up to 512 plus that sum.
+
+**Making the image** (the page's `mainOs` and `depack`, Wishes' `mt_slot.py`, stage 1's `main_os` and `depack.S`):
+the container's section table (at 0x1C a u32 count, 1..16; at 0x20 + 16 k: u32 id, offset, stored length, destination)
+must hold section 3 with destination 0x40000400, a stored length of at least 8 inside the container; at its offset, a
+u32 stream length (at most stored - 8) and a u32 byte sum of the stream (mod 2^32), then the stream. The stream is
+unpacked with depack.S's bounds: it fails on a byte read past the stream, a literal or a copy past IMG_MAX, a gamma
+over 0x02000000, an offset of 0 or before the output, or an end marker that is not the stream's last byte.
+
+## 6. Worked examples
+
+Frames, as the page sends them and as a receiver answers (hex). `scripts/web_mt_check.mjs doc` makes each with the
+page's module and compares it byte for byte.
+
+<!-- check:frames -->
+```
+INFO seq 0x0001: F0 00 20 3C 7D 03 00 00 01 01 F7
+PICK 4 seq 0x1234: F0 00 20 3C 7D 03 00 12 34 05 00 00 00 04 F7
+SLOT 62 seq 0x00FF: F0 00 20 3C 7D 03 20 00 7F 07 00 00 00 3E F7
+WRITE 0x200 of 80 FF 01 seq 0x0102: F0 00 20 3C 7D 03 00 01 02 03 00 00 02 00 60 00 7F 01 F7
+reply INFO seq 0x0001 status 0: proto 2, pick 4, slots 63, the rest 0 (11 words):
+  F0 00 20 3C 7D 03 10 00 01 01 00 00 00 00 00 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 04 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 3F 00 00 00 00 00 00 00 00 00 F7
+reply WRITE seq 0x0102 status 1, next 0x200: F0 00 20 3C 7D 03 10 01 02 03 01 00 00 02 00 00 F7
+```
+
+<!-- check:stock112 -->
+Elektron's Digitone II OS 1.12 (`Digitone_II_OS1.12.syx`, sha256 `7e5b8a73...c02ceb35`) in each format (format v2:
+measured with Wishes' `mt_slot.py`, 2026-11-25):
+
+| what | value |
+|---|---|
+| v1 len | 1886066 |
+| v1 crc | d6eedead |
+| v1 sectors | 3684 |
+| v2 len | 3951136 |
+| v2 crc | 7e2369d7 |
+| v2 img_len | 3196288 |
+| v2 img_crc | 16e8f3f1 |
+| v2 range 0 | 0 16336 78c1ffb7 |
+| v2 range 1 | 1147684 738382 a3769d32 |
+| v2 sectors | 7718 |

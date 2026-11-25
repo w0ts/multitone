@@ -1,0 +1,82 @@
+"""The device manager's tabs (manager.html), clicked in a real headless Chrome against the laid-out site.
+
+scripts/make_site.sh OUT lays the site out as Pages serves it; python's http.server serves it, as the User opens it;
+scripts/web_manager_tabs_check.mjs clicks every tab with a real mouse event and asserts that its panel, and only its
+panel, shows (2026-11-25, the User: "none of the tabs work": the tab code waited behind the DNX import, so one pending
+DNX request, or a click before DNX had loaded, left every tab but Samples dead with no error).
+Nothing opens a MIDI port: the browser is never granted MIDI. Needs node and Chrome (else it says so and skips).
+"""
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from test.web_site import ROOT, build_site, run_check, served
+
+TABS = ("firmware", "projects", "presets", "kits", "backup", "samples")
+
+
+@pytest.fixture(scope="module")
+def site(tmp_path_factory):
+    out = build_site(tmp_path_factory.mktemp("site") / "site")
+    with served(out) as base:
+        yield base + "manager.html", out
+
+
+def test_every_tab_shows_its_panel(site):
+    """each tab, clicked at once after the load, shows its panel; each DNX tab fills it; the banks are buttons A..H;
+    WRITE puts the red edge on; no error, no failed request, nothing from the Wishes site"""
+    url, out = site
+    assert (out / "manager" / "dnx" / "packages" / "core" / "src").is_dir()
+    rep = run_check("web_manager_tabs_check.mjs", url, "--dnx")
+    names = {c["name"] for c in rep["checks"]}
+    assert {f"click {t}: its panel shows" for t in TABS} <= names
+    assert {"presets: bank buttons A..H, no dropdown", "kits: bank buttons A..H, no dropdown"} <= names
+
+
+def test_tabs_switch_while_dnx_never_answers(site):
+    """one DNX module request held unanswered for the whole run: every tab still switches (the User's report)"""
+    url, _ = site
+    run_check("web_manager_tabs_check.mjs", url, "--hang", "manager/dnx/web/src/devicesource.js")
+
+
+def test_tabs_switch_while_the_manager_module_never_answers(site):
+    """manager/dnx.js itself held: the tabs still switch, and the Firmware tab still mounts"""
+    url, _ = site
+    run_check("web_manager_tabs_check.mjs", url, "--hang", "manager/dnx.js")
+
+
+def test_tabs_switch_while_main_never_answers(site):
+    """manager/main.js itself held: the component's own plain script still switches every tab"""
+    url, _ = site
+    run_check("web_manager_tabs_check.mjs", url, "--hang", "manager/main.js")
+
+
+def test_the_built_site(site):
+    """the laid-out site: DNX's licence and commit beside it (the same pin as Wishes), every local file a page names
+    present, the samples parts filled in, no relative link to a Wishes page"""
+    _, out = site
+    assert (out / "manager" / "dnx" / "DNX-COMMIT").read_text().strip() == "5deedb309ead00ced3b99f7b4a1756c5cb072a53"
+    assert "GNU AFFERO GENERAL PUBLIC LICENSE" in (out / "manager" / "dnx" / "LICENSE").read_text()
+    page = (out / "manager.html").read_text(encoding="utf-8")
+    assert "include:style" not in page and "<!-- include:" not in page and 'id="xfer"' in page and "window.WishesLink" in page
+    for ref in re.findall(r'(?:src|href)="([^"#:]+)"', page):
+        assert (out / ref).is_file(), ref
+    assert 'href="builder.html"' not in page and "https://w0ts.github.io/dn2-wishes/" in page
+    assert (out / "index.html").read_bytes() == (out / "about.html").read_bytes()
+
+
+def test_the_manager_without_dnx(tmp_path):
+    """--no-dnx: no DNX in the site, and the tabs still switch (the DNX tabs say DNX did not load)"""
+    out = build_site(tmp_path / "site", "--no-dnx")
+    assert not (out / "manager" / "dnx").exists()
+    with served(out) as base:
+        run_check("web_manager_tabs_check.mjs", base + "manager.html")
+
+
+def test_no_wishes_paths_in_the_sources():
+    """the page's modules load from Multitone's site only"""
+    for f in [ROOT / "site" / "manager.html", *sorted((ROOT / "site" / "manager").glob("*.js"))]:
+        text = f.read_text(encoding="utf-8")
+        assert "wishes-multitone.js" not in text and "wishes-mtflag.js" not in text and "wishes.css" not in text, f.name

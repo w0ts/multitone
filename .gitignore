@@ -1,0 +1,15 @@
+# session worktrees and their scratch (local only)
+worktrees/
+# build outputs: scripts/make_site.sh OUT, scripts/build_dnx.sh (its temporary config)
+out/
+site-out/
+tools/dnx/tsconfig.build.json
+# Python, node
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+node_modules/
+# firmware never goes in this repository
+*.syx
+.DS_Store

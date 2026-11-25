@@ -20,7 +20,20 @@ questions Q1..Q8 are still open.
 | `docs/design.md` | the full design study (multi-boot, the shared data rule, the kernel as a component) |
 | `spec/identity.md` | the firmware identity, the open list, and a proposed binary record (a proposal) |
 | `registry/firmwares.txt` | the firmware registry: one line per firmware (proposal; first entries) |
-| `site/about.html` | the one About page (shared w0ts style, teal accent) |
+| `site/about.html` | the About page (shared w0ts style, teal accent) |
+| `site/manager.html` | the device manager page (firmwares, projects, presets, kits, backups, samples over USB) |
+| `site/flash.html` | the flasher page: a `.syx` to the flash (the OS update) or into a Multitone slot |
+| `site/multitone-manager.js`, `site/manager/` | the device manager component |
+| `site/multitone-flash.js` | the flasher component |
+| `site/multitone-fw.js` | the firmware receiver's panel and protocol (the manager's Firmware tab, the flasher's target (b)) |
+| `site/parts/wishes-samples.html` | Wishes' sample import, taken by `scripts/vendor_samples.py` (the Samples tab) |
+| `docs/protocol-7d03.md` | the 7D 03 protocol (frames, commands, slot formats v1 and v2) |
+| `docs/embedding.md` | how a site (Multitone's, Wishes') embeds the manager and the flasher |
+| `third_party/DNX` | DNX (NoiseAndMatter, AGPL-3.0), a submodule; `scripts/build_dnx.sh` compiles it for the manager |
+
+The site: `git submodule update --init`, then `bash scripts/make_site.sh OUT` (needs python3 and node), served at
+https://w0ts.github.io/multitone/. Tests: `python -m pytest test` (node and a Chrome; Elektron's OS 1.12 file in
+`DN2_OS112` for the container tests).
 
 ## How a firmware adopts it (later)
 
@@ -35,6 +48,10 @@ Planned, not built yet:
 
 ## Licence
 
-**No licence file yet, on purpose.** Which licence the kernel gets is open question Q1 in the design (AGPL
+The web components carry their own licence lines: `site/multitone-fw.js`, `multitone-manager.js` and `multitone-flash.js` are
+AGPL-3.0-or-later (as in Wishes, where they come from), and DNX is AGPL-3.0 (`third_party/DNX/LICENSE`, copied into the
+built site).
+
+For the rest: **no licence file yet, on purpose.** Which licence the kernel gets is open question Q1 in the design (AGPL
 for open firmwares only, or a permissive licence so any firmware can carry it), and the User has not decided. Until
 then all rights are reserved and nothing here may be reused. A `LICENSE` is added when Q1 is answered.

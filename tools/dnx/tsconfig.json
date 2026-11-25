@@ -1,0 +1,9 @@
+{
+  "extends": "../../third_party/DNX/tsconfig.web.json",
+  "compilerOptions": {
+    "outDir": "../../out/web-dnx",
+    "rootDir": "../../third_party/DNX",
+    "declaration": false,
+    "sourceMap": false
+  }
+}

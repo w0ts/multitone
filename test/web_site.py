@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator
 
 import pytest
@@ -36,6 +37,9 @@ def served(site: pathlib.Path) -> Iterator[str]:
             seen.append(srv.stdout.readline())
             m = re.search(r"port (\d+)", seen[-1])
         assert m, "".join(seen)
+        # keep reading the server's request log: an undrained pipe fills (~64 KB) and blocks the server mid-request,
+        # which hung a page load at random (about one run in three, 2026-11-25)
+        threading.Thread(target=lambda: [None for _ in srv.stdout], daemon=True).start()
         yield f"http://127.0.0.1:{m.group(1)}/"
     finally:
         srv.terminate()

@@ -51,10 +51,5 @@ Planned, not built yet:
 
 ## Licence
 
-The web components carry their own licence lines: `site/multitone-fw.js`, `multitone-manager.js` and `multitone-flash.js` are
-AGPL-3.0-or-later (as in Wishes, where they come from), and DNX is AGPL-3.0 (`third_party/DNX/LICENSE`, copied into the
-built site).
-
-For the rest: **no licence file yet, on purpose.** Which licence the kernel gets is open question Q1 in the design (AGPL
-for open firmwares only, or a permissive licence so any firmware can carry it), and the User has not decided. Until
-then all rights are reserved and nothing here may be reused. A `LICENSE` is added when Q1 is answered.
+AGPL-3.0-or-later (`LICENSE`; the User's answer to the design's Q1, 2026-11-24). DNX is AGPL-3.0
+(`third_party/DNX/LICENSE`, copied into the built site).

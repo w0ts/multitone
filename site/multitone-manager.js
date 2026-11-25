@@ -32,7 +32,7 @@
   const CSS = `
 .mgr .mbar { display: flex; align-items: center; gap: var(--sp-2) var(--sp-3); flex-wrap: wrap; margin: 0 0 var(--sp-3); }
 /* the tabs: the Optimist manual's sub-navigation (web/site_manual.py nav.manual): text links, right-aligned */
-.mgr nav.mtabs { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 6px 14px; font-size: 14px; }
+.mgr nav.mtabs { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px 14px; font-size: 14px; }
 .mgr .mbar .spacer { flex: 1; }
 .mgr nav.mtabs a { color: var(--accent-text); text-decoration: none; cursor: pointer; } .mgr nav.mtabs a:hover { text-decoration: underline; }
 .mgr nav.mtabs a[aria-current="page"] { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
@@ -65,10 +65,10 @@ body.writing .mgr .wswitch { border-color: var(--err); color: var(--err); backgr
     el.innerHTML = `
   <div class="mbar">
     <span class="mconn"></span>
-    <nav class="mtabs" role="tablist" aria-label="Manager">${tabs.map(([n, label]) =>
-      `<a href="#${n}" class="mtab" role="tab" data-panel="${n}" aria-selected="false">${label}</a>`).join("")}</nav>
     ${opts.help ? '<button type="button" class="quiet mhelp" popovertarget="mgrPop" aria-label="What each tab needs" title="What each tab needs">?</button>' : ""}
     <span class="spacer"></span>
+    <nav class="mtabs" role="tablist" aria-label="Manager">${tabs.map(([n, label]) =>
+      `<a href="#${n}" class="mtab" role="tab" data-panel="${n}" aria-selected="false">${label}</a>`).join("")}</nav>
     <label class="check wswitch" title="Nothing is written to the instrument while this is off"><input type="checkbox" id="writeSw"> WRITE</label>
   </div>
   <p id="mgrState" class="note"></p>

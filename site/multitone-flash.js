@@ -595,11 +595,12 @@
 
     /** Multitone's receiver (7D 03 INFO): null (no answer: no Multitone), else {guest} */
     async function multitone() {
-      if (!fw || !S.output) return null;
-      const m = fw.createManager({ send: (b) => S.output.send(b), INFO_TIMEOUT_MS: 1500 });
+      if (!fw || !S.output || !S.input) return null;
+      const out = S.output, inp = S.input;           // (the port may go while INFO waits: a DN2 restarting)
+      const m = fw.createManager({ send: (b) => out.send(b), INFO_TIMEOUT_MS: 1500 });
       const listen = (e) => { const b = e.data; if (b && b.length > 6 && b[4] === 0x7D && b[5] === 0x03) m.receive(b); };
-      S.input.addEventListener("midimessage", listen);
-      try { return { guest: !!(await m.info(1)).bootedAsGuest }; } catch (_) { return null; } finally { S.input.removeEventListener("midimessage", listen); }
+      inp.addEventListener("midimessage", listen);
+      try { return { guest: !!(await m.info(1)).bootedAsGuest }; } catch (_) { return null; } finally { inp.removeEventListener("midimessage", listen); }
     }
     let connecting = null;                           // one connect at a time: a second request waits for the first
     function connect() {

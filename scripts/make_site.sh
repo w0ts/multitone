@@ -23,7 +23,7 @@ rm -rf "$out"
 mkdir -p "$out"
 cp "$site/about.html" "$out/about.html"
 cp "$site/about.html" "$out/index.html"
-cp "$site/installer.html" "$site/convert.html" "$site/install-worker.js" "$site/multitone-install.js" "$site/multitone.json" "$site/wishes-builds.json" "$site/multitone.css" "$out/"
+cp "$site/installer.html" "$site/protocol.html" "$site/install-worker.js" "$site/multitone-install.js" "$site/multitone.json" "$site/wishes-builds.json" "$site/multitone.css" "$out/"
 python3 -I "$here/scripts/make_page.py" "$site/manager.html" "$site/parts/wishes-samples.html" "$out/manager.html"
 # the shared components, as any host lays them out (docs/embedding.md)
 if [ "$dnx" = 1 ]; then bash "$here/scripts/make_components.sh" "$out"; else bash "$here/scripts/make_components.sh" "$out" --no-dnx; fi

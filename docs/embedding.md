@@ -12,7 +12,7 @@ difference is the builder recipe"):
 | slot panel | `site/multitone-fw.js` | `MultitoneFw` | Multitone's slots (the protocol: [protocol-7d03.md](protocol-7d03.md)); the flasher's +Drive target |
 | installer | `site/multitone-install.js` + `site/install-worker.js` | `MultitoneInstall` | builds stage 1 from the user's stock 1.12, checks it, hands it to a flasher |
 
-Multitone's own site (`scripts/make_site.sh`): `about.html`, `installer.html`, `manager.html`, `convert.html`. There is no
+Multitone's own site (`scripts/make_site.sh`): `about.html`, `installer.html`, `manager.html`, `protocol.html`. There is no
 flash page: the flasher is the manager's **Firmwares** tab (the tab's id and flag stay `firmware`). Wishes keeps only its
 builder recipe; its builder hands its result to the flasher (`setImage`).
 

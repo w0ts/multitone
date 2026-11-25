@@ -1,0 +1,108 @@
+# The shared per-item record: the link, the envelope, the stamp
+
+Status: the layout the firmwares write from 2026-11-25 (Wishes' record since 2026-11-11 is its first form, link
+version 1). The rules are `docs/design.md` 2.4 and 2.5 with the User's decisions of 2026-11-25. Big-endian throughout.
+Reference code: Wishes `csrc/mtdata/` (shared by Wishes and stage 1's stock 1.12).
+
+## 1. Why
+
+A stored Digitone II item (sound 359 B, kit, pattern, song, project settings) has a fixed size compiled into
+Elektron's code, and exactly one free place for 14 bytes. Every Multitone firmware that wants data of its own per
+item shares that place: it holds a **link** to one **record** on the +Drive, and the record holds one **section** per
+firmware.
+
+## 2. The link (14 B)
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | `W` (0x57) |
+| 1 | 1 | link version: 1 (the record is Wishes' section alone) or 2 (the record is an envelope, section 3) |
+| 2 | 4 | h0: xxHash32 of the record, seed `WISH` (0x57495348) |
+| 6 | 4 | h1: xxHash32 of the record, seed `N2MX` (0x4E324D58) |
+| 10 | 2 | the record's length, 1..488 |
+| 12 | 2 | check: `x = xxHash32(empty, seed = head ^ h0 ^ rotl(h1, 7) ^ length << 16)`, then `(x ^ x >> 16) & 0xFFFF`, where head = 0x57 << 8 \| version |
+
+Where it lives in each stored item (Wishes `docs/wishes-record.md`): a kit's bytes 10,416..10,429, a song's
+2,900..2,913, the project settings' 544..557, a pattern's last unused lock record's body, and a sound's lane (ids 4..28:
+stored bytes 36, 44, .. 84, two bytes each). Stock's savers write zeros there; a firmware without the kernel loses the
+link at its next save (the record stays on the +Drive).
+
+A reader that does not know a link version ignores the link (the item plays its stock part).
+
+## 3. The record
+
+**TLV**: fields of tag (u16), length (u16), value, **tags strictly ascending**, so one content has one spelling and
+one hash. Tag bit 15 = **must understand** (a reader that does not know the field never edits the record: it keeps
+and saves it as it is); bit 14 = tied to the stock part (dropped when the sound's machine changes).
+
+- **Version 2, the envelope:** at the top level, one field per firmware: tag = the firmware's number (low 14 bits,
+  `registry/firmwares.txt`; 1 = the kernel) with bits 15 / 14 as above; value = that firmware's own TLV.
+- **Version 1** is read as an envelope holding section 3 (Wishes) alone.
+- **A firmware edits only its own section** (and section 1, through the kernel's rules below) and keeps every other
+  byte for byte. The hash then changes; the new record is filed; the link is rewritten.
+- **Spelling:** a record whose only section is 3 is written as version 1 (the bytes of section 3's value, the link
+  version 1), so builds that read only version 1 keep reading it. Any other section makes it version 2. A record that
+  is not edited is never spelt again.
+- The whole record is at most **488 B** (one cell). A firmware that cannot fit an edit refuses it.
+
+## 4. The cells (format `DN2W`, owner the kernel, sectors 0x5D8000..0x5EE7FF)
+
+92,160 cells of one sector. A record is filed in cell `h0 mod 92,160`, or the next ones (at most 64), the first
+that is empty or already holds it; a lookup walks the same cells and stops at the first empty one. A cell is
+written whole, once, and never rewritten while a link may name it.
+
+| offset | size | field |
+|---|---|---|
+| 0 | 4 | `DN2W` |
+| 4 | 1 | cell version, 1 |
+| 5 | 1 | kind: 1 sound, 2 kit, 3 pattern, 4 song, 5 project settings |
+| 6 | 2 | the record's length |
+| 8 | 4 | h0 |
+| 12 | 4 | h1 |
+| 16 | 4 | 0 |
+| 20 | 488 | the record, then zeros |
+| 508 | 4 | check: `a = 1, b = 0; for each byte of 0..507: a += byte, b += a` (u32 wrap), then `(b << 16 ^ a) ^ 0x57495348` |
+
+## 5. The kernel's section (number 1): the project stamp
+
+In the project settings' record only. Every member writes it at every project save; none of its fields is MUST.
+
+| tag | size | field | written |
+|---|---|---|---|
+| 0x0001 | 8 | **PID**, the project's id (random) | at the first stamped save, then kept |
+| 0x0002 | 40 | **MADE**, the identity body (`spec/identity.md` 3.1) of the firmware that first stamped it | at the first stamped save, then kept |
+| 0x0003 | 40 | **LAST**, the identity body of the firmware that saved it last | every save |
+| 0x0004 | 16 + 2n | **USES**: 16 B, one bit per machine type the project's sounds use (type t: byte t / 8, bit 0x80 >> t % 8); then n u16, the firmware numbers whose sections are anywhere in the project, ascending, bit 15 set when one of its fields there is MUST | every save |
+
+A field is written only when its value changed, so a project saved twice unchanged keeps its link.
+
+## 6. The stamps on the +Drive (format `MTWS`, owner the kernel, sectors 0x4D8001..0x4D8082)
+
+A firmware must know who last wrote a project **before** it loads it, cheaply. So the kernel keeps a copy of the
+stamp per place, beside the place's own bytes:
+
+| sector | the place |
+|---|---|
+| 0x4D8001 | the working project (stock's working state, banks at 0x040000 and 0x048000) |
+| 0x4D8002 + n | project slot n, n = 0..128 (128: stock's temporary project) |
+
+| offset | size | field |
+|---|---|---|
+| 0 | 4 | `MTWS` |
+| 4 | 2 | layout, 1 |
+| 6 | 2 | L, the section's length (at most 488) |
+| 8 | 4 | the **tie**: CRC-32 of the place's own first sector as it stood after the write (the working state: bank A's, then bank B's) |
+| 12 | L | the kernel's section (5) as the project carried it |
+| 12 + L | 4 | CRC-32 over bytes 0 .. 11 + L |
+
+Written by a member right after stock has written the place. A reader trusts a stamp only when its CRC checks and its
+tie is the place's first sector now: a place written since by a firmware without the kernel (stock alone, an upstream
+build, a Transfer upload) no longer matches, and reads as unstamped. Which bytes of a place's first sector change on
+every write is measured per stock version (Wishes `docs/design/shared-data-plan.md`, U-c).
+
+## 7. Older readers
+
+- A Wishes build before 2026-11-25 reads link version 1 only: it ignores a version 2 link (the item plays its stock
+  part there) and its next save of that item writes no link. Only the project settings' record is version 2 until
+  another firmware writes sections.
+- A record larger than one cell is not defined; a firmware that needs one asks for a chain format first.

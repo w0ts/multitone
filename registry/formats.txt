@@ -11,7 +11,7 @@
 #
 # format  | owner | +Drive ranges                               | what
 MTRO      | 1     | 0x4D8000..0x4D8000                          | the root: the pick, pending, tries (docs/protocol-7d03.md)
-MTWS      | 1     | 0x4D8001..0x4D8001                          | the working-state stamp: who last wrote the working project (spec/envelope.md)
+MTWS      | 1     | 0x4D8001..0x4D8082                          | the stamps: who last wrote the working project and each project slot (spec/envelope.md 6)
 MTSL      | 1     | 0x4DC000..0x5D7FFF                          | 63 slots of 8 MiB, each a firmware (docs/protocol-7d03.md)
 DN2W      | 1     | 0x5D8000..0x5EE7FF                          | the shared per-item records, one cell a record (spec/envelope.md)
 DN7S      | 3     | 0x5EE800..0x5EF000                          | stock 1.12's DSP program for SAFE MODE (Wishes docs/safe-mode-stock-dsp.md)

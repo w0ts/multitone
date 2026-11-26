@@ -13,6 +13,7 @@ import { writeProjectToDrive, projectPath } from "@noiseandmatter/dnx-core/devic
 import { listLibraryBank, readLibraryObject, slotPath, BANK_SIZE } from "@noiseandmatter/dnx-core/device/library.js";
 import { safeWriteFile, describeFileWrite } from "@noiseandmatter/dnx-core/device/safewrite.js";
 import { renamePresetOnDrive } from "@noiseandmatter/dnx-core/device/renamepreset.js";
+import { TAG_NAMES, decodeTags } from "@noiseandmatter/dnx-core/project/tags.js";
 import { deleteRequest } from "@noiseandmatter/dnx-core/device/storage.js";
 import { IDS_FOR } from "@noiseandmatter/dnx-core/device/messageids.js";
 import { buildPayload } from "@noiseandmatter/dnx-core/project/write.js";
@@ -79,6 +80,19 @@ async function deletePath(device, path, what) {
   await device.api.request(deleteRequest(id, path), id, 20_000);
   return true;
 }
+/** several presets or kits of one bank: ONE confirmation for all, then one delete request each; -> deleted count */
+export async function deleteObjects(device, kind, bank, entries) {
+  requireWriteEnabled();
+  const list = entries.map((e) => `${bank}${String(e.index).padStart(3, "0")} ${e.name}`);
+  if (!(await confirmHook([`Delete ${entries.length} ${kind}s on the instrument:`, ...list, "This cannot be undone on the instrument."]))) return 0;
+  let n = 0;
+  for (const e of entries) {
+    const id = reserveMessageIds(IDS_FOR.oneMessage);
+    await device.api.request(deleteRequest(id, slotPath(kind, bank, e.index)), id, 20_000);
+    n++;
+  }
+  return n;
+}
 export const deleteProject = (device, project) => deletePath(device, projectPath(project.index), `project ${project.index} ${project.name}`);
 
 // ---- presets and kits ------------------------------------------------------------------------
@@ -102,6 +116,16 @@ export function uploadObject(device, kind, bank, index, bytes, name, slot, onSta
     msgId: reserveMessageIds(IDS_FOR.oneObject), verifyMsgId: reserveMessageIds(IDS_FOR.oneObject), onStatus,
   });
 }
+
+/** a preset's machine byte (+244) and tag bitfield (+8, big-endian) from its decoded sound object */
+export async function presetInfo(device, bank, index) {
+  const r = await readLibraryObject(device.api, "preset", bank, index, { msgId: reserveMessageIds(IDS_FOR.oneObject) });
+  const o = r.object;
+  return { machine: o[244], tags: ((o[8] << 24) | (o[9] << 16) | (o[10] << 8) | o[11]) >>> 0 };
+}
+/** the tag names of a bitfield, the device's pseudo entries (<SAVE>, <RESET>, <CLEAR>) left out */
+export const tagNames = (bits) => decodeTags(bits).filter((t) => !t.startsWith("<"));
+export { TAG_NAMES };
 
 export const deleteObject = (device, kind, bank, index, name) =>
   deletePath(device, slotPath(kind, bank, index), `${kind} ${bank}${index} ${name}`);

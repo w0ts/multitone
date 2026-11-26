@@ -3,34 +3,9 @@
 // DNX's own note: a preset or kit WRITE was proven on a Digitone 1, never on a Digitone II.
 import { el, section, download, pickFile, askText, statusLine } from "./ui.js";
 
+
 const LABEL = { preset: "Presets", kit: "Kits" };
 
-// a preset's machine: the stored payload (magic AC11D303) holds an LZ4 block; its body is a 5-byte prefix then the
-// 359-byte sound object, whose machine byte is at 244 (DNX project/machine.ts; dn2-wishes src/dnfw/wishes/pst.py)
-const MACHINE_AT = 5 + 244;
-function lz4Block(src, n) {
-  const out = new Uint8Array(n);
-  let i = 0, o = 0;
-  while (i < src.length && o < n) {
-    const tok = src[i++];
-    let lit = tok >> 4;
-    if (lit === 15) { let b; do { b = src[i++]; lit += b; } while (b === 255); }
-    out.set(src.subarray(i, i + lit), o); i += lit; o += lit;
-    if (i >= src.length || o >= n) break;
-    const off = src[i] | (src[i + 1] << 8); i += 2;
-    let len = (tok & 15) + 4;
-    if ((tok & 15) === 15) { let b; do { b = src[i++]; len += b; } while (b === 255); }
-    for (let k = 0; k < len && o < n; k++, o++) out[o] = out[o - off];
-  }
-  return out;
-}
-function machineOfPayload(bytes) {
-  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  if (b.length < 40 || b[0] !== 0xac || b[1] !== 0x11 || b[2] !== 0xd3 || b[3] !== 0x03) return null;
-  const v = new DataView(b.buffer, b.byteOffset, b.byteLength), n = v.getUint32(25), L = v.getUint32(31);
-  const body = lz4Block(b.subarray(35, 35 + L), n);
-  return body.length > MACHINE_AT ? body[MACHINE_AT] : null;
-}
 // registry/machines.txt (Multitone's registry, copied beside this module): id -> name, every firmware's
 let machineNames = null;
 async function names() {
@@ -54,6 +29,8 @@ export function mountLibrary(panel, ctx, kind) {
   const tbody = el("tbody");
   const filter = el("input", { type: "text", placeholder: "search names", style: "width:14em" });
   let bank = null;           // the listing shown: {bank, entries}
+  const chosen = new Set();  // slots ticked for a delete of several (the User, 2026-11-26)
+  const delSel = el("button", { class: "quiet", disabled: true, onclick: () => delMany() }, "Delete selected (0)…");
   let wanted = "A";          // the bank button last pressed
   const cache = new Map();   // bank letter -> listing, this visit; ↻ reads again
 
@@ -62,7 +39,7 @@ export function mountLibrary(panel, ctx, kind) {
   const pressed = () => bankBtns.forEach((btn) => btn.setAttribute("aria-pressed", String(btn.textContent === wanted)));
 
   function pick(b) {
-    wanted = b;
+    wanted = b; chosen.clear(); delSel.disabled = true; delSel.textContent = "Delete selected (0)…";
     pressed();
     if (cache.has(b)) { bank = cache.get(b); render(); st.set(`Bank ${b}: ${bank.used} of ${ctx.dnx.BANK_SIZE[kind]} used.`); return; }
     read();
@@ -98,8 +75,8 @@ export function mountLibrary(panel, ctx, kind) {
     if (!todo.length) return;
     await ctx.job(`Reading the machines of bank ${b.bank}`, async () => {
       for (const e of todo) {
-        try { e.machine = machineOfPayload(await ctx.dnx.downloadObject(await ctx.getDevice(), kind, b.bank, e.index)); }
-        catch (_) { e.machine = null; }
+        try { const info = await ctx.dnx.presetInfo(await ctx.getDevice(), b.bank, e.index); e.machine = info.machine; e.tags = info.tags; }
+        catch (_) { e.machine = null; e.tags = null; }
         if (bank === b) render();
       }
       return true;
@@ -113,9 +90,12 @@ export function mountLibrary(panel, ctx, kind) {
     tbody.replaceChildren(...bank.entries
       .filter((e) => !q || (e.occupied && e.name.toUpperCase().includes(q)))
       .map((e) => el("tr", {},
+        el("td", {}, e.occupied && el("input", { type: "checkbox", "aria-label": "select", checked: chosen.has(e.index) || undefined,
+          onchange: (ev) => { if (ev.target.checked) chosen.add(e.index); else chosen.delete(e.index); delSel.disabled = !chosen.size; delSel.textContent = `Delete selected (${chosen.size})…`; } })),
         el("td", { class: "slot" }, `${bank.bank}${String(e.index).padStart(3, "0")}`),
         el("td", {}, e.occupied ? e.name : el("span", { class: "note" }, "empty")),
         kind === "preset" && el("td", { class: "note" }, e.occupied && e.machine != null ? machineLabel(e.machine) : ""),
+        kind === "preset" && el("td", { class: "note" }, e.occupied && e.tags ? ctx.dnx.tagNames(e.tags).join(", ") : ""),
         el("td", {},
           e.occupied && el("button", { class: "quiet sm", onclick: () => down(e) }, "Download"), " ",
           el("button", { class: "quiet sm", onclick: () => up(e) }, e.occupied ? "Replace…" : "Upload…"), " ",
@@ -152,6 +132,21 @@ export function mountLibrary(panel, ctx, kind) {
     render();
   });
 
+  // several at once (the User, 2026-11-26): one confirmation, one zip of copies first
+  const delMany = () => ctx.job(`Deleting ${chosen.size} ${kind}s`, async () => {
+    const device = await ctx.getDevice();
+    const entries = bank.entries.filter((e) => e.occupied && chosen.has(e.index));
+    const copies = [];
+    for (const e of entries) copies.push({ path: `${slotName(e)} ${e.name}${EXT[kind]}`, bytes: await ctx.dnx.downloadObject(device, kind, bank.bank, e.index) });
+    const { zip } = await import("./zipout.js");      // (it needs DNX; loaded only when used)
+    download(`before-delete ${kind}s bank ${bank.bank}.zip`, zip(copies), "application/zip");
+    if (await ctx.dnx.deleteObjects(device, kind, bank.bank, entries)) {
+      chosen.clear(); delSel.disabled = true; delSel.textContent = "Delete selected (0)…";
+      bank = await ctx.dnx.listBank(device, kind, bank.bank);
+      cache.set(bank.bank, bank);
+      render();
+    }
+  });
   const del = (e) => ctx.job(`Deleting ${e.name}`, async () => {
     const device = await ctx.getDevice();
     // the copy first, as for every replace: the delete cannot be undone on the instrument
@@ -165,10 +160,10 @@ export function mountLibrary(panel, ctx, kind) {
   });
 
   panel.append(section(null,
-    el("div", { class: "row banks" }, ...bankBtns, el("button", { class: "quiet", title: "Read this bank again", onclick: reread }, "↻"), filter),
+    el("div", { class: "row banks" }, ...bankBtns, el("button", { class: "quiet", title: "Read this bank again", onclick: reread }, "↻"), filter, delSel),
     st.node,
     el("div", { class: "scrollbox", style: "max-height:max(320px, calc(100vh - 240px))" },
-      el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "Slot"), el("th", {}, "Name"), kind === "preset" && el("th", {}, "Machine"), el("th", {}, ""))), tbody)),
+      el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Slot"), el("th", {}, "Name"), kind === "preset" && el("th", {}, "Machine"), kind === "preset" && el("th", {}, "Tags"), el("th", {}, ""))), tbody)),
     el("p", { class: "note" }, `A ${kind} write has been proven with DNX on a Digitone 1, not yet on a Digitone II.`)));
   pressed();
   read();                    // the tab opens on bank A, read at once

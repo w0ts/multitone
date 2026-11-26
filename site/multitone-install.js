@@ -15,7 +15,7 @@
  */
 "use strict";
 (function (root) {
-  const RECOVERY_URL = "https://github.com/w0ts/dn2-wishes/blob/main/docs/flashing.md";
+  const RECOVERY_URL = "https://github.com/w0ts/dn2-wishes/blob/main/docs/guides/process/flashing.md";
   const mods = () => ({ fw: root.MultitoneFw || (typeof require === "function" ? require("./multitone-fw.js") : null),
     fl: root.MultitoneFlash || (typeof require === "function" ? require("./multitone-flash.js") : null) });
   const same = (a, b) => !!a && !!b && a.length === b.length && a.every((x, i) => x === b[i]);

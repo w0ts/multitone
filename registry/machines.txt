@@ -1,0 +1,64 @@
+# Machine and FX names per firmware (the manager shows a preset's machine from it)
+#
+# One line per name. Fields separated by " | ":
+#   firmware   the registry number (firmwares.txt): 0 stock, 2 dn2mk2, 3 Wishes
+#   kind       machine (the stored sound's machine byte) or fx (an insert's number)
+#   id         the number
+#   name       as the firmware shows it
+# A firmware lists every number it runs, its own and those it carries from others.
+#
+# firmware | kind | id | name
+0 | machine | 0 | FM TONE
+0 | machine | 1 | WAVETONE
+0 | machine | 2 | FM DRUM
+0 | machine | 3 | SWARMER
+0 | machine | 4 | MIDI
+2 | machine | 5 | MACHINEDRUM
+2 | machine | 6 | SID 6581
+2 | machine | 7 | DPRO WAVE
+2 | machine | 8 | ONESHOT
+2 | machine | 9 | WERP
+2 | machine | 10 | STRETCH
+2 | machine | 11 | REPITCH
+2 | machine | 12 | GRID
+2 | machine | 13 | SLICE
+2 | machine | 14 | DDRW
+2 | machine | 15 | DENS
+2 | machine | 16 | VO-6
+2 | machine | 17 | FLEX
+2 | machine | 18 | FM+ STAT
+2 | machine | 19 | FM+ PAR
+2 | machine | 20 | FM+ DYN
+3 | machine | 5 | MACHINEDRUM
+3 | machine | 6 | MONOMACHINE
+3 | machine | 8 | ONESHOT
+3 | machine | 9 | WERP
+3 | machine | 10 | STRETCH
+3 | machine | 11 | REPITCH
+3 | machine | 12 | GRID
+3 | machine | 13 | SLICE
+3 | machine | 17 | FLEX
+3 | machine | 18 | FM+ STAT
+3 | machine | 19 | FM+ PAR
+3 | machine | 20 | FM+ DYN
+3 | machine | 50 | JUNO
+3 | machine | 51 | ANALOG 2
+3 | machine | 52 | DRONE
+3 | machine | 53 | SOPHIE
+3 | machine | 54 | TB-303
+3 | machine | 55 | PLAITS
+3 | machine | 56 | DRUM
+3 | fx | 0 | OFF
+3 | fx | 1 | FUZZ
+3 | fx | 2 | TAPE
+3 | fx | 3 | FOLD
+3 | fx | 4 | CHOR
+3 | fx | 5 | WIDE
+3 | fx | 6 | HARM
+3 | fx | 7 | FDN8
+3 | fx | 8 | XDLY
+3 | fx | 9 | SUB
+3 | fx | 10 | DIST
+3 | fx | 11 | GATR
+3 | fx | 12 | RING
+3 | fx | 13 | JUNO

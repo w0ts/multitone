@@ -20,6 +20,7 @@
                 "site/multitone-install.js", "site/install-worker.js"],
        "why": "the shared web components any host lays out (docs/embedding.md); Wishes uses this group into mt/"},
       {"copy": "site/manager/*.js", "to": "manager/"},
+      {"copy": "registry/machines.txt", "to": "manager/", "why": "the machine and FX names the Presets tab shows"},
       {"run": "bash scripts/build_dnx.sh \"$OUT/manager/dnx\"", "needs": ["node"], "requires": ["third_party/DNX/package.json"],
        "preview": "run", "why": "DNX for the manager's Projects, Presets, Kits and Backup tabs (npm ci the first time)"}
     ]

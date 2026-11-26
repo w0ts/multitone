@@ -21,7 +21,7 @@ from mtkit import proto as P
 from mtkit import slot as sl
 from mtkit.fake_dn2 import FakeDN2, slot_sector
 from mtkit.hostcheck import replay
-from mtkit.refhost import Host
+from mtkit.refhost import Host, HostError
 from mtkit.syx import crc32, pack7, unpack7
 
 CONT = b"ELE3" + os.urandom(1500)               # a v1 payload: the receiver checks only its length and CRC
@@ -55,11 +55,12 @@ class Frames(unittest.TestCase):
                 if "F0" not in rest:                    # the frame is on the next line
                     rest = lines[i + 1]
                 want[label.strip()] = hexes(rest[rest.index("F0"):])
-        info_reply = b"".join(P.u32(w) for w in (2, 0, 0, 0, 4, 0, 0, 0, 63, 0, 0))
+        info_reply = b"".join(P.u32(w) for w in (3, 0, 0, 0, 4, 0, 0, 0, 63, 0, 0, 1))
         made = {
             "INFO seq 0x0001": P.request(0x0001, P.INFO),
             "PICK 4 seq 0x1234": P.request(0x1234, P.PICK, P.u32(4)),
             "SLOT 62 seq 0x00FF": P.request(0x00FF, P.SLOT, P.u32(62)),
+            "ROUTE 1 seq 0x0203": P.request(0x0203, P.ROUTE, P.u32(1)),
             "WRITE 0x200 of 80 FF 01 seq 0x0102": P.request(0x0102, P.WRITE, P.u32(0x200) + bytes([0x80, 0xFF, 1])),
             "reply WRITE seq 0x0102 status 1, next 0x200": P.reply(0x0102, P.WRITE, 1, P.u32(0x200)),
         }
@@ -101,7 +102,8 @@ class Receiver(unittest.TestCase):
 
     def test_info(self):
         i = self.host.info()
-        self.assertEqual((i["proto"], i["slots"], i["pick"], i["receiving"]), (2, 63, 0, 0))
+        self.assertEqual((i["proto"], i["slots"], i["pick"], i["receiving"], i["root_flags"]), (3, 63, 0, 0, 0))
+        self.assertEqual(len(self.ask(P.INFO).data), 48)                                       # 12 words
 
     def test_begin_refusals(self):
         self.assertEqual(self.begin(n=0).status, P.REFUSED)
@@ -154,10 +156,72 @@ class Receiver(unittest.TestCase):
         self.assertEqual(self.host.info()["receiving"], 0)
 
     def test_unknown_and_slot(self):
-        self.assertEqual(self.ask(9).status, P.UNKNOWN)
+        self.assertEqual(self.ask(10).status, P.UNKNOWN)
         self.assertEqual(self.ask(P.SLOT, P.u32(0)).status, P.REFUSED)
         r = self.ask(P.SLOT, P.u32(62))
         self.assertEqual((r.status, r.data), (P.OK, bytes(128)))
+
+    def test_route(self):
+        self.assertEqual(self.host.route(True), P.OK)
+        self.assertEqual(self.host.info()["root_flags"], P.ROOT_NOBS)
+        self.assertEqual(self.dn2.root().flags, P.ROOT_NOBS)
+        self.assertEqual(self.host.route(False), P.OK)
+        self.assertEqual(self.host.info()["root_flags"], 0)
+
+    def test_route_takes_bit_0_alone(self):
+        self.assertEqual(self.ask(P.ROUTE, P.u32(0xFFFFFFFE)).status, P.OK)
+        self.assertEqual(self.host.info()["root_flags"], 0)
+        self.assertEqual(self.ask(P.ROUTE, P.u32(0xFFFFFFFF)).status, P.OK)
+        self.assertEqual(self.host.info()["root_flags"], P.ROOT_NOBS)
+
+    def test_route_refused_without_its_word(self):
+        self.assertEqual(self.ask(P.ROUTE, b"\x00\x00\x01").status, P.REFUSED)
+        self.assertEqual(self.dn2.read(0x4D8000), bytes(512))                                   # nothing written
+
+    def test_route_keeps_the_root(self):
+        self.host.install(CONT, 5, "T", 1)
+        self.host.pick(5)
+        self.host.route(True)
+        i = self.host.info()
+        self.assertEqual((i["pick"], i["root_flags"]), (5, P.ROOT_NOBS))
+
+    def test_pick_and_forget_keep_the_flags(self):
+        self.host.route(True)
+        self.host.install(CONT, 5, "T", 1)
+        self.host.pick(5)
+        self.assertEqual(self.host.info()["root_flags"], P.ROOT_NOBS)
+        self.host.forget(5)
+        i = self.host.info()
+        self.assertEqual((i["pick"], i["root_flags"]), (0, P.ROOT_NOBS))
+
+    def test_route_drive_error(self):
+        self.dn2.fail_sectors.add(0x4D8000)
+        self.assertEqual(self.host.route(True), P.DRIVE_ERROR)
+
+    def test_status_4_for_route(self):
+        self.dn2.ready = False
+        self.assertEqual(self.ask(P.ROUTE, P.u32(1)).status, P.NO_DRIVE)
+
+    def test_stage1_info(self):
+        dn2 = FakeDN2(booted_as_guest=False)                     # stage 1 answering itself: words 7, 9, 10 are 0
+        i = Host(dn2.handle).info()
+        self.assertEqual((i["booted_as_guest"], i["health_state"], i["health_calls"]), (0, 0, 0))
+
+    def test_older_receivers(self):
+        for proto, words in ((2, 11), (1, 9)):
+            dn2, sent = FakeDN2(proto=proto), []
+
+            def t(msg, dn2=dn2, sent=sent):
+                sent.append(P.parse_request(msg).cmd)
+                return dn2.handle(msg)
+            host = Host(t)
+            self.assertEqual(len(host.ask(P.INFO).data), 4 * words, proto)
+            self.assertNotIn("root_flags", host.info())
+            with self.assertRaises(HostError):
+                host.route(True)
+            self.assertNotIn(P.ROUTE, sent, proto)                                              # never sent
+            self.assertEqual(host.ask(P.ROUTE, P.u32(1)).status, P.UNKNOWN)                     # (sent by hand)
+        self.assertEqual(Host(FakeDN2(proto=1).handle).ask(P.BEGIN2, bytes(108)).status, P.UNKNOWN)
 
     def test_writes_stay_in_multitones_range(self):
         self.host.install(CONT, 62, "LAST", 1)
@@ -193,6 +257,12 @@ class HostReplay(unittest.TestCase):
         for check, bad in cases.items():
             res = replay(bad, None)
             self.assertIn(check, {r.check for r in res if r.status == G.FAIL}, check)
+
+    def test_route_needs_info_first(self):
+        res = replay([P.request(1, P.ROUTE, P.u32(1))], None)
+        self.assertIn("order", {r.check for r in res if r.status == G.FAIL})
+        msgs = capture(lambda h: h.route(True))                                                 # INFO, then ROUTE
+        self.assertFalse([r for r in replay(msgs, None) if r.status == G.FAIL])
 
     def test_bad_name_fails(self):
         args = P.u32(4) + P.u32(len(CONT)) + P.u32(crc32(CONT)) + P.u32(sl.BASE) + b"\x01BAD".ljust(32, b"\0")

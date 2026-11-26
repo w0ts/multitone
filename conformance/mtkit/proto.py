@@ -8,14 +8,16 @@ from dataclasses import dataclass
 from .syx import pack7, unpack7
 
 HEADER = bytes.fromhex("F000203C7D03")
-INFO, BEGIN, WRITE, END, PICK, FORGET, SLOT, BEGIN2 = range(1, 9)
+INFO, BEGIN, WRITE, END, PICK, FORGET, SLOT, BEGIN2, ROUTE = range(1, 10)
 NAMES = {INFO: "INFO", BEGIN: "BEGIN", WRITE: "WRITE", END: "END", PICK: "PICK", FORGET: "FORGET", SLOT: "SLOT",
-         BEGIN2: "BEGIN2"}
+         BEGIN2: "BEGIN2", ROUTE: "ROUTE"}
 OK, REFUSED, UNKNOWN, DRIVE_ERROR, NO_DRIVE = range(5)
 MSG_MIN, MSG_MAX, BODY_MAX = 10, 692, 600
 FIRST, LAST = 1, 62
 SECTOR = 512
-PROTO = 2
+PROTO = 3                       # 2: BEGIN2; 3: ROUTE and INFO's 12th word (the root's flags)
+ROUTE_MIN = 3                   # a host never sends ROUTE to a receiver below this
+ROOT_NOBS = 0x1                 # the root's flags, bit 0: stage 1 chains without the reset when the guest allows it
 
 
 def u32(v: int) -> bytes:

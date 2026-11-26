@@ -65,7 +65,7 @@ def test_the_module_against_the_document():
     rep = _node("doc")
     names = {c["name"] for c in rep["checks"]}
     assert "doc: BEGIN2's arguments: 108 bytes at the document's offsets" in names
-    assert "doc: slot2: the module reads its fields" in names and "doc: six example frames" in names
+    assert "doc: slot2: the module reads its fields" in names and "doc: seven example frames" in names
 
 
 def test_the_protocol_against_a_model_of_the_receiver():

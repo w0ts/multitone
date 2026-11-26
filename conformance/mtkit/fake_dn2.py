@@ -32,10 +32,21 @@ class Install:
     next: int = 0
 
 
+@dataclass(frozen=True)
+class Root:
+    """s1.h struct mt1_root's fields (a root that does not read valid: a fresh one, every field 0)"""
+    pick: int = 0
+    pending: int = 0
+    tries: int = 0
+    last_why: int = 0
+    flags: int = 0                          # bit 0 MT1_ROOT_NOBS (ROUTE); every writer keeps it as it read it
+
+
 @dataclass
 class FakeDN2:
-    ready: bool = True                      # False: no +Drive (or ERASE MOD DATA running): status 4
-    booted_as_guest: bool = True
+    ready: bool = True                      # False: no +Drive, ERASE MOD DATA running, or stage 1 held: status 4
+    booted_as_guest: bool = True            # (stage 1 answering itself: False; its healthy words are 0 too)
+    proto: int = P.PROTO                    # an older receiver: 2 (no ROUTE, INFO 11 words), 1 (no BEGIN2, 9 words)
     fail_sectors: set[int] = field(default_factory=set)     # writes to these sectors fail (status 3)
     sectors: dict[int, bytes] = field(default_factory=dict)
     rx: Install | None = None
@@ -52,16 +63,20 @@ class FakeDN2:
         self.sectors[sector] = data.ljust(512, b"\0")
         return True
 
-    def root(self) -> tuple[int, int, int, int]:
-        """(pick, pending, tries, last_why); a root that does not read valid is a fresh one"""
+    def root(self) -> Root:
+        """the root; a root that does not read valid is a fresh one"""
         r = self.read(DRV_BASE)
         if be32(r, 0) != ROOT_MAGIC or be32(r, 4) != 1 or be32(r, 28) != crc32(r[:28]):
-            return 0, 0, 0, 0
-        return be32(r, 8), be32(r, 12), be32(r, 16), be32(r, 20)
+            return Root()
+        return Root(*struct.unpack_from(">5I", r, 8))
 
-    def put_root(self, pick: int, pending: int = 0, tries: int = 0, why: int = 0) -> bool:
-        body = struct.pack(">7I", ROOT_MAGIC, 1, pick, pending, tries, why, 0)
+    def put_root(self, root: Root) -> bool:
+        body = struct.pack(">7I", ROOT_MAGIC, 1, root.pick, root.pending, root.tries, root.last_why, root.flags)
         return self.write(DRV_BASE, body + P.u32(crc32(body)))
+
+    def put_pick(self, pick: int) -> bool:
+        """PICK's and FORGET's write: that pick, pending 0, tries 0, last_why 0; the flags kept as read"""
+        return self.put_root(Root(pick=pick, flags=self.root().flags))
 
     def header(self, n: int) -> sl.Header:
         return sl.parse_header(self.read(slot_sector(n)))
@@ -84,6 +99,10 @@ class FakeDN2:
     def _dispatch(self, cmd: int, a: bytes) -> tuple[int, bytes]:
         if cmd == P.INFO:
             return P.OK, self._info()
+        if (cmd == P.BEGIN2 and self.proto < 2) or (cmd == P.ROUTE and self.proto < P.ROUTE_MIN):
+            return P.UNKNOWN, b""
+        if cmd == P.ROUTE:
+            return self._route(a), b""
         if cmd in (P.BEGIN, P.BEGIN2):
             return self._begin(a, cmd == P.BEGIN2), b""
         if cmd == P.WRITE:
@@ -100,11 +119,20 @@ class FakeDN2:
         return P.UNKNOWN, b""
 
     def _info(self) -> bytes:
-        rx = self.rx
-        pick, pending, tries, _ = self.root()
-        words = (P.PROTO, 1 if rx else 0, rx.slot if rx else 0, rx.next if rx else 0, pick, pending, tries,
-                 1 if self.booted_as_guest else 0, SLOTS, 0, 0)
-        return b"".join(P.u32(w) for w in words)
+        rx, rt = self.rx, self.root()
+        words = (self.proto, 1 if rx else 0, rx.slot if rx else 0, rx.next if rx else 0, rt.pick, rt.pending,
+                 rt.tries, 1 if self.booted_as_guest else 0, SLOTS, 0, 0, rt.flags)
+        count = 12 if self.proto >= 3 else 11 if self.proto == 2 else 9
+        return b"".join(P.u32(w) for w in words[:count])
+
+    def _route(self, a: bytes) -> int:
+        """ROUTE: the root's flags bit 0 from the argument's bit 0, every other field kept (a root that does not
+        read valid is written as a fresh one, nothing picked)"""
+        if len(a) < 4:
+            return P.REFUSED
+        rt = self.root()
+        flags = (rt.flags & ~P.ROOT_NOBS) | (be32(a, 0) & P.ROOT_NOBS)
+        return P.OK if self.put_root(Root(rt.pick, rt.pending, rt.tries, rt.last_why, flags)) else P.DRIVE_ERROR
 
     def _begin(self, a: bytes, v2: bool) -> int:
         self.rx = None
@@ -166,7 +194,7 @@ class FakeDN2:
         n = be32(a, 0) if len(a) >= 4 else -1
         if not 0 <= n <= P.LAST or (n and not self.header(n).version):
             return P.REFUSED
-        return P.OK if self.put_root(n) else P.DRIVE_ERROR
+        return P.OK if self.put_pick(n) else P.DRIVE_ERROR
 
     def _forget(self, a: bytes) -> int:
         n = be32(a, 0) if len(a) >= 4 else 0
@@ -174,6 +202,6 @@ class FakeDN2:
             return P.REFUSED
         if not self.write(slot_sector(n), ZERO):
             return P.DRIVE_ERROR
-        if self.root()[0] == n and not self.put_root(0):
+        if self.root().pick == n and not self.put_pick(0):
             return P.DRIVE_ERROR
         return P.OK

@@ -1,22 +1,26 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later
  * multitone-fw.js: the firmware manager for Multitone, one self-contained module (Wishes' tools/web/wishes-multitone.js,
  * renamed, with the protocol-2 patch). It stores a firmware's OS container in one of Multitone's slots on the +Drive,
- * for stage 1 to boot, picks the slot stage 1 boots, forgets a slot, and lists them. It speaks protocol 1 and 2.
+ * for stage 1 to boot, picks the slot stage 1 boots, forgets a slot, and lists them. It speaks protocol 1, 2 and 3.
  *
- * THE PROTOCOL IS docs/protocol-7d03.md (frames, commands 1-8, replies, slot formats v1 and v2); this summary only
- * points there. The DN2's side is csrc/multitone/guestrx.c in the Wishes repository (github.com/w0ts/dn2-wishes); paths
- * below (csrc/multitone/..., scripts/mt_slot.py, scripts/mt_cli.py, src/dnfw/...) are that repository's.
+ * THE PROTOCOL IS docs/protocol-7d03.md (frames, commands 1-9, replies, slot formats v1 and v2); this summary only
+ * points there. The DN2's side is csrc/multitone/guestrx.c in the Wishes repository (github.com/w0ts/dn2-wishes), in
+ * Wishes and (protocol 3) in stage 1 itself; paths below (csrc/multitone/..., scripts/mt_slot.py, scripts/mt_cli.py,
+ * src/dnfw/...) are that repository's.
  *
  *   request  F0 00 20 3C 7D 03 <8-in-7 of: u16 seq, u8 cmd, args> F7
  *   reply    F0 00 20 3C 7D 03 <8-in-7 of: u16 seq, u8 cmd|0x80, u8 status, data> F7
- *   1 INFO    -> u32 proto, receiving, its slot, next offset, the root's pick, pending, tries, booted as a guest, slots
+ *   1 INFO    -> u32 proto, receiving, its slot, next offset, the root's pick, pending, tries, booted as a guest, slots,
+ *             the healthy report's state and calls (protocol 2), the root's flags (protocol 3)
  *   2 BEGIN   u32 slot, u32 length, u32 CRC-32, u32 base (0x0112), 32 B name (the slot's header is zeroed first)
  *   3 WRITE   u32 offset, one 512 B sector (the last: the rest), in order -> u32 next
  *   4 END     -> u32 the CRC-32 read back (every sector read back, then the header written, last)
  *   5 PICK    u32 slot (0: none)     6 FORGET u32 slot     7 SLOT u32 slot -> the header's 64 B (protocol 2: 128 B)
  *   8 BEGIN2  (protocol 2) as BEGIN, then u32 img_len, img_crc, nranges, 4 x (off, len, crc): a slot in format v2
  *             (struct mt1_slot2: the MAIN OS stored unpacked, then the container's other bytes)
- * Status: 0 ok, 1 refused, 2 unknown command, 3 a +Drive error, 4 no +Drive or ERASE MOD DATA running.
+ *   9 ROUTE   (protocol 3) u32 flags: bit 0 into the root's flags (1 the route without the reset, 0 the reset route);
+ *             never sent to a receiver below protocol 3
+ * Status: 0 ok, 1 refused, 2 unknown command, 3 a +Drive error, 4 no +Drive, ERASE MOD DATA running, or stage 1 held.
  *
  * The container is the .syx decoded (Elektron's 126-byte packets, 8-in-7), from its ELE3 magic to the end of the
  * stream, exactly as stage 1 reads it from the slot (format v1). To a receiver of protocol 2 the page sends format v2
@@ -29,11 +33,13 @@
 "use strict";
 (function (root) {
   const HEADER = [0xF0, 0x00, 0x20, 0x3C, 0x7D, 0x03];
-  const CMD = { INFO: 1, BEGIN: 2, WRITE: 3, END: 4, PICK: 5, FORGET: 6, SLOT: 7, BEGIN2: 8 };
+  const CMD = { INFO: 1, BEGIN: 2, WRITE: 3, END: 4, PICK: 5, FORGET: 6, SLOT: 7, BEGIN2: 8, ROUTE: 9 };
   const STATUS = { 0: "ok", 1: "refused", 2: "unknown command", 3: "a +Drive error", 4: "no +Drive, or ERASE MOD DATA running" };
   const C = {
-    PROTO: 2,                  // guestrx.c PROTO: 2 takes BEGIN2 (format v2); a receiver of protocol 1 gets v1
+    PROTO: 3,                  // guestrx.c PROTO: 2 takes BEGIN2 (format v2; protocol 1 gets v1), 3 takes ROUTE
     PROTO_MIN: 1,
+    ROUTE_MIN: 3,              // the first protocol with ROUTE and INFO's 12th word (the root's flags)
+    ROOT_NOBS: 1,              // s1.h MT1_ROOT_NOBS: the root's flags, bit 0
     SLOTS: 63,                 // csrc/multitone/s1.h MT_SLOTS: slots 1..62 hold firmwares
     FIRST: 1,
     LAST: 62,
@@ -364,7 +370,9 @@
     const [proto, receiving, rxSlot, next, pick, pending, tries, bootedAsGuest, slots] = v;
     // words 10 and 11 (docs/protocol-7d03.md): what the healthy report did, and its calls; older receivers send 9
     const healthState = d.length >= 44 ? get32(d, 36) : null, healthCalls = d.length >= 44 ? get32(d, 40) : null;
-    return { proto, receiving, rxSlot, next, pick, pending, tries, bootedAsGuest, slots, healthState, healthCalls };
+    // word 12 (protocol 3): the root's flags (bit 0, C.ROOT_NOBS: the route without the reset); null before
+    const rootFlags = proto >= C.ROUTE_MIN && d.length >= 48 ? get32(d, 44) : null;
+    return { proto, receiving, rxSlot, next, pick, pending, tries, bootedAsGuest, slots, healthState, healthCalls, rootFlags };
   }
   /** a slot's header (v1: 64 B; v2: 128 B) -> {slot, used, empty, format, name, len, crc, base, flags} */
   function parseSlot(n, d) {
@@ -516,9 +524,18 @@
       device(await request(CMD.FORGET, be32(n), o.WRITE_TIMEOUT_MS), `FORGET ${n}`);
       return readInfo(o.TRIES);
     }
+    /** ROUTE (protocol 3): NOBS true sets the root's flag for the route without the reset, false the reset route.
+     *  INFO first: a receiver below protocol 3 gets nothing (MtError "proto"). -> readInfo() after it */
+    async function route(nobs) {
+      aborted = false;
+      const i = await readInfo(o.TRIES);
+      if (i.proto < o.ROUTE_MIN) throw new MtError("proto", `the receiver speaks protocol ${i.proto}: no ROUTE (protocol ${o.ROUTE_MIN} and later)`);
+      device(await request(CMD.ROUTE, be32(nobs ? o.ROOT_NOBS : 0), o.WRITE_TIMEOUT_MS), "ROUTE");
+      return readInfo(o.TRIES);
+    }
     function abort() { aborted = true; settle(false, new MtError("aborted", "stopped")); }
     function portLost() { aborted = true; settle(false, new MtError("lost", "the MIDI port disconnected")); }
-    return { info, slot, slots, install, pick, forget, abort, portLost, receive };
+    return { info, slot, slots, install, pick, forget, route, abort, portLost, receive };
   }
 
   // -- the panel: mount(panelEl, midi, opts) builds its own DOM in panelEl and talks over MIDI (a MIDIAccess with

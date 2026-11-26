@@ -11,7 +11,7 @@
  *   node scripts/web_mt_check.mjs synthetic
  *       The framing (8-in-7 as guestrx.c packs it), the .syx decoding and its refusals on synthetic files, and
  *       every path of a session against the model: a clean install (header last), lost replies and lost requests
- *       (the short last sector's included), a sector that reads back wrong, Abort, PICK / PICK 0 / FORGET, a
+ *       (the short last sector's included), a sector that reads back wrong, Abort, PICK / PICK 0 / FORGET, ROUTE (and none sent below protocol 3), a
  *       firmware without the receiver, no +Drive.
  *   node scripts/web_mt_check.mjs container FILE.syx
  *       The container the page sends for FILE (length, CRC-32, sha256, version), and a whole install of it into
@@ -51,7 +51,7 @@ function cPack7(src) {
 
 // -- a model of guestrx.c: the same refusals, the same order, the header last --
 function model({ drop = () => false, lose = () => false, corrupt = -1, channel = true, drive = true, proto = 1, oldResend = false } = {}) {
-  const d = { slots: new Map(), root: { pick: 0, pending: 0, tries: 0 }, on: 0, slot: 0, next: 0, len: 0, crc: 0, base: 0,
+  const d = { slots: new Map(), root: { pick: 0, pending: 0, tries: 0, flags: 0 }, on: 0, slot: 0, next: 0, len: 0, crc: 0, base: 0,
     name: new Uint8Array(32), sent: 0, writes: 0, headerWrites: [], fmt: 1, v2: null };
   const H = proto >= 2 ? 128 : 64;                 // SLOT's answer: guestrx.c SLOT_HDR
   const sl = (n) => { if (!d.slots.has(n)) d.slots.set(n, { hdr: new Uint8Array(H), data: new Uint8Array(proto >= 2 ? 0x800000 : 0x300000) }); return d.slots.get(n); };
@@ -88,7 +88,7 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
     const cmd = q[2], a = q.length >= 7 ? g32(q, 3) : 0xFFFFFFFF;
     let st = 0, data = [];
     if (!drive) { d.on = 0; st = 4; }
-    else if (cmd === 1) data = [proto, d.on, d.slot, d.next, d.root.pick, d.root.pending, d.root.tries, 0, 63, ...(proto >= 2 ? [0, 0] : [])].flatMap(be);
+    else if (cmd === 1) data = [proto, d.on, d.slot, d.next, d.root.pick, d.root.pending, d.root.tries, 0, 63, ...(proto >= 2 ? [0, 0] : []), ...(proto >= 3 ? [d.root.flags] : [])].flatMap(be);
     else if (cmd === 2 || (cmd === 8 && proto >= 2)) {
       d.on = 0; d.next = 0;
       const len = g32(q, 7), base = g32(q, 15), v2 = cmd === 8;
@@ -117,9 +117,11 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
       d.on = 0; data = be(c);
     } else if (cmd === 5 || cmd === 6) {
       if (a >= 63) st = 1;
-      else if (cmd === 6) { if (a === 0) st = 1; else { header(a, false); if (d.root.pick === a) d.root = { pick: 0, pending: 0, tries: 0 }; } }
+      else if (cmd === 6) { if (a === 0) st = 1; else { header(a, false); if (d.root.pick === a) d.root = { pick: 0, pending: 0, tries: 0, flags: d.root.flags }; } }   // (the flags kept)
       else if (a && !valid(a)) st = 1;
-      else d.root = { pick: a, pending: 0, tries: 0 };
+      else d.root = { pick: a, pending: 0, tries: 0, flags: d.root.flags };
+    } else if (cmd === 9 && proto >= 3) {           // ROUTE: bit 0 into the root's flags, the rest kept
+      if (q.length < 7) st = 1; else d.root = { ...d.root, flags: (d.root.flags & ~1) | (a & 1) };
     } else if (cmd === 7) {
       if (a === 0 || a >= 63) st = 1; else data = Array.from(sl(a).hdr);
     } else st = 2;
@@ -280,6 +282,25 @@ async function synthetic() {
   check("FORGET the picked slot: header zero, pick cleared", i.pick === 0 && !(await m.slot(4)).used);
   check("slot 63 and 0: refused before sending", (await code(m.install(fwOf(img), 63, "x"))) === "input" && (await code(m.forget(0))) === "input");
 
+  // ROUTE (protocol 3): the root's flags bit 0, kept by PICK and FORGET; never sent below protocol 3
+  d = model({ proto: 3 }); m = manager(d);
+  i = await m.info();
+  check("protocol 3: INFO's 12th word, the root's flags", i.proto === 3 && i.rootFlags === 0);
+  i = await m.route(true);
+  check("ROUTE 1: the route without the reset", i.rootFlags === 1 && d.root.flags === 1);
+  await m.install(fwOf(img), 4, "four");
+  await m.pick(4);
+  i = await m.forget(4);
+  check("PICK and FORGET keep the root's flags", i.pick === 0 && i.rootFlags === 1);
+  i = await m.route(false);
+  check("ROUTE 0: the reset route", i.rootFlags === 0 && d.root.flags === 0);
+  for (const p of [1, 2]) {
+    d = model({ proto: p }); m = manager(d);
+    const e = await m.route(true).catch((x) => x);
+    const sent = d.sent;
+    check(`protocol ${p}: no ROUTE sent (INFO alone), rootFlags null`, e.code === "proto" && sent === 1 && (await m.info()).rootFlags === null, `${e.code} ${sent}`);
+  }
+
   // a firmware without the receiver; no +Drive
   d = model({ channel: false }); m = manager(d);
   check("no receiver: nochannel after one INFO", (await code(m.info())) === "nochannel" && d.sent === 1);
@@ -343,18 +364,21 @@ const num = (s) => Number(s.replace(/ \(.*$/, "").replace(/^(\d+) .*$/, "$1"));
 function doc() {
   const src = readFileSync(DOC, "utf8");
   const cmds = docTable(src, "commands");
-  check("doc: commands 1..8, the module's numbers", cmds.length === 8 && cmds.every(([n, name]) => M.CMD[name] === Number(n)), JSON.stringify(cmds.map((r) => r.slice(0, 2))));
+  check("doc: commands 1..9, the module's numbers", cmds.length === 9 && cmds.every(([n, name]) => M.CMD[name] === Number(n)), JSON.stringify(cmds.map((r) => r.slice(0, 2))));
   const sts = docTable(src, "status");
   check("doc: statuses 0..4, the module's", sts.length === 5 && sts.every(([n]) => n in M.STATUS) && Object.keys(M.STATUS).length === 5);
   const consts = docTable(src, "constants");
   const bad = consts.filter(([k, v]) => M.C[k] !== Number(v));
   check("doc: constants, the module's C", consts.length >= 15 && bad.length === 0, JSON.stringify(bad));
-  // INFO: a reply of 11 words with each word's index as its value, read by the module
+  // INFO: a reply of 12 words with each word's index as its value, read by the module
   const info = docTable(src, "info");
-  const words = Array.from({ length: 11 }, (_, i) => 100 + i);
+  const words = Array.from({ length: 12 }, (_, i) => 100 + i);
   const pi = M.parseInfo(Uint8Array.from(words.flatMap(be)));
-  check("doc: INFO's 11 words, as the module reads them", info.length === 11 && info.every(([w, off, , field]) => Number(off) === 4 * Number(w) && pi[field] === 100 + Number(w)), JSON.stringify(pi));
+  check("doc: INFO's 12 words, as the module reads them", info.length === 12 && info.every(([w, off, , field]) => Number(off) === 4 * Number(w) && pi[field] === 100 + Number(w)), JSON.stringify(pi));
   check("doc: INFO of 9 words (an older receiver) still read", M.parseInfo(Uint8Array.from(words.slice(0, 9).flatMap(be)))?.slots === 108);
+  const w2 = [2, ...words.slice(1)];
+  check("doc: INFO of a protocol 2 receiver: no root flags read", M.parseInfo(Uint8Array.from(w2.slice(0, 11).flatMap(be)))?.rootFlags === null
+    && M.parseInfo(Uint8Array.from(w2.flatMap(be)))?.rootFlags === null);
   // BEGIN2's arguments at the document's offsets
   const begin = docTable(src, "begin");
   const v2 = { len: 0x11111111, crc: 0x22222222, imgLen: 0x33333333, imgCrc: 0x44444444, ranges: [{ off: 0, len: 0x55, crc: 0x66 }, { off: 0x77, len: 0x88, crc: 0x99 }] };
@@ -398,10 +422,11 @@ function doc() {
     "PICK 4 seq 0x1234": () => M.message(0x1234, M.CMD.PICK, be(4)),
     "SLOT 62 seq 0x00FF": () => M.message(0xFF, M.CMD.SLOT, be(62)),
     "WRITE 0x200 of 80 FF 01 seq 0x0102": () => M.message(0x102, M.CMD.WRITE, [...be(0x200), 0x80, 0xFF, 0x01]),
-    "reply INFO seq 0x0001 status 0": () => reply(1, 1, 0, [2, 0, 0, 0, 4, 0, 0, 0, 63, 0, 0].flatMap(be)),
+    "ROUTE 1 seq 0x0203": () => M.message(0x203, M.CMD.ROUTE, be(1)),
+    "reply INFO seq 0x0001 status 0": () => reply(1, 1, 0, [3, 0, 0, 0, 4, 0, 0, 0, 63, 0, 0, 1].flatMap(be)),
     "reply WRITE seq 0x0102 status 1, next 0x200": () => reply(0x102, 3, 1, be(0x200)),
   };
-  check("doc: six example frames", frames.length === 6, JSON.stringify(frames.map((f) => f[0])));
+  check("doc: seven example frames", frames.length === 7, JSON.stringify(frames.map((f) => f[0])));
   for (const [label, want] of frames) {
     const key = Object.keys(make).find((k) => label.startsWith(k));
     const got = key ? hex(make[key]()) : "(no maker)";
@@ -409,7 +434,7 @@ function doc() {
     if (key && key.startsWith("reply ")) {
       const r = M.parse(Uint8Array.from(want.split(" ").map((x) => parseInt(x, 16))));
       check(`doc: frame "${label}": the module parses it`, r && r.cmd === (key.includes("INFO") ? 1 : 3) && r.status === (key.includes("status 1") ? 1 : 0)
-        && (key.includes("INFO") ? M.parseInfo(r.data).pick === 4 && M.parseInfo(r.data).proto === 2 : g32(r.data, 0) === 0x200));
+        && (key.includes("INFO") ? M.parseInfo(r.data).pick === 4 && M.parseInfo(r.data).proto === 3 && M.parseInfo(r.data).rootFlags === 1 : g32(r.data, 0) === 0x200));
     }
   }
 }

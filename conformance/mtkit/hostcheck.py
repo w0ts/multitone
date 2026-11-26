@@ -1,7 +1,7 @@
 """Check what a host sent: a capture of its 7D 03 requests, replayed into the fake DN2.
 
-Each request must be a frame the DN2 takes and get status 0; INFO must come before any BEGIN2 (the host reads the
-protocol before it picks a format); every install must end with END, and every slot written must be one stage 1
+Each request must be a frame the DN2 takes and get status 0; INFO must come before any BEGIN2 or ROUTE (the host reads
+the protocol before it picks a format, and sends ROUTE only to protocol 3 or later); every install must end with END, and every slot written must be one stage 1
 boots (checked as END leaves it). With the firmware the host sent, the slot's bytes must be the kit's own pack of it (v1 or v2).
 """
 from __future__ import annotations
@@ -21,8 +21,8 @@ def _printable(name: bytes) -> bool:
 def _request_results(k: int, b: P.Body, status: int, seen_info: bool) -> list[Result]:
     what = f"message {k} ({P.NAMES.get(b.cmd, f'cmd {b.cmd}')})"
     out = []
-    if b.cmd == P.BEGIN2 and not seen_info:
-        out.append(Result(FAIL, "order", f"{what}: BEGIN2 before any INFO (read the protocol first: section 2)"))
+    if b.cmd in (P.BEGIN2, P.ROUTE) and not seen_info:
+        out.append(Result(FAIL, "order", f"{what}: {P.NAMES[b.cmd]} before any INFO (read the protocol first: section 2)"))
     if b.cmd in (P.BEGIN, P.BEGIN2) and len(b.args) >= 48 and not _printable(b.args[16:48]):
         out.append(Result(FAIL, "name", f"{what}: the name is not printable ASCII, 31 characters, NUL-padded"))
     if status != P.OK:

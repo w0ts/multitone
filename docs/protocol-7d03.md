@@ -2,11 +2,12 @@
 
 This is the one description of the SysEx channel the device manager's Firmware tab speaks to the Digitone II, to
 store a firmware in one of Multitone's slots on the +Drive, pick the slot stage 1 boots, forget a slot and list them.
-**Protocol 2** (formats v1 and v2); a page speaks protocol 1 and 2.
+**Protocol 3** (formats v1 and v2, the route); a page speaks protocol 1, 2 and 3.
 
 - The DN2's side: `csrc/multitone/guestrx.c`, with `s1.h` (the root and slot structures) and `mt.h`, in the Wishes
-  repository (github.com/w0ts/dn2-wishes, branch `claude/mt-speed2`, commit 90647050); `scripts/mt_slot.py` there
-  makes a format v2 slot on the Mac.
+  repository (github.com/w0ts/dn2-wishes, branch `claude/mt-testB`, commit be5d9ee0; protocol 2 was `claude/mt-speed2`,
+  90647050); `scripts/mt_slot.py` there makes a format v2 slot on the Mac, `scripts/mt_cli.py` is its command-line
+  host. Stage 1 answers with the same code (`csrc/multitone/s1rx.c` includes `guestrx.c`; section 1.1).
 - The page's side: `site/multitone-fw.js` in this repository.
 - The checks: `scripts/web_mt_check.mjs doc` reads the tables and examples marked `<!-- check:NAME -->` below and
   tests the page's module against them (`test/test_web_mt.py`). The receiver is checked against the same file from
@@ -41,10 +42,23 @@ All numbers are big-endian (the ColdFire's own order): `u32` is 4 bytes, most si
 | 1 | refused (the request breaks a rule below; nothing was written) |
 | 2 | unknown command |
 | 3 | a +Drive error (a read or write failed, or the read-back CRC differs) |
-| 4 | no +Drive, or ERASE MOD DATA running |
+| 4 | no +Drive, ERASE MOD DATA running, or stage 1 held (section 1.1) |
 
 **Status 4 comes first**: while the +Drive is not ready (or has fewer than 0x5D8000 sectors), or Wishes' ERASE MOD
-DATA runs, every command answers status 4 with no data, and an open install is closed.
+DATA runs, or stage 1 is held, every command answers status 4 with no data, and an open install is closed.
+
+### 1.1 Who answers: Wishes and stage 1
+
+Two firmwares carry the receiver, with the same code and the same protocol:
+
+- **Wishes**, as the firmware stage 1 booted from a slot (a guest) or as the firmware in the flash.
+- **Stage 1 itself** (protocol 3 and later): stock 1.12 with the Multitone kernel, in the flash, while it runs stock
+  1.12 (nothing picked, STOP held at power-on, PLAY to stock 1.12, or a fallback). There INFO's word 7 (booted as a
+  guest) and words 9 and 10 (the healthy report) are always 0, and there is no ERASE MOD DATA. **Stage 1 is held**
+  until its decision point has passed: while it reads the root and the slots at power-on, and from its write of the
+  root for a chained boot to its own reset. Held, it answers status 4 to everything and reads and writes nothing.
+
+A firmware without the receiver (stock alone, another build) does not answer at all: the page times out.
 
 ## 2. Commands
 
@@ -53,7 +67,7 @@ DATA runs, every command answers status 4 with no data, and an open install is c
 <!-- check:commands -->
 | cmd | name | args | args bytes | reply data |
 |---|---|---|---|---|
-| 1 | INFO | none | 0 | 11 × u32 (section 2.1) |
+| 1 | INFO | none | 0 | 12 × u32 (section 2.1) |
 | 2 | BEGIN | u32 slot, u32 length, u32 CRC-32, u32 base, 32 B name | 48 | none |
 | 3 | WRITE | u32 offset, the sector's bytes (512, the last: the rest) | 4 + n | u32 next offset |
 | 4 | END | none | 0 | u32 the CRC-32 read back |
@@ -61,16 +75,18 @@ DATA runs, every command answers status 4 with no data, and an open install is c
 | 6 | FORGET | u32 slot | 4 | none |
 | 7 | SLOT | u32 slot | 4 | 128 B: the first 128 bytes of the slot's header sector |
 | 8 | BEGIN2 | BEGIN's 48 bytes, then u32 img_len, u32 img_crc, u32 nranges, 4 × (u32 off, u32 len, u32 crc) | 108 | none |
+| 9 | ROUTE | u32 flags (bit 0: 1 the route without the reset, 0 the reset route) | 4 | none |
 
-A receiver of protocol 1 has no BEGIN2 (it answers status 2) and answers SLOT with 64 bytes; the page reads INFO's
-protocol first and sends format v1 to it.
+Older receivers: one of protocol 2 has no ROUTE (status 2) and sends INFO's first 11 words; one of protocol 1 has no
+BEGIN2 either (status 2), answers SLOT with 64 bytes and sends INFO's first 9 words. A host reads INFO's protocol
+first: it sends format v1 to protocol 1, and **never sends ROUTE to a receiver below protocol 3**.
 
 ### 2.1 INFO
 
 <!-- check:info -->
 | word | offset | field | page (parseInfo) |
 |---|---|---|---|
-| 0 | 0 | the protocol: 2 | proto |
+| 0 | 0 | the protocol: 3 | proto |
 | 1 | 4 | an install is open: 1, else 0 | receiving |
 | 2 | 8 | the open install's slot | rxSlot |
 | 3 | 12 | the open install's next offset | next |
@@ -81,9 +97,11 @@ protocol first and sends format v1 to it.
 | 8 | 32 | the number of parts: 63 (slots 1..62) | slots |
 | 9 | 36 | what the healthy report did (below) | healthState |
 | 10 | 40 | how many times the healthy report ran | healthCalls |
+| 11 | 44 | the root's flags (section 4; bit 0: the route without the reset) | rootFlags |
 
-The page needs words 0..8 (36 bytes) and takes 9 and 10 when they are there. A root that does not read valid
-(section 4) is shown as a fresh one: pick 0, pending 0, tries 0.
+The page needs words 0..8 (36 bytes), takes 9 and 10 when they are there, and 11 from a receiver of protocol 3 or
+later. A root that does not read valid (section 4) is shown as a fresh one: pick 0, pending 0, tries 0, flags 0.
+Stage 1 sends 0 in words 7, 9 and 10 (section 1.1).
 
 The healthy report runs in the guest after 30 s of UI: when stage 1 booted this firmware, the root's pending and tries
 are cleared, so stage 1 keeps booting the pick. Its state: 0 not run, 1 not booted as a guest, 2 no +Drive or ERASE MOD
@@ -145,19 +163,37 @@ read-back of 7,718 sectors).
 
 - **PICK** slot: refused (1) for a slot above 62, or a slot that is not 0 and has no valid header (v1: magic, version
   1, CRC; v2: magic, version 2, CRC and stage 1's bounds). Then the root is written: that pick, pending 0, tries 0,
-  last_why 0 (status 3 if the root cannot be read or written). PICK 0: nothing picked, stage 1 boots stock 1.12.
+  last_why 0, its flags kept as read (status 3 if the root cannot be read or written). PICK 0: nothing picked, stage 1
+  boots stock 1.12.
 - **FORGET** slot: refused (1) for 0 or above 62. The slot's header sector is zeroed (3 if that fails); when the root's
-  pick was that slot, the root is written with pick 0, pending 0, tries 0, last_why 0.
+  pick was that slot, the root is written with pick 0, pending 0, tries 0, last_why 0, its flags kept.
 - **SLOT** slot: refused (1) for 0, above 62, or a failed read. Else the first 128 bytes of the slot's header sector, as
   they are: a v1 header (64 bytes, then whatever follows), a v2 header, or zeros for an empty slot.
+
+### 2.6 ROUTE: how stage 1 chains the pick (protocol 3)
+
+`args`: u32 flags. Refused (1) when the body is shorter than 7 bytes (no flags word). Else the root is read (one that
+does not read valid is taken as a fresh one: nothing picked), bit 0 of its flags word is set to the argument's bit 0,
+and it is written back with every other field as it was (status 3 if the write fails). The argument's other bits are
+ignored. INFO's word 11 reads the flags back.
+
+- **1, the route without the reset:** at the next chained boot stage 1 jumps into the picked guest without resetting
+  the DN2, when the guest's start-up allows it (Wishes' `docs/design/multitone-nobs.md`); else, or when a wait runs
+  out, it takes the reset route.
+- **0, the reset route** (the default; a fresh root has it): stage 1 resets the DN2 into the guest.
+
+Stage 1 and Wishes both answer ROUTE (both own the root); PICK, FORGET and the healthy report keep the flags as they
+read them (END does not write the root). A receiver below protocol 3 answers status 2; a host does not send it there (section 2).
 
 ## 3. Constants
 
 <!-- check:constants -->
 | JS (multitone-fw.js C.) | value | what |
 |---|---|---|
-| PROTO | 2 | the protocol this document describes |
+| PROTO | 3 | the protocol this document describes |
 | PROTO_MIN | 1 | the oldest protocol a page speaks |
+| ROUTE_MIN | 3 | the first protocol with ROUTE and INFO's word 11 |
+| ROOT_NOBS | 1 | the root's flags, bit 0: the route without the reset |
 | SLOTS | 63 | parts of Multitone's +Drive range: 0 the root, 1..62 slots (part 63 is not used) |
 | FIRST | 1 | the first slot |
 | LAST | 62 | the last slot |
@@ -192,7 +228,7 @@ The root, the first 32 bytes of its sector (`s1.h struct mt1_root`):
 | 12 | 4 | pending: 1 while the pick was booted and has not reported healthy since |
 | 16 | 4 | tries: boots of the pick without a healthy report |
 | 20 | 4 | last_why: what stage 1 did at the last boot |
-| 24 | 4 | spare |
+| 24 | 4 | flags: bit 0 MT1_ROOT_NOBS, the route without the reset (ROUTE, section 2.6); the other bits 0 (the word was `spare` before protocol 3) |
 | 28 | 4 | CRC-32 of the 28 bytes before it |
 
 ## 5. Slot formats
@@ -200,7 +236,7 @@ The root, the first 32 bytes of its sector (`s1.h struct mt1_root`):
 The receiver writes a slot's payload first and its header last (END), so a slot whose install broke off has no valid
 header and is never booted. The flags word is written as 0 by the receiver.
 
-### 5.1 Format v1 (protocol 1 and 2): the container as it is
+### 5.1 Format v1 (every protocol): the container as it is
 
 The payload is the firmware's OS container: the `.syx` decoded (Elektron's 126-byte data packets, 8-in-7), from its
 `ELE3` magic to the end of the stream, exactly as it sits in the SPI NOR at 0x80000. Stage 1 unpacks its MAIN OS
@@ -219,7 +255,7 @@ The payload is the firmware's OS container: the `.syx` decoded (Elektron's 126-b
 | 56 | 4 | spare |
 | 60 | 4 | CRC-32 of the 60 bytes before it |
 
-### 5.2 Format v2 (protocol 2): the MAIN OS stored unpacked
+### 5.2 Format v2 (protocol 2 and later): the MAIN OS stored unpacked
 
 The payload:
 
@@ -274,8 +310,9 @@ INFO seq 0x0001: F0 00 20 3C 7D 03 00 00 01 01 F7
 PICK 4 seq 0x1234: F0 00 20 3C 7D 03 00 12 34 05 00 00 00 04 F7
 SLOT 62 seq 0x00FF: F0 00 20 3C 7D 03 20 00 7F 07 00 00 00 3E F7
 WRITE 0x200 of 80 FF 01 seq 0x0102: F0 00 20 3C 7D 03 00 01 02 03 00 00 02 00 60 00 7F 01 F7
-reply INFO seq 0x0001 status 0: proto 2, pick 4, slots 63, the rest 0 (11 words):
-  F0 00 20 3C 7D 03 10 00 01 01 00 00 00 00 00 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 04 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 3F 00 00 00 00 00 00 00 00 00 F7
+ROUTE 1 seq 0x0203: F0 00 20 3C 7D 03 00 02 03 09 00 00 00 01 F7
+reply INFO seq 0x0001 status 0: proto 3, pick 4, slots 63, root flags 1, the rest 0 (12 words):
+  F0 00 20 3C 7D 03 10 00 01 01 00 00 00 00 00 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 04 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 3F 00 00 00 00 00 00 00 00 00 00 00 00 00 01 F7
 reply WRITE seq 0x0102 status 1, next 0x200: F0 00 20 3C 7D 03 10 01 02 03 01 00 00 02 00 00 F7
 ```
 

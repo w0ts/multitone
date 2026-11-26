@@ -1,7 +1,8 @@
 """A reference host for the 7D 03 protocol: the order of messages a page or tool sends (docs/protocol-7d03.md).
 
 Its transport is any function that takes a request and returns the reply (or None: lost). Used by the kit's
-tests against the fake DN2, and readable as an example: INFO first, BEGIN or BEGIN2, WRITE sector by sector, END.
+tests against the fake DN2, and readable as an example: INFO first, BEGIN or BEGIN2, WRITE sector by sector, END;
+INFO before ROUTE too (protocol 3 and later only).
 """
 from __future__ import annotations
 
@@ -37,7 +38,7 @@ class Host:
     def info(self) -> dict[str, int]:
         r = self.ask(P.INFO)
         keys = ("proto", "receiving", "rx_slot", "next", "pick", "pending", "tries", "booted_as_guest", "slots",
-                "health_state", "health_calls")
+                "health_state", "health_calls", "root_flags")      # (root_flags: protocol 3)
         if r.status != P.OK or len(r.data) < 36:
             raise HostError(f"INFO: status {r.status}")
         return {k: be32(r.data, 4 * i) for i, k in enumerate(keys) if 4 * i + 4 <= len(r.data)}
@@ -74,6 +75,14 @@ class Host:
 
     def forget(self, n: int) -> int:
         return self.ask(P.FORGET, P.u32(n)).status
+
+    def route(self, nobs: bool) -> int:
+        """ROUTE: 1 the route without the reset (when the guest allows it), 0 the reset route. INFO first: a
+        receiver below protocol 3 has no ROUTE, and the host does not send it (HostError)."""
+        proto = self.info()["proto"]
+        if proto < P.ROUTE_MIN:
+            raise HostError(f"ROUTE: the receiver speaks protocol {proto} (ROUTE needs {P.ROUTE_MIN})")
+        return self.ask(P.ROUTE, P.u32(1 if nobs else 0)).status
 
     def slot(self, n: int) -> sl.Header:
         r = self.ask(P.SLOT, P.u32(n))

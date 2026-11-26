@@ -197,7 +197,7 @@ function rules() {
     !P("stage1", mt, true, false).flash && P("stage1", mt, true, false).why === "installer"
     && P("wishes", mt, true, false).target === "drive" && P("other", noMt, true, false).target === "drive");
   check("rules: a host without target (b)", !P("other", mt, false).drive && P("stage1", mt, false).target === "flash");
-  check("rules: the User's texts", /Multitone is protecting the flash: OS updates are refused while a firmware from the \+Drive runs\. To replace Multitone itself, switch the DN2 off, hold STOP, switch it on \(stock 1\.12\), then flash\./.test(T.guest)
+  check("rules: the User's texts", /Multitone is protecting the flash: OS updates are refused while a firmware from the \+Drive runs\. To replace Multitone itself, switch the DN2 off, hold STOP, switch it on \(1\.12 \+ Multitone\), then flash\./.test(T.guest)
     && /^Only Multitone \(stage 1\) is flashed, with the Installer\. Every other firmware, Wishes included, goes to the \+Drive\.$/.test(T.only)
     && T.stage1 === "Updating Multitone (stage 1).");
 

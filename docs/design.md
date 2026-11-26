@@ -311,6 +311,10 @@ kernel guarantees only that the flash, bootstrap and updater are untouched and t
 ### 1.7 The target: a thin host, a two-stage boot (the User, 2026-11-22)
 
 **The end state:** the flashed firmware is **stock 1.12 + the multi-boot kernel** and nothing else (the thin host).
+Its name, on the DN2's screens and in the pages, is **1.12 + Multitone** (Elektron OS 1.12 with the Multitone kernel;
+the User, 2026-11-26: *"would not call it stock 1.12 it is not true. it is stock 1.12 + multitone support."*). The
+registry's line 0 (STOK, Elektron . DN2 . 1.12) and the "MADE WITH" lines keep Elektron's name: they say who made a
+project's data, and its projects are stock's.
 Wishes, upstream builds and stock 1.11 are all guests on the +Drive. The boot has two stages:
 
 | stage | what | where it comes from | changes |

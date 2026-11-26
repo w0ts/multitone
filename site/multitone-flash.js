@@ -352,7 +352,7 @@
   const TEXT = {
     only: "Only Multitone (stage 1) is flashed, with the Installer. Every other firmware, Wishes included, goes to the +Drive.",
     installer: "Multitone (stage 1): installed with the Installer, not from here.",
-    guest: "Multitone is protecting the flash: OS updates are refused while a firmware from the +Drive runs. To replace Multitone itself, switch the DN2 off, hold STOP, switch it on (stock 1.12), then flash.",
+    guest: "Multitone is protecting the flash: OS updates are refused while a firmware from the +Drive runs. To replace Multitone itself, switch the DN2 off, hold STOP, switch it on (1.12 + Multitone), then flash.",
     replace: "This replaces Multitone in the DN2's flash. The DN2 will boot this firmware directly: no firmware list, no STOP recovery. Your firmwares on the +Drive stay and come back when you reinstall Multitone. To keep Multitone, choose Send to +Drive.",
     stage1: "Updating Multitone (stage 1).",
     stage1Unlisted: "This is a Multitone stage 1, but not one on the list of cleared builds: it is not flashed from here.",

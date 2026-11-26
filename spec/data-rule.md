@@ -60,13 +60,20 @@ A project is **compatible** with this firmware when its stamp (`spec/envelope.md
 ### 5.2 At power-on: the working project
 
 Before stock reads the working project, the firmware reads the working project's stamp. Not compatible: stock is told
-to start with an empty project (it does not read the working project) and not to write the empty project over it; at
-the first screen the firmware asks, with stock's own window:
+to start with an empty project (it does not read the working project) and not to write anything over it; at the
+first screen the firmware asks, with stock's own YES/NO window:
 
-    PROJECT FROM <BRAND NAME VERSION>
-    LOAD A PROJECT? Y/N          YES: stock's LOAD PROJECT; NO: a new project
+    MADE WITH <NAME> <VERSION>
+    NEW PROJECT? NO: LOAD
 
-Either answer ends the guard: from then stock writes the working project as always.
+or, when the held project has unsaved changes (its bank's header says so):
+
+    <NAME> <VERSION>: UNSAVED
+    NEW LOSES IT. NO:LOAD
+
+YES: the empty project is the working project from now on. NO: the window closes and the project stays held until
+the user loads or creates a project from stock's PROJECT menu. Until then nothing is written over the held project:
+power off, and it is still there for its own firmware.
 
 ### 5.3 Loading a project from a slot
 
@@ -79,13 +86,18 @@ YES opens it, and saving it over its slot is refused ("SAVE AS NEW PROJECT"); NO
 
 ### 5.4 Before a switch
 
-When a new firmware is picked while one runs (the web manager's PICK, a switch from inside the firmware), the running
-firmware asks stock's own "SAVE ALL PATTERNS AND PROJ SETTINGS? Y/N" first when the project has unsaved changes. The
-pick takes effect at the next power-on (a RESTART command for 7D 03 is a follow-up).
+When a new firmware is picked while one runs (the web manager's PICK over USB, a pick in stage 1's PLAY list),
+nothing is asked: there is no save question before a switch. The pick takes effect at the next power-on (a RESTART
+command for 7D 03 is a follow-up).
+
+The project stays safe without one. The working project, its unsaved changes included, stays in its bank on the
++Drive. At the next power-on the new firmware's check (5.2) holds it when it is not compatible, and says UNSAVED when
+it has unsaved changes. A compatible firmware opens it as it is.
 
 ### 5.5 Recovery
 
-**STOP held at power-on boots stock 1.12 exactly as Elektron made it: no stamp is read or written, nothing is asked**
+**STOP held at power-on boots 1.12 + Multitone (Elektron OS 1.12 with the Multitone kernel) acting exactly as
+Elektron's 1.12: no stamp is read or written, nothing is asked**
 (the recovery path stays the simplest one there is).
 
 ## 6. The reference implementation

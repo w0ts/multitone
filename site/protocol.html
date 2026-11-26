@@ -25,7 +25,7 @@ pre { overflow-x: auto; }
 
   <section>
     <h2>For a firmware author</h2>
-    <p>Multitone is stock Digitone II OS 1.12 plus a small kernel in the flash. Your firmware lives in a slot on the +Drive; at power-on Multitone boots it, or stock 1.12 if it fails.</p>
+    <p>The flash holds 1.12 + Multitone (Elektron OS 1.12 with the Multitone kernel). Your firmware lives in a slot on the +Drive; at power-on Multitone boots it, or stays on 1.12 + Multitone if it fails.</p>
     <p>To run there, your build follows the rules below. To prove it, run the kit (last section) on every build.</p>
     <p><span class="st b">BUILT · DN2</span> built and tested on a DN2, 2026-11-25 &nbsp; <span class="st d">DESIGNED</span> designed, not built &nbsp; (to confirm): not settled in any source</p>
   </section>
@@ -36,14 +36,14 @@ pre { overflow-x: auto; }
       <thead><tr><th>#</th><th>rule</th><th>if broken</th><th>kit check</th></tr></thead>
       <tbody>
         <tr><td>1</td><td>Built on Digitone II OS 1.12 (container version 1.12, product code 52).</td><td>not booted</td><td><code>base</code>, <code>product</code></td></tr>
-        <tr><td>2</td><td>Two sites hold stock bytes: <code>0x401353AE</code> <code>4F EF FF F4 48 D7 04 0C</code> (the SPI NOR read routine's entry) and <code>0x4012681C</code> <code>4E B9 40 12 9C 56</code> (OsUpgradeStart's job call). The kernel patches both: flash reads come from the staged copy, OS updates are refused.</td><td>the kernel refuses it; stock 1.12 boots</td><td><code>site-R1</code>, <code>site-U</code></td></tr>
+        <tr><td>2</td><td>Two sites hold stock bytes: <code>0x401353AE</code> <code>4F EF FF F4 48 D7 04 0C</code> (the SPI NOR read routine's entry) and <code>0x4012681C</code> <code>4E B9 40 12 9C 56</code> (OsUpgradeStart's job call). The kernel patches both: flash reads come from the staged copy, OS updates are refused.</td><td>the kernel refuses it; 1.12 + Multitone boots</td><td><code>site-R1</code>, <code>site-U</code></td></tr>
         <tr><td>3</td><td>Stock start-up: MAIN OS runs at <code>0x40000400</code>, its entry vector inside the image.</td><td>the kernel refuses it</td><td><code>entry</code>; <code>startup</code> (INFO, with <code>--stock</code>)</td></tr>
         <tr><td>4</td><td>Section 3 (MAIN OS) unpacks with stage 1's depacker; unpacked 1 MiB .. 4 MiB.</td><td>not booted</td><td><code>main-os</code>, <code>depack</code>, <code>image-size</code></td></tr>
         <tr><td>5</td><td>The container (the .syx decoded, from <code>ELE3</code>) is at most 3,145,216 B (3 MiB − 512).</td><td>the slot refuses it</td><td><code>container-size</code>, <code>slot-v1</code>, <code>slot-v2</code></td></tr>
         <tr><td>6</td><td>Never write the SPI NOR (the flash holds Multitone).</td><td>Multitone is gone; the unit needs a reflash</td><td>not on the file (emulator: step 4 below)</td></tr>
         <tr><td>7</td><td>Leave Multitone's RAM alone: <code>0x47800000..0x47F10000</code> (the staging window, then the kernel; its start-up stack above).</td><td>the chain or the next boot fails</td><td><code>ram</code> (code chunks of a DNFW build only)</td></tr>
         <tr><td>8</td><td>Leave Multitone's +Drive range alone: sectors <code>0x4D8000..0x5D7FFF</code> (the root, then slots 1..62).</td><td>firmwares lost</td><td>not on the file</td></tr>
-        <tr><td>9</td><td>Optional: the healthy report. After 30 s of UI, if stage 1 booted you, clear the root's <code>pending</code> and <code>tries</code> (root: sector <code>0x4D8000</code>, 32 B, <code>'MTRO'</code>, CRC-32).</td><td>after 2 boots without it, stock 1.12 boots until the user picks again</td><td>not on the file</td></tr>
+        <tr><td>9</td><td>Optional: the healthy report. After 30 s of UI, if stage 1 booted you, clear the root's <code>pending</code> and <code>tries</code> (root: sector <code>0x4D8000</code>, 32 B, <code>'MTRO'</code>, CRC-32).</td><td>after 2 boots without it, 1.12 + Multitone boots until the user picks again</td><td>not on the file</td></tr>
         <tr><td>10</td><td>Optional: the 7D 03 receiver, so the Manager's Firmwares tab can install, pick and forget firmwares while yours runs. Spec: <a href="https://github.com/w0ts/multitone/blob/main/docs/protocol-7d03.md">docs/protocol-7d03.md</a>.</td><td>the user switches to a firmware that has it</td><td><code>receiver</code> (INFO)</td></tr>
       </tbody>
     </table></div>
@@ -54,8 +54,8 @@ pre { overflow-x: auto; }
       <tbody>
         <tr><td>chained boot of the picked slot</td><td>works; +2.3 s over a direct boot</td></tr>
         <tr><td>PLAY held at power-on</td><td>the firmware list</td></tr>
-        <tr><td>STOP held at power-on</td><td>stock 1.12</td></tr>
-        <tr><td>a firmware that fails 2 boots in a row</td><td>stock 1.12 boots</td></tr>
+        <tr><td>STOP held at power-on</td><td>1.12 + Multitone</td></tr>
+        <tr><td>a firmware that fails 2 boots in a row</td><td>1.12 + Multitone boots</td></tr>
         <tr><td>the healthy report</td><td>pending and tries cleared; the pick stays</td></tr>
       </tbody>
     </table></div>
@@ -99,7 +99,7 @@ pre { overflow-x: auto; }
         <code>--stock</code> is Elektron's own 1.12 file; it adds the start-up compare.</li>
       <li>Read the lines. A pass: no <code>FAIL</code> line, exit code 0. Exit 1: a check failed. Exit 2: a file could not be read.</li>
       <li>Advanced, not in the kit's run: the emulator (Wishes repository, digikit's bench). <code>scripts/emu_multitone_s1.py STAGE1.syx BUILD.syx</code> boots your build through stage 1 and compares it with its direct boot; <code>scripts/emu_multitone_p8.py</code> checks that no SPI NOR write happens under an update request and key fuzz (rule 6).</li>
-      <li>On the DN2: install it with the Manager, pick it, power on. Then check PLAY (the list shows it), STOP (stock 1.12), and, if you report healthy, the Firmwares tab after 30 s: pending 0.</li>
+      <li>On the DN2: install it with the Manager, pick it, power on. Then check PLAY (the list shows it), STOP (1.12 + Multitone), and, if you report healthy, the Firmwares tab after 30 s: pending 0.</li>
     </ol>
 
     <h3>The checks</h3>

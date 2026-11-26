@@ -510,7 +510,7 @@
       log(`END: the DN2 read slot ${n} back, CRC ${hex8(got)}, and wrote its header`);
       return { slot: n, format: v2 ? 2 : 1, len: c.length, crc, readBack: got };
     }
-    /** SLOT 0: none (stage 1 boots stock 1.12). The root's pending and tries are cleared. */
+    /** SLOT 0: none (stage 1 goes on as itself, 1.12 + Multitone). The root's pending and tries are cleared. */
     async function pick(n) {
       checkSlot(n, true);
       aborted = false;
@@ -656,8 +656,8 @@
       if (!i) { el("info").innerHTML = ""; return; }
       const row = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
       el("info").innerHTML =
-        row("picked", !i.pick ? "none: stage 1 boots stock 1.12"
-          : esc(label(i.pick)) + (S.slots.length === C.LAST && !(slotOf(i.pick) || {}).used ? ": not valid, stage 1 boots stock 1.12" : ""))
+        row("picked", !i.pick ? "none: 1.12 + Multitone starts (stage 1 itself)"
+          : esc(label(i.pick)) + (S.slots.length === C.LAST && !(slotOf(i.pick) || {}).used ? ": not valid, 1.12 + Multitone starts" : ""))
         + row("last boots", (i.pending ? "booted by stage 1, no healthy report yet" : "none waiting for a healthy report") + `; ${i.tries} of ${C.TRIES_MAX} tries`)
         + row("this firmware", i.bootedAsGuest ? "booted by Multitone from a slot" : "started from the flash")
         + (i.receiving ? row("receiver", `an install into slot ${i.rxSlot} is open (${fmt(i.next)} B received)`) : "");
@@ -756,16 +756,16 @@
       });
     }
     el("none").onclick = async () => {
-      if (!ask("Pick none?\n\nAt the next power-on, stage 1 boots nothing from the +Drive: stock 1.12 starts. The slots stay as they are.")) return;
+      if (!ask("Pick none?\n\nAt the next power-on, stage 1 boots nothing from the +Drive: 1.12 + Multitone starts. The slots stay as they are.")) return;
       await run(async () => {
-        try { S.info = await mgr.pick(0); msg("ok", "Nothing is picked: stage 1 boots stock 1.12 at the next power-on."); log("PICK 0: done"); }
+        try { S.info = await mgr.pick(0); msg("ok", "Nothing is picked: 1.12 + Multitone starts at the next power-on."); log("PICK 0: done"); }
         catch (e) { msg("bad", "Not changed: " + fail(e, "PICK 0")); }
       });
     };
     async function forgetSlot(n) {
       const s = slotOf(n), picked = S.info && S.info.pick === n;
       if (!ask(`Forget slot ${n}${s && s.used ? ` (${s.name || "no name"})` : ""}?\n\nIts header is zeroed: Multitone no longer boots it, and the slot counts as empty.`
-        + (picked ? " It is the picked slot: nothing is picked afterwards (stock 1.12 at the next power-on)." : ""))) return;
+        + (picked ? " It is the picked slot: nothing is picked afterwards (1.12 + Multitone at the next power-on)." : ""))) return;
       await run(async () => {
         try {
           S.info = await mgr.forget(n);

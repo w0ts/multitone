@@ -52,8 +52,8 @@ DATA runs, or stage 1 is held, every command answers status 4 with no data, and 
 Two firmwares carry the receiver, with the same code and the same protocol:
 
 - **Wishes**, as the firmware stage 1 booted from a slot (a guest) or as the firmware in the flash.
-- **Stage 1 itself** (protocol 3 and later): stock 1.12 with the Multitone kernel, in the flash, while it runs stock
-  1.12 (nothing picked, STOP held at power-on, PLAY to stock 1.12, or a fallback). There INFO's word 7 (booted as a
+- **Stage 1 itself** (protocol 3 and later): 1.12 + Multitone (Elektron OS 1.12 with the Multitone kernel), in the
+  flash, while it runs as itself (nothing picked, STOP held at power-on, PLAY to `1.12 + MULTITONE`, or a fallback). There INFO's word 7 (booted as a
   guest) and words 9 and 10 (the healthy report) are always 0, and there is no ERASE MOD DATA. **Stage 1 is held**
   until its decision point has passed: while it reads the root and the slots at power-on, and from its write of the
   root for a chained boot to its own reset. Held, it answers status 4 to everything and reads and writes nothing.
@@ -164,7 +164,7 @@ read-back of 7,718 sectors).
 - **PICK** slot: refused (1) for a slot above 62, or a slot that is not 0 and has no valid header (v1: magic, version
   1, CRC; v2: magic, version 2, CRC and stage 1's bounds). Then the root is written: that pick, pending 0, tries 0,
   last_why 0, its flags kept as read (status 3 if the root cannot be read or written). PICK 0: nothing picked, stage 1
-  boots stock 1.12.
+  goes on as 1.12 + Multitone.
 - **FORGET** slot: refused (1) for 0 or above 62. The slot's header sector is zeroed (3 if that fails); when the root's
   pick was that slot, the root is written with pick 0, pending 0, tries 0, last_why 0, its flags kept.
 - **SLOT** slot: refused (1) for 0, above 62, or a failed read. Else the first 128 bytes of the slot's header sector, as
@@ -210,7 +210,7 @@ read them (END does not write the root). A receiver below protocol 3 answers sta
 | V2_ROOM | 0x2FFE00 | the largest sum of a v2 slot's padded ranges |
 | NOR_SPAN | 0x00380000 | the container's span in the SPI NOR (0x80000..0x400000) |
 | RANGES | 4 | ranges in a v2 header |
-| TRIES_MAX | 2 | boots of a pick without a healthy report before stage 1 boots stock 1.12 |
+| TRIES_MAX | 2 | boots of a pick without a healthy report before stage 1 goes on as 1.12 + Multitone |
 
 ## 4. The +Drive: Multitone's range
 
@@ -224,7 +224,7 @@ The root, the first 32 bytes of its sector (`s1.h struct mt1_root`):
 |---|---|---|
 | 0 | 4 | magic 0x4D54524F ('MTRO') |
 | 4 | 4 | version 1 |
-| 8 | 4 | pick: the slot booted when no key is held (0: none, stock 1.12) |
+| 8 | 4 | pick: the slot booted when no key is held (0: none, 1.12 + Multitone) |
 | 12 | 4 | pending: 1 while the pick was booted and has not reported healthy since |
 | 16 | 4 | tries: boots of the pick without a healthy report |
 | 20 | 4 | last_why: what stage 1 did at the last boot |

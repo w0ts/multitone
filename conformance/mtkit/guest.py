@@ -24,8 +24,14 @@ SITES = (
     ("R1", "the SPI NOR read routine's entry", 0x401353AE, bytes.fromhex("4FEFFFF448D7040C")),
     ("U", "OsUpgradeStart's job call", 0x4012681C, bytes.fromhex("4EB940129C56")),
 )
-STARTUP = (0x400004E8, 0x40000570)       # stock 1.12's start-up, its entry to the call of main
-LOADER_CALL = (0x4000053E, 0x40000546)   # jsr data_init; jsr bss_clear: the platform loader's call goes here
+# stock 1.12's start-up as stage 1 compares it before the chain without the reset (Wishes csrc/multitone/nobs_ref.h,
+# nobs.c startup_is_stock): 596 bytes in four ranges (va, length)
+STARTUP = ((0x4000045C, 140),            # data_init and bss_clear
+           (0x400004E8, 138),            # the entry through the return after main's call
+           (0x40001992, 126),            # the vector table fill, VBR, the two software-interrupt handlers
+           (0x40001C14, 192))            # EPORT IRQ2, GPIO, the software interrupts' set-up
+LOADER_CALL = (0x4000053E, 0x40000546)   # jsr data_init; jsr bss_clear: stock's two calls, or the platform loader's
+LOADER_BYTES = bytes.fromhex("4EB94028DFB04E71")     # jsr 0x4028DFB0; nop: the platform loader's call
 MT_RAM = (0x47800000, 0x47F10000)        # mt.h: the window, then the kernel (code, data, the mark)
 MT_LOAD = 0x47F00000
 MAGIC_HEAD = b"MTKT"
@@ -180,14 +186,29 @@ def check_stock(img: bytes, stock_raw: bytes) -> list[Result]:
     if sha != STOCK_112_SHA256:
         return [Result(FAIL, "stock", f"--stock is not Elektron's OS 1.12 file (sha256 {sha[:16]}...)")]
     st = depack(main_os(container(decode(stock_raw).data).data)[0])
-    lo, hi = STARTUP
-    diff = [va for va in range(lo, hi)
-            if not LOADER_CALL[0] <= va < LOADER_CALL[1] and _at(img, va, 1) != _at(st, va, 1)]
+    diff = startup_diff(img, st)
     if diff:
-        text = f"start-up differs from stock at {len(diff)} bytes (first {diff[0]:#010x}): chaining needs the reset"
+        text = (f"start-up differs from stock at {len(diff)} bytes (first {diff[0]:#010x}): stage 1 chains it with "
+                "the reset")
     else:
-        text = "start-up 0x400004E8..0x40000570 is stock's (the loader call apart): eligible for a chain without reset"
+        text = ("start-up is stock's (the 596 bytes stage 1 compares; at 0x4000053E stock's calls or the platform "
+                "loader's): eligible for the chain without the reset")
     return [Result(INFO, "startup", text)]
+
+
+def startup_diff(img: bytes, stock_img: bytes) -> list[int]:
+    """nobs.c startup_is_stock: the addresses where IMG's start-up is not stock's ([]: stage 1 may skip the reset)"""
+    lo, hi = LOADER_CALL
+    diff = []
+    for start, n in STARTUP:
+        got, want = _at(img, start, n), _at(stock_img, start, n)
+        if len(got) != n:
+            return [start]
+        diff += [start + k for k in range(n) if not lo <= start + k < hi and got[k] != want[k]]
+    calls = _at(img, lo, hi - lo)
+    if calls not in (_at(stock_img, lo, hi - lo), LOADER_BYTES):
+        diff += [lo + k for k in range(hi - lo)]
+    return sorted(set(diff))
 
 
 def check_extras(img: bytes) -> list[Result]:

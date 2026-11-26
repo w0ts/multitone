@@ -37,7 +37,7 @@ def _line(reg: R.Registry, d: I.Descriptor) -> tuple[R.Firmware | None, list[Res
                       + ("" if same else f", but the build says {d.identity.brand} . {d.identity.name}"))]
 
 
-def _types(f: R.Firmware, d: I.Descriptor) -> list[Result]:
+def _types(reg: R.Registry, f: R.Firmware, d: I.Descriptor) -> list[Result]:
     want = f.types[0] if len(f.types) == 1 else None
     if len(f.types) > 1:
         ok = d.own_types is not None and d.own_types in f.types
@@ -53,6 +53,15 @@ def _types(f: R.Firmware, d: I.Descriptor) -> list[Result]:
                           + (f"; {len(missing)} of its own block reserved (no engine yet)" if missing else "")))
     if any(t > R.TYPES_MAX for t in d.types_run):
         out.append(Result(FAIL, "types-run", f"a machine type above {R.TYPES_MAX} (the DSP's lookup)"))
+    owner = {t: g for g in reg.firmwares for a, b in g.types for t in range(a, b + 1)}
+    stray = sorted(t for t in d.types_run if t <= R.TYPES_MAX and t not in owner)
+    if stray:
+        out.append(Result(FAIL, "types-line", "machine types in no registry line's block: "
+                                             + ", ".join(map(str, stray))))
+    else:
+        lines = sorted({owner[t].id for t in d.types_run})
+        out.append(Result(PASS, "types-line",
+                          f"every type it runs is in a line's block ({', '.join(lines) or 'none'})"))
     return out
 
 
@@ -103,12 +112,15 @@ def _ram(reg: R.Registry, f: R.Firmware, img: bytes) -> list[Result]:
     return [Result(PASS, "line-ram", f"every CODE chunk inside line {f.number}'s RAM ranges")]
 
 
-def _opens(d: I.Descriptor) -> list[Result]:
+def _opens(reg: R.Registry, d: I.Descriptor) -> list[Result]:
     own = any(o.takes(d.identity) for o in d.opens)
     names = "; ".join(f"{o.brand} . {o.name} . {I.version_text(o.lo)} . {I.version_text(o.hi)}" for o in d.opens)
-    return [Result(PASS if own else FAIL, "opens",
-                   f"opens {names or 'nothing'}" + ("" if own else ": not its own projects (its identity is in "
-                                                                  "no entry)"))]
+    why = [] if own else ["not its own projects (its identity is in no entry)"]
+    lines = {(g.brand, g.name) for g in reg.firmwares}
+    why += [f"{o.brand} . {o.name} is no registry line" for o in d.opens if (o.brand, o.name) not in lines]
+    why += [f"{o.brand} . {o.name}: min above max" for o in d.opens if o.lo > o.hi]
+    text = f"opens {names or 'nothing'}" + (": " + "; ".join(why) if why else "")
+    return [Result(FAIL if why else PASS, "opens", text)]
 
 
 def check_registry(img: bytes, reg: R.Registry) -> list[Result]:
@@ -119,4 +131,4 @@ def check_registry(img: bytes, reg: R.Registry) -> list[Result]:
     out += res
     if f is None:
         return out
-    return out + _types(f, d) + _ranges(reg, f, d) + _ram(reg, f, img) + _opens(d)
+    return out + _types(reg, f, d) + _ranges(reg, f, d) + _ram(reg, f, img) + _opens(reg, d)

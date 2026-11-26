@@ -102,6 +102,37 @@ class Stock112(unittest.TestCase):
         self.assertEqual(sum(r.check == "same" and r.status == G.PASS for r in res), 2)
 
 
+class Startup(unittest.TestCase):
+    """the compare stage 1 makes before the chain without the reset (Wishes csrc/multitone/nobs.c), on made-up
+    images: no file needed"""
+
+    def setUp(self):
+        self.stock = bytes((k * 7 + 3) & 0xFF for k in range(0x2000))
+
+    def diff(self, changes: dict[int, bytes]) -> list[int]:
+        img = bytearray(self.stock)
+        for va, b in changes.items():
+            img[va - G.IMAGE:va - G.IMAGE + len(b)] = b
+        return G.startup_diff(bytes(img), self.stock)
+
+    def test_the_same_or_the_loader_call(self):
+        self.assertEqual(self.diff({}), [])
+        self.assertEqual(self.diff({0x4000053E: G.LOADER_BYTES}), [])
+
+    def test_a_byte_in_each_range(self):
+        for va, n in G.STARTUP:
+            self.assertEqual(self.diff({va + n - 1: b"\xEE"}), [va + n - 1])
+
+    def test_outside_the_ranges_is_free(self):
+        self.assertEqual(self.diff({0x40000600: b"\xEE", 0x40001CD4: b"\xEE"}), [])
+
+    def test_another_call(self):
+        self.assertEqual(len(self.diff({0x4000053E: bytes(8)})), 8)
+
+    def test_an_image_too_short(self):
+        self.assertTrue(G.startup_diff(self.stock[:0x1000], self.stock))
+
+
 class Guest(unittest.TestCase):
     def test_every_guest_check_passes(self):
         raw = _file("MT_GUEST_SYX")

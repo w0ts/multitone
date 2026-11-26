@@ -232,6 +232,34 @@ class Member(unittest.TestCase):
         d = I.Descriptor(WISHES.identity, WISHES.own_types, WISHES.types_run, WISHES.opens[:1], WISHES.ranges)
         self.assertEqual(status(check_registry(image(d.pack()), registry()), "opens"), FAIL)
 
+    def test_an_entry_that_names_no_line(self):
+        d = I.Descriptor(WISHES.identity, WISHES.own_types, WISHES.types_run,
+                         WISHES.opens + (I.Opens("Nobody", "X", 0, 1),), WISHES.ranges)
+        res = check_registry(image(d.pack()), registry())
+        self.assertEqual(status(res, "opens"), FAIL)
+        self.assertIn("Nobody . X is no registry line", next(r.text for r in res if r.check == "opens"))
+
+    def test_an_entry_upside_down(self):
+        d = I.Descriptor(WISHES.identity, WISHES.own_types, WISHES.types_run,
+                         WISHES.opens + (I.Opens("De-Pattern", "dn2mk2", 9, 1),), WISHES.ranges)
+        self.assertEqual(status(check_registry(image(d.pack()), registry()), "opens"), FAIL)
+
+    def test_types_run_in_no_line(self):
+        narrow = swap(FIRMWARES, "| dn2mk2    | 5..49  ", "| dn2mk2    | 5..40  ")
+        res = check_registry(image(WISHES.pack()), registry(narrow))
+        self.assertEqual(status(res, "types-line"), PASS)
+        d = I.Descriptor(WISHES.identity, WISHES.own_types, WISHES.types_run | {45}, WISHES.opens, WISHES.ranges)
+        self.assertEqual(status(check_registry(image(d.pack()), registry(narrow)), "types-line"), FAIL)
+
+    def test_stock_line_0(self):
+        """1.12 + Multitone's descriptor (Wishes src/dnfw/multitone/mtfw.py stock_descriptor): line 0's own"""
+        d = I.Descriptor(I.Identity(0, I.pack_version("1.12"), "Elektron", "DN2"), (0, 4), frozenset(range(5)),
+                         (I.Opens("Elektron", "DN2", I.pack_version("1.0"), I.pack_version("1.12")),),
+                         (I.DeclaredRange(0x4D8000, 0x4D8000, "", "", "MTRO"),
+                          I.DeclaredRange(0x4D8001, 0x4D8082, "", "", "MTWS")))
+        res = check_registry(image(d.pack(), ((MT_LOAD, 0x1000, 0),)), registry())
+        self.assertEqual([r.text for r in res if r.status == FAIL], [])
+
 
 if __name__ == "__main__":
     unittest.main()

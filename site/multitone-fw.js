@@ -574,7 +574,7 @@
 @media (max-width: 560px) { .mtp .mtp-bar { grid-template-columns: 1fr; } .mtp .mtp-fig { grid-column: 1; } .mtp .mtp-info { grid-template-columns: 1fr; } }`;
   const HTML = `
 <dl class="mtp-info" data-r="info"></dl>
-<div class="row"><button type="button" data-r="refresh">Refresh</button><button type="button" data-r="none">Select none…</button><span class="pill" data-r="state"></span></div>
+<div class="row"><button type="button" class="mtp-icon" data-r="refresh" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3.2h-3.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button><span class="pill" data-r="state"></span></div>
 <div class="mtp-wrap"><table><thead><tr><th>slot</th><th>name</th><th>size</th><th>CRC-32</th><th></th></tr></thead><tbody data-r="slots"></tbody></table></div>
 <h3>Install a firmware</h3>
 <label class="mtp-file"><span><b>Firmware</b> <span class="mono">.syx</span></span>
@@ -656,7 +656,7 @@
       if (!i) { el("info").innerHTML = ""; return; }
       const row = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
       el("info").innerHTML =
-        row("selected", !i.pick ? "none: 1.12 + Multitone starts (stage 1 itself)"
+        row("selected", !i.pick ? "0 (flash): 1.12 + Multitone"
           : esc(label(i.pick)) + (S.slots.length === C.LAST && !(slotOf(i.pick) || {}).used ? ": not valid, 1.12 + Multitone starts" : ""))
         + row("last boots", (i.pending ? "booted by stage 1, no healthy report yet" : "none waiting for a healthy report") + `; ${i.tries} of ${C.TRIES_MAX} tries`)
         + row("this firmware", i.bootedAsGuest ? "booted by Multitone from a slot" : "started from the flash")
@@ -664,20 +664,24 @@
     }
     function drawSlots() {
       const pick = S.info ? S.info.pick : 0;
-      const rows = S.slots.filter((s) => !s.empty).map((s) => {
+      // slot 0: the flash, 1.12 + Multitone (stage 1 itself); selecting it = PICK 0 (the User, 2026-11-26)
+      const zero = `<tr class="${pick === 0 ? "mtp-picked" : ""}"><td>0 (flash)${pick === 0 ? ' <span class="pill ok">selected</span>' : ""}</td>`
+        + `<td class="mtp-name">1.12 + Multitone</td><td></td><td></td><td><div class="row"><button type="button" data-none="1">Select…</button></div></td></tr>`;
+      const rows = [zero].concat(S.slots.filter((s) => !s.empty).map((s) => {
         const name = s.used ? esc(s.name || "(no name)") : (s.error ? `not read: ${esc(s.error)}` : "not valid (an unfinished install, or damaged)");
         const pk = s.slot === pick ? ' <span class="pill ok">selected</span>' : "";
         const acts = `<div class="row">${s.used ? `<button type="button" data-pick="${s.slot}">Select…</button>` : ""}`
           + (s.error ? "" : `<button type="button" data-forget="${s.slot}">Delete…</button>`) + "</div>";
         return `<tr class="${s.slot === pick ? "mtp-picked" : ""}"><td>${s.slot}${pk}</td><td class="mtp-name">${name}</td>`
           + `<td class="mono">${s.used ? fmt(s.len) + " B" : ""}</td><td class="mono">${s.used ? hex8(s.crc) : ""}</td><td>${acts}</td></tr>`;
-      });
+      }));
       const empty = S.slots.filter((s) => s.empty).length, read = S.slots.length;
       rows.push(`<tr><td colspan="5" class="mtp-name">${read < C.LAST ? `${read} of ${C.LAST} slots read` : `${empty} of ${C.LAST} slots empty`}</td></tr>`);
       el("slots").innerHTML = rows.join("");
       el("slots").querySelectorAll("button").forEach((b) => {
         if (b.dataset.pick) b.onclick = () => pickSlot(+b.dataset.pick);
         if (b.dataset.forget) b.onclick = () => forgetSlot(+b.dataset.forget);
+        if (b.dataset.none) b.onclick = pickNone;
       });
       // the install's slot: the one chosen, else the first empty one
       const sel = el("slot"), firstEmpty = (S.slots.find((s) => s.empty) || {}).slot || 0;
@@ -694,10 +698,9 @@
     /** the buttons only (the page calls it when its own use of the port starts or ends) */
     function redraw() {
       const ok = free(), pick = S.info ? S.info.pick : -1;
-      el("slots").querySelectorAll("button").forEach((b) => { b.disabled = !ok || (!!b.dataset.pick && +b.dataset.pick === pick); });
+      el("slots").querySelectorAll("button").forEach((b) => { b.disabled = !ok || (!!b.dataset.pick && +b.dataset.pick === pick) || (!!b.dataset.none && pick === 0); });
       el("choose").disabled = S.busy;
       el("refresh").disabled = !S.output || S.busy || pageBusy();
-      el("none").disabled = !ok || !S.info.pick;
       el("go").disabled = !ok || !(S.fw && S.fw.ok);
       el("abort").disabled = !S.busy;
       el("slot").disabled = el("name").disabled = S.busy;
@@ -755,13 +758,13 @@
         catch (e) { msg("bad", "Not selected: " + fail(e, "PICK")); }
       });
     }
-    el("none").onclick = async () => {
-      if (!ask("Select none?\n\nAt the next power-on, stage 1 boots nothing from the +Drive: 1.12 + Multitone starts. The slots stay as they are.")) return;
+    async function pickNone() {
+      if (!ask("Select slot 0 (flash): 1.12 + Multitone?\n\nAt the next power-on, stage 1 boots nothing from the +Drive: 1.12 + Multitone starts. The slots stay as they are.")) return;
       await run(async () => {
-        try { S.info = await mgr.pick(0); msg("ok", "Nothing is selected: 1.12 + Multitone starts at the next power-on."); log("PICK 0: done"); }
+        try { S.info = await mgr.pick(0); msg("ok", "Slot 0 (flash) is selected: 1.12 + Multitone starts at the next power-on."); log("PICK 0: done"); }
         catch (e) { msg("bad", "Not changed: " + fail(e, "PICK 0")); }
       });
-    };
+    }
     async function forgetSlot(n) {
       const s = slotOf(n), picked = S.info && S.info.pick === n;
       if (!ask(`Delete slot ${n}${s && s.used ? ` (${s.name || "no name"})` : ""}?\n\nIts header is zeroed: Multitone no longer boots it, and the slot counts as empty.`

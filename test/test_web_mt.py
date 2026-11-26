@@ -108,7 +108,7 @@ def test_the_manager_only_mounts_the_panel():
     assert "root.MultitoneFw = api" in mod and "WishesMultitone" not in mod
     go = mod.split('el("go").onclick = async () => {', 1)[1]
     assert go.index("ask(") < go.index(".install(")                  # clicked, then confirmed
-    for fn in ("async function pickSlot(n) {", "async function forgetSlot(n) {", 'el("none").onclick = async () => {'):
+    for fn in ("async function pickSlot(n) {", "async function forgetSlot(n) {", 'async function pickNone() {'):
         body = mod.split(fn, 1)[1]
         assert body.index("ask(") < body.index("await run(")
     assert "Unchecked file:" in mod and "STOCK_112_SHA256" in mod

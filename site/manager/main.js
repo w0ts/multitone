@@ -116,6 +116,10 @@ export function start(opts = {}) {
   async function mountFirmware() {
     const panel = $("mtPanel");
     if (!panel) return;
+    // Wishes' ERASE MOD DATA belongs with the firmwares (the User, 2026-11-26): its section moves here from the
+    // Samples part, handlers and all (they find their elements by id)
+    const erase = $("eraseBtn") && $("eraseBtn").closest("section");
+    if (erase && panel.closest(".mpanel")) panel.closest(".mpanel").appendChild(erase);
     if (!opts.fw) { panel.textContent = "The firmware panel did not load."; return; }
     // the shared flasher (multitone-flash.js), here with no Flash target: a .syx to the +Drive (the slot panel below
     // it); a Multitone stage 1 points to the Installer (the User, 2026-11-25: "we dont offer to flash wishes, only to

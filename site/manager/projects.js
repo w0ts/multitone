@@ -1,7 +1,7 @@
 // Projects tab: the 128 project slots on the +Drive. Download a project alone, or with its samples (a .wishesprj.zip:
 // the .dn2prj and wishes/: its list and its samples, read back over Wishes' sample link 8, samplesback.js); upload
 // one into a slot (its samples' list put back when the file carries it); delete one.
-import { el, section, download, pickFile, ask, askText, bytesText, statusLine, errorText, multiSelect } from "./ui.js";
+import { el, section, download, pickFile, ask, askText, bytesText, statusLine, errorText, multiSelect, deleteButton } from "./ui.js";
 import { projectSamples, readbackMissing } from "./samplesback.js";
 
 const SLOTS = 128;
@@ -10,7 +10,7 @@ export function mountProjects(panel, ctx) {
   const st = statusLine();
   const tbody = el("tbody");
   let projects = [];
-  const sel = multiSelect("Delete selected", () => deleteMany());   // several at once (the User, 2026-11-26)
+  const sel = multiSelect("Delete selected", () => deleteMany(), "Download selected", () => downloadMany());   // several at once (the User, 2026-11-26)
 
   const reload = () => ctx.job("Reading the project slots", async () => {
     const device = await ctx.getDevice();
@@ -33,7 +33,7 @@ export function mountProjects(panel, ctx) {
           p && el("button", { class: "quiet sm", disabled: !!readbackMissing(ctx.link()), title: readbackMissing(ctx.link()) || null,
             onclick: () => downloadOne(p, true) }, "Download with samples"), " ",
           !p && el("button", { class: "quiet sm", onclick: () => uploadInto(slot, p) }, "Upload…"), " ",
-          p && el("button", { class: "quiet sm", onclick: () => deleteOne(p) }, "Delete")));
+          p && deleteButton(() => deleteOne(p))));
     }));
   }
 
@@ -70,6 +70,19 @@ export function mountProjects(panel, ctx) {
     await reloadQuiet();
   });
 
+  // a zip of the ticked projects (.dn2prj each), named after their slots (the User, 2026-11-26)
+  const downloadMany = () => ctx.job(`Downloading ${sel.chosen.size} projects`, async () => {
+    const device = await ctx.getDevice();
+    const list = projects.filter((p) => sel.chosen.has(p.index));
+    const files = [];
+    for (const p of list) {
+      const file = await ctx.dnx.downloadProject(device, p, (b, t) => st.set(`${p.name}: ${bytesText(b)}${t ? ` of ${bytesText(t)}` : ""}`));
+      files.push({ path: file.name, bytes: file.bytes });
+    }
+    const slot = (p) => String(p.index).padStart(3, "0"), a = slot(list[0]), b = slot(list[list.length - 1]);
+    const { zip } = await import("./zipout.js");
+    download(`Projects ${a === b ? a : `${a}-${b}`}.zip`, await zip(files), "application/zip");
+  });
   const deleteMany = () => ctx.job(`Deleting ${sel.chosen.size} projects`, async () => {
     const device = await ctx.getDevice();
     const list = projects.filter((p) => sel.chosen.has(p.index));
@@ -89,7 +102,7 @@ export function mountProjects(panel, ctx) {
 
   panel.append(section(null,
     el("div", { class: "row" },
-      el("button", { onclick: reload }, "Read the slots"), sel.all, sel.none, sel.btn),
+      el("button", { onclick: reload }, "Read the slots"), sel.all, sel.none, sel.btn2, sel.btn),
     st.node,
     el("div", { class: "scrollbox", style: "max-height:max(320px, calc(100vh - 240px))" },
       el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Slot"), el("th", {}, "Name"), el("th", {}, ""))), tbody))));

@@ -81,19 +81,34 @@ export function errorText(e) {
   return e instanceof Error ? e.message : String(e);
 }
 
+const TRASH = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v5M9.2 6.5v5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+/** the delete icon (a trash can), as an element */
+export function trashIcon() {
+  const t = document.createElement("template");
+  t.innerHTML = TRASH;
+  return t.content.firstChild;
+}
+/** a delete button: the icon alone, its label for screen readers and the tooltip (the User, 2026-11-26) */
+export function deleteButton(onclick, label = "Delete") {
+  return el("button", { class: "quiet sm", "aria-label": label, title: label, onclick }, trashIcon());
+}
+
 /**
  * Ticking several rows (the User, 2026-11-26): a checkbox a row, shift-click ticks or unticks the range from the last
  * click, "Select all" / "Select none", and the action button shows the count. bind(order, refresh):
  * order() -> the selectable ids in the shown order; refresh() redraws the rows (after a range or select-all).
  */
-export function multiSelect(label, act) {
+export function multiSelect(label, act, label2 = null, act2 = null) {
   const chosen = new Set();
   let last = null, order = () => [], refresh = () => {};
-  const btn = el("button", { class: "quiet", disabled: true, onclick: () => act([...chosen]) }, `${label} (0)…`);
+  const count = el("span", {}, " 0");
+  const btn = el("button", { class: "quiet", disabled: true, "aria-label": label, title: label, onclick: () => act([...chosen]) }, trashIcon(), count);
+  const btn2 = label2 ? el("button", { class: "quiet", disabled: true, onclick: () => act2([...chosen]) }, `${label2} (0)`) : null;
   const all = el("button", { class: "quiet" }, "Select all"), none = el("button", { class: "quiet" }, "Select none");
   const sync = () => {
     btn.disabled = !chosen.size;
-    btn.textContent = `${label} (${chosen.size})…`;
+    count.textContent = ` ${chosen.size}`;
+    if (btn2) { btn2.disabled = !chosen.size; btn2.textContent = `${label2} (${chosen.size})`; }
     none.disabled = !chosen.size;
   };
   all.onclick = () => { order().forEach((i) => chosen.add(i)); last = null; refresh(); sync(); };
@@ -111,7 +126,7 @@ export function multiSelect(label, act) {
     },
   });
   return {
-    chosen, btn, all, none, box, sync,
+    chosen, btn, btn2, all, none, box, sync,
     clear() { chosen.clear(); last = null; sync(); },
     bind(o, r) { order = o; refresh = r; sync(); },
   };

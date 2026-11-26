@@ -1,7 +1,7 @@
 // Presets and Kits tabs (one module, two kinds): a bank at a time, A..H. Download, upload, rename
 // (presets), delete. Through DNX: listLibraryBank / readLibraryObject / safeWriteFile.
 // DNX's own note: a preset or kit WRITE was proven on a Digitone 1, never on a Digitone II.
-import { el, section, download, pickFile, askText, statusLine, multiSelect } from "./ui.js";
+import { el, section, download, pickFile, askText, statusLine, multiSelect, deleteButton } from "./ui.js";
 
 
 const LABEL = { preset: "Presets", kit: "Kits" };
@@ -29,7 +29,7 @@ export function mountLibrary(panel, ctx, kind) {
   const tbody = el("tbody");
   const filter = el("input", { type: "text", placeholder: "search names", style: "width:14em" });
   let bank = null;           // the listing shown: {bank, entries}
-  const sel = multiSelect("Delete selected", () => delMany());   // several at once (the User, 2026-11-26)
+  const sel = multiSelect("Delete selected", () => delMany(), "Download selected", () => downMany());   // several at once (the User, 2026-11-26)
   let wanted = "A";          // the bank button last pressed
   const cache = new Map();   // bank letter -> listing, this visit; ↻ reads again
 
@@ -98,7 +98,7 @@ export function mountLibrary(panel, ctx, kind) {
           e.occupied && el("button", { class: "quiet sm", onclick: () => down(e) }, "Download"), " ",
           !e.occupied && el("button", { class: "quiet sm", onclick: () => up(e) }, "Upload…"), " ",
           e.occupied && kind === "preset" && el("button", { class: "quiet sm", onclick: () => rename(e) }, "Rename"), " ",
-          e.occupied && el("button", { class: "quiet sm", onclick: () => del(e) }, "Delete")))));
+          e.occupied && deleteButton(() => del(e))))));
   }
   filter.addEventListener("input", render);
   sel.bind(() => !bank ? [] : bank.entries.filter((e) => e.occupied && (!filter.value.trim() || e.name.toUpperCase().includes(filter.value.trim().toUpperCase()))).map((e) => e.index), render);
@@ -132,6 +132,19 @@ export function mountLibrary(panel, ctx, kind) {
   });
 
   // several at once (the User, 2026-11-26): one confirmation, one zip of copies first
+  // a zip of the ticked ones, named after the bank and the slots (the User, 2026-11-26)
+  const downMany = () => ctx.job(`Downloading ${sel.chosen.size} ${kind}s`, async () => {
+    const device = await ctx.getDevice();
+    const entries = bank.entries.filter((e) => e.occupied && sel.chosen.has(e.index));
+    const files = [];
+    for (const e of entries) {
+      st.set(`${slotName(e)} ${e.name}…`);
+      files.push({ path: `${slotName(e)} ${e.name}${EXT[kind]}`, bytes: await ctx.dnx.downloadObject(device, kind, bank.bank, e.index) });
+    }
+    const first = slotName(entries[0]), lastOne = slotName(entries[entries.length - 1]);
+    const { zip } = await import("./zipout.js");
+    download(`${LABEL[kind]} ${first === lastOne ? first : `${first}-${lastOne}`}.zip`, zip(files), "application/zip");
+  });
   const delMany = () => ctx.job(`Deleting ${sel.chosen.size} ${kind}s`, async () => {
     const device = await ctx.getDevice();
     const entries = bank.entries.filter((e) => e.occupied && sel.chosen.has(e.index));
@@ -159,7 +172,7 @@ export function mountLibrary(panel, ctx, kind) {
   });
 
   panel.append(section(null,
-    el("div", { class: "row banks" }, ...bankBtns, el("button", { class: "quiet", title: "Read this bank again", onclick: reread }, "↻"), filter, sel.all, sel.none, sel.btn),
+    el("div", { class: "row banks" }, ...bankBtns, el("button", { class: "quiet", title: "Read this bank again", onclick: reread }, "↻"), filter, sel.all, sel.none, sel.btn2, sel.btn),
     st.node,
     el("div", { class: "scrollbox", style: "max-height:max(320px, calc(100vh - 240px))" },
       el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Slot"), el("th", {}, "Name"), kind === "preset" && el("th", {}, "Machine"), kind === "preset" && el("th", {}, "Tags"), el("th", {}, ""))), tbody)),

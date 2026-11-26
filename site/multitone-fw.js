@@ -580,9 +580,9 @@
 <label class="mtp-file"><span><b>Firmware</b> <span class="mono">.syx</span></span>
  <button type="button" data-r="choose">Choose…</button><small data-r="fname">not chosen</small><input type="file" accept=".syx" data-r="file"></label>
 <p class="note mtp-check" data-r="check"></p>
-<div class="row" style="margin-top:var(--sp-2, 8px)"><label><b>Slot</b> <select data-r="slot"></select></label>
- <label><b>Name</b> <input type="text" maxlength="31" spellcheck="false" autocomplete="off" data-r="name"></label></div>
-<div class="row" style="margin-top:var(--sp-2, 8px)"><button type="button" class="primary" data-r="go" disabled>Install…</button>
+<div class="row" style="margin-top:var(--sp-2, 8px); align-items:flex-end; flex-wrap:wrap"><label><b>Slot</b> <select data-r="slot"></select></label>
+ <label><b>Name</b> <input type="text" maxlength="31" spellcheck="false" autocomplete="off" data-r="name"></label>
+ <button type="button" class="primary" data-r="go" disabled>Install…</button>
  <button type="button" data-r="abort" disabled>Abort</button><span class="pill" data-r="istate"></span></div>
 <div class="mtp-bar" data-r="bar" hidden><b>stored</b><div class="mtp-track"><div class="mtp-fill" data-r="fill"></div></div><span class="mtp-fig" data-r="fig"></span></div>
 <div class="mtp-msg" data-r="msg"></div>

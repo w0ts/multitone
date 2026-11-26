@@ -45,6 +45,7 @@ pre { overflow-x: auto; }
         <tr><td>8</td><td>Leave Multitone's +Drive range alone: sectors <code>0x4D8000..0x5D7FFF</code> (the root, then slots 1..62).</td><td>firmwares lost</td><td>not on the file</td></tr>
         <tr><td>9</td><td>Optional: the healthy report. After 30 s of UI, if stage 1 booted you, clear the root's <code>pending</code> and <code>tries</code> (root: sector <code>0x4D8000</code>, 32 B, <code>'MTRO'</code>, CRC-32).</td><td>after 2 boots without it, 1.12 + Multitone boots until the user picks again</td><td>not on the file</td></tr>
         <tr><td>10</td><td>Optional: the 7D 03 receiver, so the Manager's Firmwares tab can install, pick and forget firmwares while yours runs. Spec: <a href="https://github.com/w0ts/multitone/blob/main/docs/protocol-7d03.md">docs/protocol-7d03.md</a>.</td><td>the user switches to a firmware that has it</td><td><code>receiver</code> (INFO)</td></tr>
+        <tr><td>11</td><td>Optional: the boot screen. Booted by the kernel, draw no boot logo of your own and keep the kernel's progress bar until your UI, advancing it (only the bar's row, never a wait). The record and the frame: <a href="https://github.com/w0ts/multitone/blob/main/spec/boot-screen.md">spec/boot-screen.md</a>.</td><td>the bar stops, or your logo shows over it</td><td>not on the file (emulator: <code>scripts/emu_multitone_s1.py</code>)</td></tr>
       </tbody>
     </table></div>
 

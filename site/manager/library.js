@@ -106,7 +106,7 @@ export function mountLibrary(panel, ctx, kind) {
   panel.append(section(null,
     el("div", { class: "row banks" }, ...bankBtns, el("button", { class: "quiet", title: "Read this bank again", onclick: reread }, "↻"), filter),
     st.node,
-    el("div", { class: "scrollbox", style: "max-height:520px" },
+    el("div", { class: "scrollbox", style: "max-height:max(320px, calc(100vh - 240px))" },
       el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "Slot"), el("th", {}, "Name"), el("th", {}, ""))), tbody)),
     el("p", { class: "note" }, `A ${kind} write has been proven with DNX on a Digitone 1, not yet on a Digitone II.`)));
   pressed();

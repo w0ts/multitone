@@ -95,6 +95,6 @@ export function mountBackup(panel, ctx) {
       prog, st.node),
     section("Restore",
       el("div", { class: "row" }, el("button", { class: "quiet", onclick: open }, "Open a backup…"), el("button", { onclick: restore }, "Restore ticked")),
-      el("div", { class: "scrollbox", style: "max-height:420px" },
+      el("div", { class: "scrollbox", style: "max-height:max(320px, calc(100vh - 240px))" },
         el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Kind"), el("th", {}, "Where"), el("th", {}, "Name"), el("th", { class: "num" }, "Size"))), rows))));
 }

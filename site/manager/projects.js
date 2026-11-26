@@ -84,7 +84,7 @@ export function mountProjects(panel, ctx) {
     el("div", { class: "row" },
       el("button", { onclick: reload }, "Read the slots")),
     st.node,
-    el("div", { class: "scrollbox", style: "max-height:520px" },
+    el("div", { class: "scrollbox", style: "max-height:max(320px, calc(100vh - 240px))" },
       el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "Slot"), el("th", {}, "Name"), el("th", {}, ""))), tbody))));
   render();
 }

@@ -57,6 +57,9 @@ A project is **compatible** with this firmware when its stamp (`spec/envelope.md
   own);
 - and uses only machine types this firmware runs.
 
+Reference: `mt_compatible` (Wishes `csrc/mtdata/stamp.c`); in Python `compatible(stamp, me)` in
+`conformance/mtkit/mtdata.py`, with the C's test cases.
+
 ### 5.2 At power-on: the working project
 
 Before stock reads the working project, the firmware reads the working project's stamp. Not compatible: stock is told

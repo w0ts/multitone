@@ -2,7 +2,8 @@
 
 Status: the layout the firmwares write from 2026-11-25 (Wishes' record since 2026-11-11 is its first form, link
 version 1). The rules are `docs/design.md` 2.4 and 2.5 with the User's decisions of 2026-11-25. Big-endian throughout.
-Reference code: Wishes `csrc/mtdata/` (shared by Wishes and stage 1's stock 1.12).
+Reference code: Wishes `csrc/mtdata/` (shared by Wishes and stage 1's stock 1.12); in Python, with the same answers:
+`conformance/mtkit/mtdata.py` (`check.py --drive` reads a +Drive image with it).
 
 ## 1. Why
 
@@ -92,14 +93,21 @@ stamp per place, beside the place's own bytes:
 | 0 | 4 | `MTWS` |
 | 4 | 2 | layout, 1 |
 | 6 | 2 | L, the section's length (at most 488) |
-| 8 | 4 | the **tie**: CRC-32 of the place's own first sector as it stood after the write (the working state: bank A's, then bank B's) |
-| 12 | L | the kernel's section (5) as the project carried it |
+| 8 | 4 | the **tie** (below) |
+| 12 | L | the kernel's section with LAST (the writer) and USES only (`mt_ksec_build`) |
 | 12 + L | 4 | CRC-32 over bytes 0 .. 11 + L |
 
-Written by a member right after stock has written the place. A reader trusts a stamp only when its CRC checks and its
-tie is the place's first sector now: a place written since by a firmware without the kernel (stock alone, an upstream
-build, a Transfer upload) no longer matches, and reads as unstamped. Which bytes of a place's first sector change on
-every write is measured per stock version (Wishes `docs/design/shared-data-plan.md`, U-c).
+**A project slot's stamp** is written right after stock's slot write succeeds; its tie is the CRC-32 of the slot's
+first sector (512 B), read back.
+
+**The working project's stamp** is written ahead: stock 1.12 writes the working project only at power-off, into the
+bank it did not read at power-on. The tie is that bank's first sector (0x040000 or 0x048000); the stamp is refreshed
+while the project changes. At power-on, stock reads bank A when its header checks, else bank B (`mt_ws_current`).
+
+A reader trusts a stamp only when its CRC checks and its tie matches now (the slot's first sector; the bank stock
+reads). A place written since by a firmware without the kernel (stock alone, an upstream build, a Transfer upload)
+no longer matches and reads as unstamped. Not caught: such a firmware running two sessions in a row after a member,
+which lands on the same bank again.
 
 ## 7. Older readers
 

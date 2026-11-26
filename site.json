@@ -1,0 +1,25 @@
+{
+  "site": {"name": "Multitone", "prefix": "multitone", "repo": "https://github.com/w0ts/multitone", "index": "about.html"},
+  "nav": [
+    {"href": "about.html", "label": "About"},
+    {"href": "installer.html", "label": "Installer"},
+    {"href": "manager.html", "label": "Manager"},
+    {"href": "protocol.html", "label": "Protocol"}
+  ],
+  "build": [
+    {"copy": ["site/about.html", "site/installer.html", "site/protocol.html", "site/multitone.json", "site/multitone.css"]},
+    {"run": "python3 -I scripts/make_page.py site/manager.html site/parts/wishes-samples.html \"$OUT/manager.html\"",
+     "why": "the manager page: site/manager.html with Wishes' Sample import (site/parts/wishes-samples.html) as its Samples tab"},
+    {"use": ".", "group": "components", "to": ""}
+  ],
+  "groups": {
+    "components": [
+      {"copy": ["site/multitone-midi.js", "site/multitone-fw.js", "site/multitone-manager.js", "site/multitone-flash.js",
+                "site/multitone-install.js", "site/install-worker.js"],
+       "why": "the shared web components any host lays out (docs/embedding.md); Wishes uses this group into mt/"},
+      {"copy": "site/manager/*.js", "to": "manager/"},
+      {"run": "bash scripts/build_dnx.sh \"$OUT/manager/dnx\"", "needs": ["node"], "requires": ["third_party/DNX/package.json"],
+       "preview": "run", "why": "DNX for the manager's Projects, Presets, Kits and Backup tabs (npm ci the first time)"}
+    ]
+  }
+}

@@ -25,9 +25,11 @@ fi
 
 mkdir -p "$out"
 abs_out="$(cd "$out" && pwd)"
-tmp_cfg="$here/tools/dnx/tsconfig.build.json"
-trap 'rm -f "$tmp_cfg"' EXIT
-printf '{ "extends": "./tsconfig.json", "compilerOptions": { "outDir": "%s" } }\n' "$abs_out" > "$tmp_cfg"
+# the build's own config in a temporary folder ($WORK under the site builder), never in the repository
+tmp_dir="$(mktemp -d "${WORK:-${TMPDIR:-/tmp}}/build_dnx.XXXXXX")"
+trap 'rm -rf "$tmp_dir"' EXIT
+tmp_cfg="$tmp_dir/tsconfig.build.json"
+printf '{ "extends": "%s", "compilerOptions": { "outDir": "%s" } }\n' "$here/tools/dnx/tsconfig.json" "$abs_out" > "$tmp_cfg"
 "$dnx/node_modules/.bin/tsc" -p "$tmp_cfg"
 git -C "$dnx" rev-parse HEAD > "$abs_out/DNX-COMMIT"
 cp "$dnx/LICENSE" "$abs_out/LICENSE"

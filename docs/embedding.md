@@ -12,7 +12,7 @@ difference is the builder recipe"):
 | slot panel | `site/multitone-fw.js` | `MultitoneFw` | Multitone's slots (the protocol: [protocol-7d03.md](protocol-7d03.md)); the flasher's +Drive target |
 | installer | `site/multitone-install.js` + `site/install-worker.js` | `MultitoneInstall` | builds stage 1 from the user's stock 1.12 (picked, or handed over by the host), checks it, hands it to a flasher, reports its state |
 
-Multitone's own site (`scripts/make_site.sh`): `about.html`, `installer.html`, `manager.html`, `protocol.html`. There is no
+Multitone's own site (`site.json`, through the shared w0ts site builder; `scripts/make_site.sh`): `about.html`, `installer.html`, `manager.html`, `protocol.html`. There is no
 flash page: the flasher is the manager's **Firmwares** tab (the tab's id and flag stay `firmware`). Wishes keeps only its
 builder recipe; its builder hands its result to the flasher (`setImage`).
 
@@ -21,6 +21,9 @@ builder recipe; its builder hands its result to the flasher (`setImage`).
     git submodule add https://github.com/w0ts/multitone.git third_party/multitone
     git submodule update --init --recursive third_party/multitone
     bash third_party/multitone/scripts/make_components.sh OUT/mt [--no-dnx]
+
+or, with the shared w0ts site builder, in the host's `site.json`:
+`{"use": "third_party/multitone", "group": "components", "to": "mt/"}` (the same files, from this repository's `site.json`).
 
 `OUT/mt` then holds the five components, `manager/*.js` and `manager/dnx/` (DNX, AGPL-3.0, compiled by
 `scripts/build_dnx.sh`, with its `LICENSE` and `DNX-COMMIT`; `--no-dnx` leaves it out and the DNX tabs say so).

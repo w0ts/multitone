@@ -1,0 +1,54 @@
+# Multitone's site on GitHub Pages: https://w0ts.github.io/multitone/ (About, Installer, Manager, Protocol).
+#
+# Laid out from site.json by the shared w0ts site builder (w0ts/w0ts.github.io, builder/w0ts_site.py, at a pinned tag
+# so a builder change never breaks this deploy unasked), the same tool a local preview uses (scripts/make_site.sh).
+# DNX (third_party/DNX) is compiled for the manager with node. Runs on every push to main and by hand from the
+# Actions tab. Needs Pages enabled with the source "GitHub Actions" (Settings > Pages).
+name: pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'w0ts/multitone'
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive   # third_party/DNX (the manager's Projects, Presets, Kits and Backup tabs)
+      - uses: actions/checkout@v5
+        with:
+          repository: w0ts/w0ts.github.io
+          ref: builder-v1
+          path: .w0ts-site
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: the site
+        run: python3 .w0ts-site/builder/w0ts_site.py build . _site
+      - uses: actions/configure-pages@v6
+        with:
+          enablement: true
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v5

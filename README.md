@@ -35,8 +35,9 @@ questions Q1..Q8 are still open.
 | `docs/embedding.md` | how a site (Multitone's, Wishes') embeds the manager and the flasher |
 | `third_party/DNX` | DNX (NoiseAndMatter, AGPL-3.0), a submodule; `scripts/build_dnx.sh` compiles it for the manager |
 
-The site: `git submodule update --init`, then `bash scripts/make_site.sh OUT` (needs python3 and node), served at
-https://w0ts.github.io/multitone/. Tests: `python -m pytest test` (node and a Chrome; Elektron's OS 1.12 file in
+The site: `site.json`, laid out by the shared w0ts site builder ([w0ts.github.io](https://github.com/w0ts/w0ts.github.io),
+`builder/w0ts_site.py`; the Pages workflow `.github/workflows/pages.yml` runs it): `git submodule update --init`, then
+`bash scripts/make_site.sh OUT` (needs python3, node and the builder), served at https://w0ts.github.io/multitone/. Tests: `python -m pytest test` (node and a Chrome; Elektron's OS 1.12 file in
 `DN2_OS112` for the container tests). The kit: `python3 -m unittest discover -s conformance/tests` (standard library
 only; `DN2_OS112` and `MT_GUEST_SYX` for its file tests).
 

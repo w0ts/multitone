@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Lay out Multitone's shared web components in OUT, for any host site (docs/embedding.md): Multitone's own site
-# (scripts/make_site.sh calls this) and Wishes' (with this repository as its submodule).
+# Lay out Multitone's shared web components in OUT, for any host site (docs/embedding.md) that does not use the shared
+# w0ts site builder; with it, site.json's group "components" lays out the same files (keep the two the same).
 #
 # usage: scripts/make_components.sh OUT [--no-dnx]
 #   OUT/multitone-midi.js      the connection: finds the Digitone II's ports, connects by itself (MultitoneMidi.mount)

@@ -9,7 +9,8 @@ export function el(tag, attrs = {}, ...kids) {
     else if (k === "class") n.className = v;
     else n.setAttribute(k, v === true ? "" : String(v));
   }
-  for (const kid of kids.flat()) if (kid != null) n.append(kid instanceof Node ? kid : String(kid));
+  // (a false child, from `cond && node`, adds nothing: it showed as the text "false" in the bank lists)
+  for (const kid of kids.flat()) if (kid != null && kid !== false) n.append(kid instanceof Node ? kid : String(kid));
   return n;
 }
 
@@ -88,6 +89,14 @@ export function trashIcon() {
   t.innerHTML = TRASH;
   return t.content.firstChild;
 }
+const FOLDER = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M1.5 4.5v8h13v-7H7.5L6 4H1.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>';
+/** the folder icon, as an element */
+export function folderIcon() {
+  const t = document.createElement("template");
+  t.innerHTML = FOLDER;
+  return t.content.firstChild;
+}
+
 /** a delete button: the icon alone, its label for screen readers and the tooltip (the User, 2026-11-26) */
 export function deleteButton(onclick, label = "Delete") {
   return el("button", { class: "quiet sm", "aria-label": label, title: label, onclick }, trashIcon());
@@ -110,6 +119,7 @@ export function multiSelect(label, act, label2 = null, act2 = null) {
     count.textContent = ` ${chosen.size}`;
     if (btn2) { btn2.disabled = !chosen.size; btn2.textContent = `${label2} (${chosen.size})`; }
     none.disabled = !chosen.size;
+    api.onchange?.();
   };
   all.onclick = () => { order().forEach((i) => chosen.add(i)); last = null; refresh(); sync(); };
   none.onclick = () => { chosen.clear(); last = null; refresh(); sync(); };
@@ -125,9 +135,11 @@ export function multiSelect(label, act, label2 = null, act2 = null) {
       last = id; sync();
     },
   });
-  return {
+  const api = {
     chosen, btn, btn2, all, none, box, sync,
+    onchange: null,          // () => void, called after every change of the ticks (a two-pane browser's arrows)
     clear() { chosen.clear(); last = null; sync(); },
     bind(o, r) { order = o; refresh = r; sync(); },
   };
+  return api;
 }

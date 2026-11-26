@@ -39,6 +39,23 @@
 .mgr #mgrState:empty { display: none; }
 .mgr .banks .bankbtn { min-width: 2.6em; font-family: var(--font-mono); }
 .mgr .slot { font-family: var(--font-mono); }
+/* the two-pane browser (manager/twopanes.js): common.css's .panes > .pane (.pane-head, .pane-body), .mid between;
+   here the DN2 side gets more room and both lists fill the window's height */
+.mgr .panes { grid-template-columns: minmax(14em, 2fr) max-content minmax(0, 3fr); height: max(420px, calc(100vh - 280px)); }
+.mgr .pane-body { flex: 1 1 0; height: auto; min-height: 0; }
+.mgr .pane-body table { margin: 0; }
+.mgr .pane-body thead th { position: sticky; top: 0; z-index: 1; background: var(--panel); box-shadow: inset 0 -1px 0 var(--line); }
+.mgr .pane .fname { font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 16em; }
+.mgr .pane tr.droprow td { background: var(--accent-soft); box-shadow: inset 0 2px 0 var(--accent); }
+.mgr .pane tr[draggable="true"] { cursor: grab; }
+.mgr .mid.arrows { width: auto; }   /* (the Samples part sets .mid { width: 120px } for its own panes) */
+.mgr .arrows .arrow { font-size: 18px; min-width: 2.6em; }
+@media (max-width: 860px) {
+  .mgr .panes { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .mgr .pane-body { flex: none; height: max(240px, 40vh); }
+  .mgr .arrows { justify-content: center; }
+  .mgr .arrows .arrow { transform: rotate(90deg); }
+}
 .mgr .mhelp { min-height: 28px; min-width: 28px; padding: 0 8px; border-radius: 50%; font-weight: 600; }
 .mgr-pop { max-width: min(640px, calc(100vw - 32px)); padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl);
   background: var(--panel, var(--bg)); color: var(--ink, var(--text)); }

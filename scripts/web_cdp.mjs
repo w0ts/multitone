@@ -23,7 +23,7 @@ export function findChrome() {
   return cands.find((c) => existsSync(c)) || null;
 }
 
-/** -> {send, evaluate, waitFor, inject, navigate, reload, click, hold, shot, errors, failed, requests, close} on one page */
+/** -> {send, evaluate, waitFor, inject, navigate, reload, click, hold, serve, shot, errors, failed, requests, close} on one page */
 export async function openChrome(chrome) {
   const profile = mkdtempSync(join(tmpdir(), "multitone-cdp-"));
   const proc = spawn(chrome, ["--headless=new", "--no-proxy-server", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
@@ -91,6 +91,16 @@ export async function openChrome(chrome) {
     send, evaluate, waitFor, errors, failed, requests,
     /** hold every request whose URL ends with `suffix` unanswered (Fetch.requestPaused is never answered) */
     hold: (suffix) => send("Fetch.enable", { patterns: [{ urlPattern: `*${suffix}` }] }),
+    /** answer every request whose URL ends with `suffix` with BODY (a fake module, for example) instead of the server */
+    async serve(suffix, body, contentType = "text/javascript") {
+      listeners.push({ method: "Fetch.requestPaused", fn: (p) => {
+        if (!p.request.url.split("?")[0].endsWith(suffix)) return;
+        send("Fetch.fulfillRequest", { requestId: p.requestId, responseCode: 200,
+          responseHeaders: [{ name: "Content-Type", value: contentType }, { name: "Cache-Control", value: "no-store" }],
+          body: Buffer.from(body).toString("base64") }).catch(() => {});
+      } });
+      await send("Fetch.enable", { patterns: [{ urlPattern: `*${suffix}` }] });
+    },
     /** run SOURCE in every new document before its own scripts (a fake navigator.requestMIDIAccess, for example) */
     inject: (source) => send("Page.addScriptToEvaluateOnNewDocument", { source }),
     async navigate(url) { const l = loaded(); await send("Page.navigate", { url }); await l; },

@@ -35,6 +35,17 @@ def test_every_tab_shows_its_panel(site):
     assert {"presets: bank buttons A..H, no dropdown", "kits: bank buttons A..H, no dropdown"} <= names
 
 
+def test_presets_two_panes(site):
+    """the Presets tab's two-pane browser against a fake instrument (scripts/fake_dnx.js served as manager/dnx.js) and a
+    folder of the browser's private file system: panes, the arrows' states, → and ←, drops, the folder after a reload,
+    and one line without the File System Access API"""
+    url, _ = site
+    rep = run_check("web_manager_panes_check.mjs", url)
+    names = {c["name"] for c in rep["checks"]}
+    assert "→ writes the ticked files into the empty slots A003 and A005, in order" in names
+    assert "← saves A001 as 'A001 KICK.dn2pst' in the folder" in names
+
+
 def test_tabs_switch_while_dnx_never_answers(site):
     """one DNX module request held unanswered for the whole run: every tab still switches (the User's report)"""
     url, _ = site

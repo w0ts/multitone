@@ -9,10 +9,10 @@
 <link rel="stylesheet" href="https://w0ts.github.io/site-style/common.css">
 <link rel="stylesheet" href="multitone.css">
 <style>
-/* two states: built and tested on the DN2, or designed and not built */
+/* two states: built and tested on the DN2, built and tested in the emulator gates */
 .st { display: inline-block; font: 600 11px/1.6 var(--font-mono); padding: 0 6px; border-radius: 3px; white-space: nowrap; }
 .st.b { background: var(--accent); color: #000; }
-.st.d { border: 1px solid var(--line); color: var(--dim); }
+.st.e { border: 1px solid var(--accent); color: var(--accent); }
 td, th { vertical-align: top; }
 .wrap { overflow-x: auto; }
 pre { overflow-x: auto; }
@@ -27,7 +27,7 @@ pre { overflow-x: auto; }
     <h2>For a firmware author</h2>
     <p>The flash holds 1.12 + Multitone (Elektron OS 1.12 with the Multitone kernel). Your firmware lives in a slot on the +Drive; at power-on Multitone boots it, or stays on 1.12 + Multitone if it fails.</p>
     <p>To run there, your build follows the rules below. To prove it, run the kit (last section) on every build.</p>
-    <p><span class="st b">BUILT · DN2</span> built and tested on a DN2, 2026-11-25 &nbsp; <span class="st d">DESIGNED</span> designed, not built &nbsp; (to confirm): not settled in any source</p>
+    <p><span class="st b">BUILT · DN2</span> built and tested on a DN2 &nbsp; <span class="st e">BUILT · emulator</span> built and tested in the emulator gates</p>
   </section>
 
   <section>
@@ -37,7 +37,7 @@ pre { overflow-x: auto; }
       <tbody>
         <tr><td>1</td><td>Built on Digitone II OS 1.12 (container version 1.12, product code 52).</td><td>not booted</td><td><code>base</code>, <code>product</code></td></tr>
         <tr><td>2</td><td>Two sites hold stock bytes: <code>0x401353AE</code> <code>4F EF FF F4 48 D7 04 0C</code> (the SPI NOR read routine's entry) and <code>0x4012681C</code> <code>4E B9 40 12 9C 56</code> (OsUpgradeStart's job call). The kernel patches both: flash reads come from the staged copy, OS updates are refused.</td><td>the kernel refuses it; 1.12 + Multitone boots</td><td><code>site-R1</code>, <code>site-U</code></td></tr>
-        <tr><td>3</td><td>Stock start-up: MAIN OS runs at <code>0x40000400</code>, its entry vector inside the image.</td><td>the kernel refuses it</td><td><code>entry</code>; <code>startup</code> (INFO, with <code>--stock</code>)</td></tr>
+        <tr><td>3</td><td>Stock start-up: MAIN OS runs at <code>0x40000400</code>, its entry vector inside the image. A start-up that is stock 1.12's byte for byte (596 bytes; at <code>0x4000053E</code> stock's calls or the platform loader's) is chained without the reset when the root's route bit is set.</td><td>the kernel refuses it; a changed start-up is chained with the reset</td><td><code>entry</code>; <code>startup</code> (INFO, with <code>--stock</code>)</td></tr>
         <tr><td>4</td><td>Section 3 (MAIN OS) unpacks with stage 1's depacker; unpacked 1 MiB .. 4 MiB.</td><td>not booted</td><td><code>main-os</code>, <code>depack</code>, <code>image-size</code></td></tr>
         <tr><td>5</td><td>The container (the .syx decoded, from <code>ELE3</code>) is at most 3,145,216 B (3 MiB − 512).</td><td>the slot refuses it</td><td><code>container-size</code>, <code>slot-v1</code>, <code>slot-v2</code></td></tr>
         <tr><td>6</td><td>Never write the SPI NOR (the flash holds Multitone).</td><td>Multitone is gone; the unit needs a reflash</td><td>not on the file (emulator: step 4 below)</td></tr>
@@ -49,7 +49,7 @@ pre { overflow-x: auto; }
       </tbody>
     </table></div>
 
-    <h3>Tested on the DN2 (2026-11-25)</h3>
+    <h3>Tested on the DN2 (2026-11-25, 2026-11-26)</h3>
     <div class="wrap"><table>
       <thead><tr><th>what</th><th>result</th></tr></thead>
       <tbody>
@@ -58,26 +58,32 @@ pre { overflow-x: auto; }
         <tr><td>STOP held at power-on</td><td>1.12 + Multitone</td></tr>
         <tr><td>a firmware that fails 2 boots in a row</td><td>1.12 + Multitone boots</td></tr>
         <tr><td>the healthy report</td><td>pending and tries cleared; the pick stays</td></tr>
+        <tr><td>the chain without the reset (route bit set)</td><td>taken; the guest starts about 488 ms after the decision point (<code>t_nobs</code>)</td></tr>
       </tbody>
     </table></div>
-    <p class="note">Sources: Wishes repository, branch <code>claude/mt-testA</code>: <code>csrc/multitone/kernel.c</code> (sites, entry), <code>s1.h</code>, <code>mt.h</code> (limits, RAM, +Drive), <code>guestrx.c</code> (receiver, healthy report); this repository's <code>docs/protocol-7d03.md</code>.</p>
+    <p class="note">Sources: Wishes repository, main: <code>csrc/multitone/kernel.c</code> (sites, entry), <code>nobs.c</code>, <code>nobs_ref.h</code> (the chain without the reset), <code>s1.h</code>, <code>mt.h</code> (limits, RAM, +Drive), <code>guestrx.c</code> (receiver, healthy report); this repository's <code>docs/protocol-7d03.md</code>.</p>
   </section>
 
   <section>
     <h2>2 · Managing Projects and Data</h2>
+    <p>What a member firmware does with projects and the shared +Drive data. 1.12 + Multitone is a member like any other: registry line 0, <code>Elektron . DN2 . 1.12</code>, opens <code>Elektron . DN2 . 1.0 . 1.12</code>, runs types 0..4; it does rules 1 to 9 (its one record is the project settings').</p>
     <div class="wrap"><table>
-      <thead><tr><th>part</th><th>the rule</th><th>source</th></tr></thead>
+      <thead><tr><th>#</th><th>rule</th><th>spec</th><th>state</th><th>kit check</th></tr></thead>
       <tbody>
-        <tr><td>firmware id registry</td><td>One line per firmware in <code>registry/firmwares.txt</code>: number (1..0x3FFF; 0 = stock), 4-letter id, brand, name, machine-type block, +Drive ranges, RAM ranges. Added by pull request, first come, never reused; a line may overlap no other line.</td><td>design.md 2.1</td></tr>
-        <tr><td>ranges owned by formats</td><td>A +Drive range belongs to a format (magic, version, owner). Write only stock's store and the formats you implement. Only the owner changes a format. One sector, one owner. A range moves only by its owner's one-time copy.</td><td>design.md 2.2, 2.3</td></tr>
-        <tr><td>per-item trailer record</td><td>Each sound, kit, pattern, song and project has one free place for a 14-byte link. The link names a TLV record with one top-level field per firmware number (bit 15: must understand; bit 14: tied to the stock part). Edit only your own field; keep the others byte for byte.</td><td>design.md 2.4</td></tr>
-        <tr><td>project and OS ids</td><td>Each project carries a random 64-bit id (PID), MADE and LAST (firmware number, version) and USES (the firmwares whose data it holds).</td><td>design.md 2.5</td></tr>
-        <tr><td>identity</td><td><code>brand . name . version</code>, e.g. <code>Elektron . DN2 . 1.12</code>, <code>w0ts . Wishes . 0.69.6</code>; binary record <code>'MTID'</code>, 64 B (proposal).</td><td>spec/identity.md</td></tr>
-        <tr><td>open list</td><td><code>brand . name . min . max</code> per entry; a firmware opens a project only inside one entry. Binary <code>'MTOL'</code>, up to 16 entries of 48 B (proposal).</td><td>spec/identity.md</td></tr>
-        <tr><td>another firmware's project</td><td>No MUST fields: opened, the other data kept. MUST fields or another firmware's machine types: "OPEN READ-ONLY? Y/N".</td><td>design.md 2.6</td></tr>
+        <tr><td>1</td><td>Carry one MTFW descriptor made from your registry line: identity, own machine types, types run, open list, declared +Drive ranges.</td><td><a href="https://github.com/w0ts/multitone/blob/main/spec/identity.md">spec/identity.md</a> 3.4</td><td><span class="st e">BUILT · emulator</span></td><td><code>--registry</code></td></tr>
+        <tr><td>2</td><td>Write only stock's store (through stock's code), your line's ranges and the formats it implements. One sector, one owner. Only a format's owner changes its layout; a version you do not know: leave the range alone.</td><td><a href="https://github.com/w0ts/multitone/blob/main/spec/data-rule.md">spec/data-rule.md</a> 1, 2</td><td><span class="st e">BUILT · emulator</span></td><td><code>drive</code> (declared ranges)</td></tr>
+        <tr><td>3</td><td>Per-item data: the 14-byte link in the item's free place, the record in a DN2W cell. Edit only your own section and keep every other byte for byte; at most 488 B; section 3 alone is spelt as version 1.</td><td><a href="https://github.com/w0ts/multitone/blob/main/spec/envelope.md">spec/envelope.md</a> 2–4</td><td><span class="st e">BUILT · emulator</span></td><td><code>--drive</code>: cells</td></tr>
+        <tr><td>4</td><td>At every project save, stamp the settings' record (section 1): PID and MADE at the first stamped save, LAST and USES every save.</td><td><a href="https://github.com/w0ts/multitone/blob/main/spec/envelope.md">spec/envelope.md</a> 5</td><td><span class="st e">BUILT · emulator</span></td><td><code>--drive</code>: project stamps</td></tr>
+        <tr><td>5</td><td>Write the MTWS stamps (LAST, USES): a project slot's after stock's slot write, tied to its first sector; the working project's ahead of the power-off write, tied to the bank it fills.</td><td><a href="https://github.com/w0ts/multitone/blob/main/spec/envelope.md">spec/envelope.md</a> 6</td><td><span class="st e">BUILT · emulator</span></td><td><code>--drive</code>: <code>ws-stamp</code>, <code>stamp-sN</code></td></tr>
+        <tr><td>6</td><td>Compatible: no stamp (it counts as <code>Elektron . DN2 . 1.12</code>) or LAST inside your open list; no MUST section of a firmware you do not know; only machine types you run.</td><td><a href="https://github.com/w0ts/multitone/blob/main/spec/data-rule.md">spec/data-rule.md</a> 5.1</td><td><span class="st e">BUILT · emulator</span></td><td><code>compatible()</code> in <code>mtkit/mtdata.py</code></td></tr>
+        <tr><td>7</td><td>At power-on, before stock reads the working project: not compatible, hold it (nothing written over it) and ask <code>MADE WITH &lt;NAME&gt; &lt;VER&gt;</code> / <code>NEW PROJECT? NO: LOAD</code>, or, with unsaved changes, <code>&lt;NAME&gt; &lt;VER&gt;: UNSAVED</code> / <code>NEW LOSES IT. NO:LOAD</code>. YES: an empty project. NO: held until stock's LOAD or NEW succeeds.</td><td><a href="https://github.com/w0ts/multitone/blob/main/spec/data-rule.md">spec/data-rule.md</a> 5.2</td><td><span class="st e">BUILT · emulator</span></td><td>not on the file</td></tr>
+        <tr><td>8</td><td>Before a slot LOAD: not compatible, ask <code>MADE WITH &lt;NAME&gt; &lt;VER&gt;</code> / <code>OPEN READ-ONLY? Y/N</code>. YES opens it and refuses SAVE over its slot; NO does not open it.</td><td><a href="https://github.com/w0ts/multitone/blob/main/spec/data-rule.md">spec/data-rule.md</a> 5.3</td><td><span class="st e">BUILT · emulator</span></td><td>not on the file</td></tr>
+        <tr><td>9</td><td>No save question before a switch (a USB PICK, a pick in the PLAY list): rule 7 keeps the project.</td><td><a href="https://github.com/w0ts/multitone/blob/main/spec/data-rule.md">spec/data-rule.md</a> 5.4</td><td><span class="st e">BUILT · emulator</span></td><td>not on the file</td></tr>
+        <tr><td>10</td><td>Erase: ERASE MOD DATA your own formats and sections; ERASE ALL MOD DATA every registered range but stock's store and Multitone's root, stamps and slots; REMOVE FIRMWARE one slot, its header first. (Wishes: menu, link commands 70 and 71.)</td><td><a href="https://github.com/w0ts/multitone/blob/main/spec/data-rule.md">spec/data-rule.md</a> 4</td><td><span class="st e">BUILT · emulator</span></td><td>not on the file</td></tr>
+        <tr><td>11</td><td>STOP held at power-on: 1.12 + Multitone acts as plain 1.12: no stamp read or written, nothing asked.</td><td><a href="https://github.com/w0ts/multitone/blob/main/spec/data-rule.md">spec/data-rule.md</a> 5.5</td><td><span class="st b">BUILT · DN2</span></td><td>not on the file</td></tr>
       </tbody>
     </table></div>
-    <p class="note">(to confirm) the registry's +Drive lines predate Multitone's built range (<code>0x4D8000..0x5D7FFF</code>, inside what the stock line lists as the factory buffer); the stock machine-type count; who keeps the registry.</p>
+    <p class="note">Sources: Wishes repository, main: <code>csrc/mtdata/</code> (<code>record.c</code>, <code>stamp.c</code>, <code>boot.c</code>, <code>boot112.c</code>, <code>slotchk.c</code>, <code>slotchk112.c</code>: the C a member copies), <code>csrc/multitone/s1member.c</code> (1.12 + Multitone as a member), <code>csrc/sampler/eraseall.c</code>. Emulator: the stage-1 gate's <code>wsguard</code>, <code>slotchk</code> and <code>member</code> steps, Wishes' <code>erase</code> step.</p>
   </section>
 
   <section>
@@ -121,8 +127,26 @@ pre { overflow-x: auto; }
         <tr><td><code>slot-v2</code></td><td>a format v2 slot packs inside stage 1's bounds and unpacks back to the same bytes</td></tr>
         <tr><td><code>ram</code></td><td>no code chunk of a DNFW build loads into <code>0x47800000..0x47F10000</code> (INFO when the build has no DNFW area)</td></tr>
         <tr><td><code>stage1</code> (INFO)</td><td>says whether the file is a Multitone stage 1 (a lone kernel code chunk at <code>0x47F00000</code> starting <code>'MTKT'</code>): that one goes in the flash, not a slot</td></tr>
-        <tr><td><code>startup</code> (INFO)</td><td>with <code>--stock</code>: the start-up <code>0x400004E8..0x40000570</code> equals stock's, the platform loader's call at <code>0x4000053E</code> apart (needed for a chain without reset, <span class="st d">DESIGNED</span>)</td></tr>
+        <tr><td><code>startup</code> (INFO)</td><td>with <code>--stock</code>: the 596 bytes stage 1 compares (<code>0x4000045C</code>, <code>0x400004E8</code>, <code>0x40001992</code>, <code>0x40001C14</code>) equal stock's, at <code>0x4000053E</code> stock's calls or the platform loader's: the chain without the reset (<span class="st b">BUILT · DN2</span>)</td></tr>
         <tr><td><code>receiver</code> (INFO)</td><td>whether the 7D 03 header bytes are in the image (a hint, not a proof)</td></tr>
+        <tr><td><code>descriptor</code>, <code>line</code></td><td>with <code>--registry</code>: one MTFW descriptor that checks, its number's line, the same brand and name</td></tr>
+        <tr><td><code>types</code>, <code>types-line</code></td><td>its own types are its line's block; every type it runs is in some line's block</td></tr>
+        <tr><td><code>drive</code>, <code>line-ram</code></td><td>its declared +Drive ranges inside its line's or a format it implements; its CODE chunks inside its line's RAM</td></tr>
+        <tr><td><code>opens</code></td><td>its own identity is in its open list; every entry names a registry line, min ≤ max</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>Check a +Drive image</h3>
+    <pre>python3 conformance/check.py --drive IMAGE [--base SECTOR] [--all]</pre>
+    <p>IMAGE is a whole +Drive (sector n at byte n × 512), or a dump that starts at sector <code>--base</code>. It reads, never writes. Each record is PASS (valid), FAIL (invalid) or INFO (absent, or valid but no longer tied: it reads as unstamped).</p>
+    <div class="wrap"><table>
+      <thead><tr><th>check</th><th>what</th></tr></thead>
+      <tbody>
+        <tr><td><code>root</code></td><td>sector <code>0x4D8000</code>: <code>'MTRO'</code>, version, CRC; pick, pending, tries, route</td></tr>
+        <tr><td><code>fw-slot N</code></td><td>firmware slot N's header (v1, v2) and its payload's CRC-32</td></tr>
+        <tr><td><code>ws-stamp</code></td><td><code>0x4D8001</code>: the stamp checks, LAST and USES are right, its tie is the bank stock reads</td></tr>
+        <tr><td><code>stamp-sN</code></td><td><code>0x4D8002 + N</code>: the same, tied to project slot N's first sector</td></tr>
+        <tr><td><code>cell</code>, <code>cells</code></td><td>every DN2W cell: its check, h0 and h1, its place (at most 64 cells on), kind, spelling, the record's fields; in a project settings' record, the project stamp (PID, MADE, LAST, USES naming the record's sections). <code>--all</code> lists every valid cell.</td></tr>
       </tbody>
     </table></div>
 
@@ -132,7 +156,7 @@ PASS  site-U          OsUpgradeStart's job call at 0x4012681c: 4e b9 40 12 9c 56
 PASS  container-size  container 2,056,352 B; a slot takes up to 3,145,216 B
 PASS  slot-v2         format v2: 4,461,352 B (image 3,757,184 B, ranges 0x0+16,336, 0x14e348+687,448), unpacks back to the same bytes
 PASS  ram             10 CODE chunks, none inside Multitone's RAM 0x47800000..0x47F10000
-INFO  startup         start-up 0x400004E8..0x40000570 is stock's (the loader call apart): eligible for a chain without reset
+INFO  startup         start-up is stock's (the 596 bytes stage 1 compares; at 0x4000053E stock's calls or the platform loader's): eligible for the chain without the reset
 ...
 DN2wishes_v0.71.1-mts2_b7d31092_TEST.syx: every check passed</pre>
 
@@ -148,7 +172,7 @@ DN2wishes_v0.71.1-mts2_b7d31092_TEST.syx: every check passed</pre>
 
     <h3>The kit's own tests</h3>
     <pre>python3 -m unittest discover -s conformance/tests</pre>
-    <p>They check the kit against <code>docs/protocol-7d03.md</code> (frames, status, commands, stock 1.12's sizes and CRCs). File tests run when <code>DN2_OS112</code> (stock 1.12) and <code>MT_GUEST_SYX</code> (a guest build) are set, and skip otherwise. No firmware is in the repository.</p>
+    <p>They check the kit against <code>docs/protocol-7d03.md</code> (frames, status, commands, stock 1.12's sizes and CRCs) and its shared-data code (<code>mtkit/mtdata.py</code>: <code>compatible()</code>, the link, the stamps, the cells) against the cases of the kernel's C host tests. File tests run when <code>DN2_OS112</code> (stock 1.12) and <code>MT_GUEST_SYX</code> (a guest build) are set, and skip otherwise. No firmware is in the repository.</p>
   </section>
 </main>
 </body>

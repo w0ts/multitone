@@ -9,9 +9,10 @@ shown to the user.
 
 ## Status
 
-**Design, not built.** Nothing here has run on a unit or in an emulator. The design is in
-[docs/design.md](docs/design.md) (a copy of the study written in the Wishes repository, 2026-11-22). Its open
-questions Q1..Q8 are still open.
+Stage 1, "1.12 + Multitone", chains the picked firmware on the DN2 (with or without the reset), falls back after two
+failed boots, and STOP held gives plain 1.12 + Multitone (2026-11-25, 2026-11-26). The shared data rule is built
+and tested in the emulator gates: stamps, checks and questions in Wishes and stage 1, the erases in Wishes.
+`site/protocol.html` marks each rule. The design study: [docs/design.md](docs/design.md) (2026-11-22).
 
 ## What is in this repository
 
@@ -27,8 +28,8 @@ questions Q1..Q8 are still open.
 | `site/multitone-manager.js`, `site/manager/` | the device manager component |
 | `site/multitone-flash.js` | the flasher component: the Installer's flash (Multitone stage 1 only) and the manager's Firmwares tab (any .syx to a Multitone slot; no Flash) |
 | `site/multitone-midi.js` | the connection component: finds the Digitone II and connects by itself (eject, settings) |
-| `site/protocol.html` | Protocol: what a firmware must do to run as a Multitone guest, the shared data rule (designed), how to check a build |
-| `conformance/` | the conformance kit: `check.py` (a firmware file as a guest), `host.py` (a 7D 03 host against a fake DN2), its tests |
+| `site/protocol.html` | Protocol: what a firmware must do to run as a Multitone guest and to share projects and data (each rule marked built on the DN2 or in the emulator), how to check a build or a +Drive |
+| `conformance/` | the conformance kit: `check.py` (a firmware file as a guest; `--registry` against its line; `--drive` a +Drive image's root, slots, stamps and cells), `host.py` (a 7D 03 host against a fake DN2), `mtkit/mtdata.py` (the kernel's shared data in Python: `compatible()`, the link, the stamps, the cells), its tests |
 | `site/multitone-fw.js` | the firmware receiver's panel and protocol (the manager's Firmwares tab, the flasher's target (b)) |
 | `site/parts/wishes-samples.html` | Wishes' sample import, taken by `scripts/vendor_samples.py` (the Samples tab) |
 | `docs/protocol-7d03.md` | the 7D 03 protocol (frames, commands, slot formats v1 and v2) |

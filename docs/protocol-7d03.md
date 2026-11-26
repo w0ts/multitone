@@ -14,6 +14,7 @@ store a firmware in one of Multitone's slots on the +Drive, pick the slot stage 
   the Wishes side. **A change to the protocol is made here first**, then in both implementations.
 - The conformance kit (`conformance/`, Python): a fake receiver written from this document, to test a host
   (`conformance/host.py`); its tests read the `frames`, `status`, `commands` and `stock112` blocks below.
+  `conformance/check.py --drive IMAGE` reads the root and the slots (section 4) from a +Drive image.
 
 All numbers are big-endian (the ColdFire's own order): `u32` is 4 bytes, most significant first. Offsets are in bytes.
 

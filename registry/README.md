@@ -37,4 +37,5 @@ implements.
 
        python3 conformance/check.py BUILD.syx --registry registry/firmwares.txt
 
-   checks the build against your line (the descriptor, the types, every declared range, the RAM its code loads into).
+   checks the build against your line (the descriptor, the types and the types it runs, every declared range, the
+   RAM its code loads into, the open list: its own identity in it, every entry a registry line).

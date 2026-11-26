@@ -1,7 +1,7 @@
 // Projects tab: the 128 project slots on the +Drive. Download a project alone, or with its samples (a .wishesprj.zip:
 // the .dn2prj and wishes/: its list and its samples, read back over Wishes' sample link 8, samplesback.js); upload
 // one into a slot (its samples' list put back when the file carries it); delete one.
-import { el, section, download, pickFile, ask, askText, bytesText, statusLine, errorText } from "./ui.js";
+import { el, section, download, pickFile, ask, askText, bytesText, statusLine, errorText, multiSelect } from "./ui.js";
 import { projectSamples, readbackMissing } from "./samplesback.js";
 
 const SLOTS = 128;
@@ -10,6 +10,7 @@ export function mountProjects(panel, ctx) {
   const st = statusLine();
   const tbody = el("tbody");
   let projects = [];
+  const sel = multiSelect("Delete selected", () => deleteMany());   // several at once (the User, 2026-11-26)
 
   const reload = () => ctx.job("Reading the project slots", async () => {
     const device = await ctx.getDevice();
@@ -24,13 +25,14 @@ export function mountProjects(panel, ctx) {
       const slot = i + 1;
       const p = bySlot.get(slot);
       return el("tr", {},
+        el("td", {}, p && sel.box(slot)),
         el("td", { class: "slot" }, String(slot).padStart(3, "0")),
         el("td", {}, p ? p.name : el("span", { class: "note" }, "empty")),
         el("td", {},
           p && el("button", { class: "quiet sm", onclick: () => downloadOne(p, false) }, "Download"), " ",
           p && el("button", { class: "quiet sm", disabled: !!readbackMissing(ctx.link()), title: readbackMissing(ctx.link()) || null,
             onclick: () => downloadOne(p, true) }, "Download with samples"), " ",
-          el("button", { class: "quiet sm", onclick: () => uploadInto(slot, p) }, p ? "Replace…" : "Upload…"), " ",
+          !p && el("button", { class: "quiet sm", onclick: () => uploadInto(slot, p) }, "Upload…"), " ",
           p && el("button", { class: "quiet sm", onclick: () => deleteOne(p) }, "Delete")));
     }));
   }
@@ -68,6 +70,11 @@ export function mountProjects(panel, ctx) {
     await reloadQuiet();
   });
 
+  const deleteMany = () => ctx.job(`Deleting ${sel.chosen.size} projects`, async () => {
+    const device = await ctx.getDevice();
+    const list = projects.filter((p) => sel.chosen.has(p.index));
+    if (await ctx.dnx.deleteProjects(device, list)) { sel.clear(); await reloadQuiet(); }
+  });
   const deleteOne = (p) => ctx.job(`Deleting ${p.name}`, async () => {
     const device = await ctx.getDevice();
     if (await ctx.dnx.deleteProject(device, p)) await reloadQuiet();
@@ -82,9 +89,10 @@ export function mountProjects(panel, ctx) {
 
   panel.append(section(null,
     el("div", { class: "row" },
-      el("button", { onclick: reload }, "Read the slots")),
+      el("button", { onclick: reload }, "Read the slots"), sel.all, sel.none, sel.btn),
     st.node,
     el("div", { class: "scrollbox", style: "max-height:max(320px, calc(100vh - 240px))" },
-      el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "Slot"), el("th", {}, "Name"), el("th", {}, ""))), tbody))));
+      el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Slot"), el("th", {}, "Name"), el("th", {}, ""))), tbody))));
+  sel.bind(() => projects.map((p) => p.index), render);
   render();
 }

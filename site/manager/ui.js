@@ -80,3 +80,39 @@ export function statusLine() {
 export function errorText(e) {
   return e instanceof Error ? e.message : String(e);
 }
+
+/**
+ * Ticking several rows (the User, 2026-11-26): a checkbox a row, shift-click ticks or unticks the range from the last
+ * click, "Select all" / "Select none", and the action button shows the count. bind(order, refresh):
+ * order() -> the selectable ids in the shown order; refresh() redraws the rows (after a range or select-all).
+ */
+export function multiSelect(label, act) {
+  const chosen = new Set();
+  let last = null, order = () => [], refresh = () => {};
+  const btn = el("button", { class: "quiet", disabled: true, onclick: () => act([...chosen]) }, `${label} (0)…`);
+  const all = el("button", { class: "quiet" }, "Select all"), none = el("button", { class: "quiet" }, "Select none");
+  const sync = () => {
+    btn.disabled = !chosen.size;
+    btn.textContent = `${label} (${chosen.size})…`;
+    none.disabled = !chosen.size;
+  };
+  all.onclick = () => { order().forEach((i) => chosen.add(i)); last = null; refresh(); sync(); };
+  none.onclick = () => { chosen.clear(); last = null; refresh(); sync(); };
+  const box = (id) => el("input", {
+    type: "checkbox", "aria-label": "select", checked: chosen.has(id) || undefined,
+    onclick: (ev) => {
+      const on = ev.target.checked, ids = order();
+      if (ev.shiftKey && last !== null && ids.includes(last) && ids.includes(id)) {
+        const a = ids.indexOf(last), b = ids.indexOf(id);
+        for (const k of ids.slice(Math.min(a, b), Math.max(a, b) + 1)) { if (on) chosen.add(k); else chosen.delete(k); }
+        refresh();
+      } else if (on) chosen.add(id); else chosen.delete(id);
+      last = id; sync();
+    },
+  });
+  return {
+    chosen, btn, all, none, box, sync,
+    clear() { chosen.clear(); last = null; sync(); },
+    bind(o, r) { order = o; refresh = r; sync(); },
+  };
+}

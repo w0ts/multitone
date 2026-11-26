@@ -93,6 +93,19 @@ export async function deleteObjects(device, kind, bank, entries) {
   }
   return n;
 }
+/** several projects: ONE confirmation for all, then one delete request each; -> deleted count */
+export async function deleteProjects(device, projects) {
+  requireWriteEnabled();
+  const list = projects.map((p) => `${String(p.index).padStart(3, "0")} ${p.name}`);
+  if (!(await confirmHook([`Delete ${projects.length} projects on the instrument:`, ...list, "This cannot be undone on the instrument."]))) return 0;
+  let n = 0;
+  for (const p of projects) {
+    const id = reserveMessageIds(IDS_FOR.oneMessage);
+    await device.api.request(deleteRequest(id, projectPath(p.index)), id, 20_000);
+    n++;
+  }
+  return n;
+}
 export const deleteProject = (device, project) => deletePath(device, projectPath(project.index), `project ${project.index} ${project.name}`);
 
 // ---- presets and kits ------------------------------------------------------------------------

@@ -1,8 +1,9 @@
 # Firmware identity and the open list
 
-Status: **design, not built.** The text parts (identity, open list, the rules) are the User's decisions of
-2026-11-22 (`docs/design.md`, "Multitone identity and the projects a firmware opens"). The binary record at the end
-is a **proposal**, not agreed.
+Status: the text parts (identity, open list, the rules) are the User's decisions of 2026-11-22 (`docs/design.md`,
+"Multitone identity and the projects a firmware opens"). The binary forms (section 3) are the ones the kit reads
+(`conformance/mtkit/identity.py`) and the firmwares write (2026-11-25): **big-endian**, as every other word of
+Multitone on this CPU.
 
 ## 1. Identity: brand . name . version
 
@@ -16,9 +17,10 @@ Every firmware carries one identity:
 | name | the firmware's name under that brand | `DN2`, `Wishes`, `dn2mk2` |
 | version | dotted numbers, compared number by number (1.9 < 1.12) | `1.12`, `0.69.6` |
 
-Examples: `Elektron . DN2 . 1.12`, `w0ts . Wishes . 0.69.6`.
+Examples: `Elektron . DN2 . 1.12`, `w0ts . Wishes . 0.69.6`. The brand and name are the firmware's line in
+`registry/firmwares.txt`; its number comes with them.
 
-A project records the identity of the firmware that **saved** it.
+A project records the identity of the firmware that **saved** it (`spec/envelope.md`: LAST).
 
 ## 2. The open list: brand . name . min version . max version
 
@@ -27,8 +29,8 @@ Every firmware also carries the list of project formats it can open, one entry p
     brand . name . min version . max version
 
 A firmware opens a project only when the project's identity has the same brand and name as one entry and its version
-lies between that entry's min and max (both included). Otherwise the firmware does not open it and tells the user
-which firmware made it (brand, name, version).
+lies between that entry's min and max (both included). Otherwise the firmware does not open it as it is and tells the
+user which firmware made it (brand, name, version): `spec/data-rule.md` section 5 says what it asks.
 
 ### Examples
 
@@ -42,57 +44,78 @@ So Wishes 0.69.6 opens stock projects up to 1.12 and Wishes projects up to its o
 
 ### Stock firmware
 
-Stock firmware has no list of its own (it cannot read one). The kernel holds stock's list for it
-(`Elektron . DN2 . 1.0 . <the stock version>`).
+Stock 1.12 inside Multitone's stage 1 is a full member (the User, 2026-11-25): the kernel carries its identity
+(`Elektron . DN2 . 1.12`, number 0), its list (`Elektron . DN2 . 1.0 . 1.12`) and the machine types it runs (0..4).
+A project with no stamp counts as:
 
-A stock project carries no identity record. It counts as:
+    Elektron . DN2 . 1.12
 
-    Elektron . DN2 . <the OS version in the project's header>
+(a stamp is missing on every project saved by a firmware without the kernel: Elektron's own, an upstream build today).
 
-## 3. Proposed binary record (proposal, not agreed)
+## 3. The binary forms
 
-Fixed size, little-endian, versioned. Text fields are ASCII, padded with zero bytes, not necessarily zero-terminated
-when full. Versions are packed as four bytes `major.minor.patch.build` (unused parts 0), so a plain unsigned compare
-of the u32 orders them.
+Big-endian. Text fields are ASCII, padded with zero bytes, not zero-terminated when full; matching is byte for byte
+(case kept). A version is four bytes `major.minor.patch.build` (unused parts 0), so an unsigned compare of the u32
+orders them: `1.12` = `01 0C 00 00`, `0.69.6` = `00 45 06 00`.
 
-### 3.1 Identity record (64 bytes)
+### 3.1 The identity body (40 B), inside every record below
 
-| offset | size | field | notes |
-|---|---|---|---|
-| 0 | 4 | magic | `MTID` |
-| 4 | 2 | layout version | 1 |
-| 6 | 2 | record size | 64; a reader skips bytes past what it knows |
-| 8 | 2 | firmware number | from `registry/firmwares.txt` (0 = stock) |
-| 10 | 2 | flags | 0 for now |
-| 12 | 4 | version | packed, e.g. 1.12 = `01 0C 00 00`, 0.69.6 = `00 45 06 00` |
-| 16 | 16 | brand | `Elektron`, `w0ts` |
-| 32 | 16 | name | `DN2`, `Wishes` |
-| 48 | 12 | reserved | zero |
-| 60 | 4 | CRC-32 | over bytes 0..59 |
+| offset | size | field |
+|---|---|---|
+| 0 | 2 | firmware number (`registry/firmwares.txt`; 0 = stock) |
+| 2 | 2 | flags, 0 |
+| 4 | 4 | version |
+| 8 | 16 | brand |
+| 24 | 16 | name |
 
-### 3.2 Open-list entry (48 bytes)
+### 3.2 The identity record (64 B, `MTID`), where a record stands alone
 
-| offset | size | field | notes |
-|---|---|---|---|
-| 0 | 16 | brand | as in the identity record |
-| 16 | 16 | name | as in the identity record |
-| 32 | 4 | min version | packed |
-| 36 | 4 | max version | packed |
-| 40 | 8 | reserved | zero |
+| offset | size | field |
+|---|---|---|
+| 0 | 4 | `MTID` |
+| 4 | 2 | layout, 1 |
+| 6 | 2 | size, 64 |
+| 8 | 40 | the identity body |
+| 48 | 12 | zero |
+| 60 | 4 | CRC-32 over bytes 0..59 |
 
-### 3.3 Open list (header + entries)
+### 3.3 An open-list entry (48 B)
 
-| offset | size | field | notes |
-|---|---|---|---|
-| 0 | 4 | magic | `MTOL` |
-| 4 | 2 | layout version | 1 |
-| 6 | 2 | entry count | at most 16 |
-| 8 | 48 × count | entries | 3.2 |
-| end | 4 | CRC-32 | over everything before it |
+| offset | size | field |
+|---|---|---|
+| 0 | 16 | brand |
+| 16 | 16 | name |
+| 32 | 4 | min version |
+| 36 | 4 | max version |
+| 40 | 8 | zero |
 
-### 3.4 Rules for the binary form
+### 3.4 The MTFW descriptor: what a build says it is
 
-- A reader that finds a higher layout version reads the fields it knows and writes nothing.
-- Fields only grow at the end; a field is never reused for another meaning.
-- Matching is on brand and name byte for byte (case kept), then the packed version range.
-- Where the identity record sits in a project (the per-item envelope of `docs/design.md` 2.4/2.5) is not decided.
+Every member's build carries exactly one, anywhere in its unpacked MAIN OS (Wishes: a constant block in its C chunk).
+The kit finds it by its magic and its CRC (`conformance/check.py --registry`); the firmware reads its own at run time.
+
+| offset | size | field |
+|---|---|---|
+| 0 | 4 | `MTFW` |
+| 4 | 2 | layout, 1 |
+| 6 | 2 | size, all of it with the CRC |
+| 8 | 40 | the identity body (3.1) |
+| 48 | 1 | own machine types, first (0xFF: none) |
+| 49 | 1 | own machine types, last (0xFF: none) |
+| 50 | 2 | R, the declared ranges' count (at most 64) |
+| 52 | 16 | **types run**: one bit per machine type it has an engine for (type t: byte t / 8, bit 0x80 >> t % 8) |
+| 68 | 2 | O, the open list's count (at most 16) |
+| 70 | 2 | zero |
+| 72 | 48 × O | the open list (3.3) |
+| then | 20 × R | the declared +Drive ranges: s32 first, s32 last, u8 first's base, u8 last's base (0 a sector, 1 END, 2 CEIL: the value is then an offset from it), u16 zero, 8 B the format id (`registry/formats.txt`, or the line's own id) |
+| end | 4 | CRC-32 over everything before it |
+
+"Types run" is what decides whether a project's sounds can play here (`spec/data-rule.md` 5.1): a firmware may run
+engines of another line's block under that line's numbers (Wishes runs upstream's).
+
+### 3.5 Rules
+
+- A reader that finds a higher layout reads what it knows and writes nothing.
+- Fields only grow at the end; a field is never given another meaning.
+- The descriptor is made by the build from the firmware's registry line, never by hand; the kit checks it against
+  the line.

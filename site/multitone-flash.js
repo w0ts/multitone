@@ -402,7 +402,7 @@
  <button type="button" data-r="choose">Choose…</button><small data-r="fname">not chosen</small><input type="file" accept=".syx" data-r="file"></label>
 <p class="note mfl-check" data-r="check"></p>
 <div class="row"><button type="button" class="quiet" data-r="connect">Connect to the Digitone II</button><span class="tag" data-r="dev">not connected</span><span class="tag" data-r="mt"></span></div>
-<div class="mfl-targets" role="radiogroup" aria-label="Target">
+<div class="mfl-targets" role="radiogroup" aria-label="Target" data-r="targets">
  <label class="check" data-r="tFlashBox"><input type="radio" name="mfl-target" value="flash" data-r="tFlash" checked> <b>Flash</b></label>
  <label class="check" data-r="tDriveBox"><input type="radio" name="mfl-target" value="drive" data-r="tDrive"> <b>Send to the +Drive</b></label>
 </div>
@@ -456,6 +456,9 @@
     if (!driveOffered) r("tDriveBox").hidden = true;
     const flashOffered = flags.flash !== false;           // false: no Flash target (the manager's Firmwares tab)
     if (!flashOffered) r("tFlashBox").hidden = true;
+    // the manager's Firmwares tab (no Flash target): only the slot panel shows, with its own Install box; the
+    // flasher's file box and target choice would repeat it (the User, 2026-11-26)
+    if (!flashOffered) { r("filebox").hidden = true; r("check").hidden = true; r("targets").hidden = true; }
 
     async function access() {
       if (S.access) return S.access;

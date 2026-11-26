@@ -22,6 +22,7 @@
 .mcon button.mc-main[aria-pressed="true"] { color: #000; background: var(--accent); border-color: var(--accent); }
 .mcon .mc-main .eject { display: none; } .mcon .mc-main[aria-pressed="true"] .eject { display: inline; } .mcon .mc-main[aria-pressed="true"] .plug { display: none; }
 .mcon .mc-state { font-size: 12px; color: var(--dim); white-space: nowrap; } .mcon .mc-state.bad { color: var(--err); }
+.mc-pop label { display: flex; gap: var(--sp-2); align-items: center; margin: 0 0 var(--sp-2); }
 .mc-pop { padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--panel, var(--bg)); color: var(--ink, var(--text)); }`;
 
   let count = 0;
@@ -36,11 +37,12 @@
     el.classList.add("mcon");
     el.innerHTML = `<button type="button" class="mc-main" aria-pressed="false" aria-label="Connect"><span class="plug">${ICON.plug}</span><span class="eject">${ICON.eject}</span></button>`
       + `<button type="button" class="mc-gear" aria-label="Settings" popovertarget="${id}">${ICON.gear}</button><span class="mc-state"></span>`
-      + `<div id="${id}" class="mc-pop" popover><label class="mc-ports" hidden>MIDI port <select></select></label></div>`;
+      + `<div id="${id}" class="mc-pop" popover><label class="mc-ports">MIDI port <select></select></label>`
+      + `<label class="mc-auto"><input type="checkbox"> Connect automatically</label></div>`;
     const btn = el.querySelector(".mc-main"), state = el.querySelector(".mc-state"), sel = el.querySelector(".mc-pop select"), box = el.querySelector(".mc-ports");
     const S = { access: null, input: null, output: null, listeners: [], auto: true };
     try { S.auto = win.localStorage.getItem(key) !== "0"; } catch (_) { S.auto = true; }
-    const setAuto = (on) => { S.auto = on; try { win.localStorage.setItem(key, on ? "1" : "0"); } catch (_) { /* not remembered */ } };
+    const setAuto = (on) => { S.auto = on; const a = el.querySelector(".mc-auto input"); if (a) a.checked = on; try { win.localStorage.setItem(key, on ? "1" : "0"); } catch (_) { /* not remembered */ } };
     const say = (t, bad) => { state.textContent = t || ""; state.className = "mc-state" + (bad ? " bad" : ""); };
     const emit = () => { const s = { connected: !!S.input, input: S.input, output: S.output, access: S.access }; S.listeners.forEach((f) => { try { f(s); } catch (_) { /* a listener's own fault */ } }); };
     const paint = () => { btn.setAttribute("aria-pressed", String(!!S.input)); btn.setAttribute("aria-label", S.input ? "Disconnect" : "Connect"); };
@@ -53,7 +55,9 @@
         .map((input) => ({ input, output: outs.find((o) => o.name === input.name) })).filter((p) => p.output);
     }
     function fillChoice(list) {
-      box.hidden = list.length < 2;
+      box.hidden = false;                       // always shown (the User, 2026-11-26: an empty popover looked dead)
+      if (!list.length) { sel.innerHTML = '<option value="">no Digitone II found</option>'; sel.disabled = true; return null; }
+      sel.disabled = list.length < 2;
       sel.innerHTML = list.map((p, i) => `<option value="${i}">${String(p.input.name).replace(/[<&]/g, "")}</option>`).join("");
       let want = null;
       try { want = win.localStorage.getItem(portKey); } catch (_) { want = null; }
@@ -97,6 +101,9 @@
     async function connect() { setAuto(true); try { await access(); } catch (_) { return false; } return attach(); }
     function disconnect() { setAuto(false); drop(""); }
     btn.addEventListener("click", () => { if (S.input) disconnect(); else connect(); });
+    const auto = el.querySelector(".mc-auto input");
+    auto.checked = S.auto;
+    auto.addEventListener("change", () => { setAuto(auto.checked); if (auto.checked) connect(); });
     sel.addEventListener("change", async () => {
       const p = pairs()[+sel.value];
       if (!p) return;

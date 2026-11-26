@@ -574,7 +574,7 @@
 @media (max-width: 560px) { .mtp .mtp-bar { grid-template-columns: 1fr; } .mtp .mtp-fig { grid-column: 1; } .mtp .mtp-info { grid-template-columns: 1fr; } }`;
   const HTML = `
 <dl class="mtp-info" data-r="info"></dl>
-<div class="row"><button type="button" data-r="refresh">Refresh</button><button type="button" data-r="none">Pick none…</button><span class="pill" data-r="state"></span></div>
+<div class="row"><button type="button" data-r="refresh">Refresh</button><button type="button" data-r="none">Select none…</button><span class="pill" data-r="state"></span></div>
 <div class="mtp-wrap"><table><thead><tr><th>slot</th><th>name</th><th>size</th><th>CRC-32</th><th></th></tr></thead><tbody data-r="slots"></tbody></table></div>
 <h3>Install a firmware</h3>
 <label class="mtp-file"><span><b>Firmware</b> <span class="mono">.syx</span></span>
@@ -656,7 +656,7 @@
       if (!i) { el("info").innerHTML = ""; return; }
       const row = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
       el("info").innerHTML =
-        row("picked", !i.pick ? "none: 1.12 + Multitone starts (stage 1 itself)"
+        row("selected", !i.pick ? "none: 1.12 + Multitone starts (stage 1 itself)"
           : esc(label(i.pick)) + (S.slots.length === C.LAST && !(slotOf(i.pick) || {}).used ? ": not valid, 1.12 + Multitone starts" : ""))
         + row("last boots", (i.pending ? "booted by stage 1, no healthy report yet" : "none waiting for a healthy report") + `; ${i.tries} of ${C.TRIES_MAX} tries`)
         + row("this firmware", i.bootedAsGuest ? "booted by Multitone from a slot" : "started from the flash")
@@ -666,9 +666,9 @@
       const pick = S.info ? S.info.pick : 0;
       const rows = S.slots.filter((s) => !s.empty).map((s) => {
         const name = s.used ? esc(s.name || "(no name)") : (s.error ? `not read: ${esc(s.error)}` : "not valid (an unfinished install, or damaged)");
-        const pk = s.slot === pick ? ' <span class="pill ok">picked</span>' : "";
-        const acts = `<div class="row">${s.used ? `<button type="button" data-pick="${s.slot}">Pick…</button>` : ""}`
-          + (s.error ? "" : `<button type="button" data-forget="${s.slot}">Forget…</button>`) + "</div>";
+        const pk = s.slot === pick ? ' <span class="pill ok">selected</span>' : "";
+        const acts = `<div class="row">${s.used ? `<button type="button" data-pick="${s.slot}">Select…</button>` : ""}`
+          + (s.error ? "" : `<button type="button" data-forget="${s.slot}">Delete…</button>`) + "</div>";
         return `<tr class="${s.slot === pick ? "mtp-picked" : ""}"><td>${s.slot}${pk}</td><td class="mtp-name">${name}</td>`
           + `<td class="mono">${s.used ? fmt(s.len) + " B" : ""}</td><td class="mono">${s.used ? hex8(s.crc) : ""}</td><td>${acts}</td></tr>`;
       });
@@ -749,30 +749,30 @@
     async function pickSlot(n) {
       const s = slotOf(n);
       if (!s || !s.used) return;
-      if (!ask(`Pick slot ${n} (${s.name || "no name"}) for Multitone to boot?\n\nAt the next power-on with no key held, stage 1 boots this firmware. Pending and tries go back to 0.`)) return;
+      if (!ask(`Select slot ${n} (${s.name || "no name"}) for Multitone to boot?\n\nAt the next power-on with no key held, stage 1 boots this firmware. Pending and tries go back to 0.`)) return;
       await run(async () => {
-        try { S.info = await mgr.pick(n); msg("ok", `Slot ${n} is picked: stage 1 boots it at the next power-on.`); log(`PICK ${n}: done`); }
-        catch (e) { msg("bad", "Not picked: " + fail(e, "PICK")); }
+        try { S.info = await mgr.pick(n); msg("ok", `Slot ${n} is selected: stage 1 boots it at the next power-on.`); log(`PICK ${n}: done`); }
+        catch (e) { msg("bad", "Not selected: " + fail(e, "PICK")); }
       });
     }
     el("none").onclick = async () => {
-      if (!ask("Pick none?\n\nAt the next power-on, stage 1 boots nothing from the +Drive: 1.12 + Multitone starts. The slots stay as they are.")) return;
+      if (!ask("Select none?\n\nAt the next power-on, stage 1 boots nothing from the +Drive: 1.12 + Multitone starts. The slots stay as they are.")) return;
       await run(async () => {
-        try { S.info = await mgr.pick(0); msg("ok", "Nothing is picked: 1.12 + Multitone starts at the next power-on."); log("PICK 0: done"); }
+        try { S.info = await mgr.pick(0); msg("ok", "Nothing is selected: 1.12 + Multitone starts at the next power-on."); log("PICK 0: done"); }
         catch (e) { msg("bad", "Not changed: " + fail(e, "PICK 0")); }
       });
     };
     async function forgetSlot(n) {
       const s = slotOf(n), picked = S.info && S.info.pick === n;
-      if (!ask(`Forget slot ${n}${s && s.used ? ` (${s.name || "no name"})` : ""}?\n\nIts header is zeroed: Multitone no longer boots it, and the slot counts as empty.`
-        + (picked ? " It is the picked slot: nothing is picked afterwards (1.12 + Multitone at the next power-on)." : ""))) return;
+      if (!ask(`Delete slot ${n}${s && s.used ? ` (${s.name || "no name"})` : ""}?\n\nIts header is zeroed: Multitone no longer boots it, and the slot counts as empty.`
+        + (picked ? " It is the selected slot: nothing is selected afterwards (1.12 + Multitone at the next power-on)." : ""))) return;
       await run(async () => {
         try {
           S.info = await mgr.forget(n);
           const fresh = await mgr.slot(n);
           S.slots = S.slots.map((x) => x.slot === n ? fresh : x);
-          msg("ok", `Slot ${n} is forgotten.`); log(`FORGET ${n}: done`);
-        } catch (e) { msg("bad", "Not forgotten: " + fail(e, "FORGET")); }
+          msg("ok", `Slot ${n} is deleted.`); log(`FORGET ${n}: done`);
+        } catch (e) { msg("bad", "Not deleted: " + fail(e, "FORGET")); }
       });
     }
 
@@ -811,7 +811,7 @@
       const s = slotOf(n), picked = S.info && S.info.pick === n;
       if (!ask(`Store ${name || "(no name)"} (${fmt(fw.len)} B${S.known ? "" : ", UNCHECKED file"}) in slot ${n}?`
         + (s && s.used ? `\n\nSlot ${n} holds ${s.name || "a firmware with no name"}: it is replaced (gone even if the install fails).` : "")
-        + (picked ? `\n\nSlot ${n} is the picked one: after the install stage 1 boots this new firmware at power-on.` : "")
+        + (picked ? `\n\nSlot ${n} is the selected one: after the install stage 1 boots this new firmware at power-on.` : "")
         + "\n\nThe flash is not written.")) return;
       await run(async () => {
         msg("", ""); progress(0, fw.len);
@@ -824,7 +824,7 @@
           el("istate").className = "pill ok"; el("istate").textContent = "stored";
           S.chosen = 0;                                  // the next install defaults to an empty slot again
           msg("ok", `Slot ${n} holds ${esc(name || "(no name)")}: ${fmt(r.len)} B, read back by the DN2 with CRC-32 ${hex8(r.readBack)} (sent ${hex8(r.crc)}), in ${((Date.now() - t0) / 1000).toFixed(0)} s.`
-            + (picked ? " It is the picked slot." : " Pick it to boot it."));
+            + (picked ? " It is the selected slot." : " Select it to boot it."));
         } catch (e) {
           el("istate").className = "pill bad"; el("istate").textContent = e.code === "unknown" ? "not known" : "not stored";
           msg("bad", e.code === "unknown" ? esc(e.message)

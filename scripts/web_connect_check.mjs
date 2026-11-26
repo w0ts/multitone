@@ -56,7 +56,7 @@ try {
   const order = await b.evaluate("[...document.querySelector('.mbar').children].map((c) => c.className || c.tagName).join(' | ')");
   check("one row: the connection and the (?) left, the tabs on the right", /^mconn mcon \| quiet mhelp \| spacer \| mtabs$/.test(order), order);
   check("no Connect button, no port selects shown", await b.evaluate("!document.querySelector('#connectBtn')?.offsetParent && !document.querySelector('#outSel')?.offsetParent"));
-  check("one Digitone II: no port choice", await b.evaluate("document.querySelector('.mc-ports').hidden"));
+  check("one Digitone II: its port shown, no choice", await b.evaluate("!document.querySelector('.mc-ports').hidden && document.querySelector('.mc-ports select').disabled"));
 
   await load({ perm: "granted", pairs: [] });
   check("no port yet: waiting, not connected", await b.waitFor(`!(${pressed}) && document.querySelector('.mc-state').textContent === 'waiting'`, 3000));
@@ -75,7 +75,7 @@ try {
   check("the icon again: connected, automatic on", await b.waitFor(`${pressed} && localStorage.getItem('multitone.midi.auto') === '1'`, 3000));
 
   await load({ perm: "granted", pairs: ["Digitone II", "Digitone II 2"] });
-  check("two Digitone IIs: the port choice, with both", await b.waitFor("!document.querySelector('.mc-ports').hidden && document.querySelectorAll('.mc-ports option').length === 2", 3000));
+  check("two Digitone IIs: the port choice, with both", await b.waitFor("!document.querySelector('.mc-ports select').disabled && document.querySelectorAll('.mc-ports option').length === 2", 3000));
 
   await load({ perm: "prompt", pairs: ["Digitone II"] });
   check("no permission yet: nothing asked at load", await b.evaluate(`new Promise((r) => setTimeout(() => r(!(${pressed}) && window.__midi.requests === 0), 800))`));

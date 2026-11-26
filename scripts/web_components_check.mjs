@@ -70,11 +70,11 @@ const FAKE_DN2 = `(mode) => {
 let b = null;
 try {
   b = await openChrome(chrome);
-  // the Manager's Firmwares tab: the shared flasher, with a file picker and both targets
+  // the Manager's Firmwares tab: the shared flasher showing only the slot panel (its own Install box), no file box, no targets
   await b.navigate(base + "manager.html");
   await b.click(".mtab[data-panel=firmware]");
-  check("manager.html: the Firmwares tab is the shared flasher (pick a .syx; Send to the +Drive; no Flash)", await b.waitFor(
-    "!!document.querySelector('#mtPanel.mfl') && !document.querySelector('#mtPanel [data-r=filebox]').hidden && !document.querySelector('#mtPanel [data-r=tDriveBox]').hidden && document.querySelector('#mtPanel [data-r=tFlashBox]').hidden", 4000));
+  check("manager.html: the Firmwares tab is the slot panel alone (no file box, no target choice, no Flash)", await b.waitFor(
+    "!!document.querySelector('#mtPanel.mfl') && document.querySelector('#mtPanel [data-r=filebox]').hidden && document.querySelector('#mtPanel [data-r=targets]').hidden && document.querySelector('#mtPanel [data-r=tFlashBox]').hidden", 4000));
   check("no global header inside the component", await b.evaluate("!document.querySelector('#mtPanel header, #mtPanel nav')"));
 
   // setImage on a mount of its own (no MIDI asked: nothing connects)

@@ -61,7 +61,11 @@ export function localPane({ key, ext, dragType, onChange = () => {}, say = () =>
   }
   async function pick() {
     let h;
-    try { h = await window.showDirectoryPicker({ id: `multitone-${key}`, ...MODE }); }
+    // the picker opens where this type's folder last was (the User, 2026-11-26: "remember the folder i last picked,
+    // per type"): the remembered folder itself when there is one, else Chrome's memory for this id
+    let start = dir || remembered;
+    if (!start) { try { start = await idb("readonly", (s) => s.get(key)); } catch (_) { start = null; } }
+    try { h = await window.showDirectoryPicker({ id: `multitone-${key}`, ...MODE, ...(start ? { startIn: start } : {}) }); }
     catch (e) { if (e?.name !== "AbortError") say(`Folder: ${errorText(e)}`, "bad"); return; }
     try { await idb("readwrite", (s) => s.put(h, key)); } catch (_) { /* not remembered: works for this visit */ }
     await open(h);

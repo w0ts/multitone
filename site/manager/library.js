@@ -26,7 +26,7 @@ async function names() {
 }
 const EXT = { preset: ".dn2pst", kit: ".dn2kit" };
 // the two-pane browser (the computer | the DN2): Presets first (the User, 2026-11-26); Kits next
-const PANES = new Set(["preset"]);
+const PANES = new Set(["preset", "kit"]);
 const DRAG = { local: "application/x-multitone-local", device: "application/x-multitone-device" };
 
 export function mountLibrary(panel, ctx, kind) {

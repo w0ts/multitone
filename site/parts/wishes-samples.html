@@ -1,4 +1,4 @@
-<!-- Wishes' Sample import page (github.com/w0ts/dn2-wishes tools/web/index.html), commit 555ede2d: its style
+<!-- Wishes' Sample import page (github.com/w0ts/dn2-wishes tools/web/index.html), commit 895a6f36: its style
      and its marked parts, taken by scripts/vendor_samples.py. Do not edit here: change Wishes, then take it again. -->
 <style>
 /* shared:style (scripts/make_multitone.py takes this block into multitone.html) */
@@ -1031,6 +1031,23 @@ if (typeof module !== "undefined") module.exports = DN2;
                                            : into || (it.folder || "INCOMING").toUpperCase(),
                               bytes: 2 * it.w.frames.length, st: "waiting" }));
     const made = new Map(), capped = new Set();
+    /* 2026-11-26 (the User: "i have 128 folders and zero samples"): folders left empty (an earlier send that failed,
+     * samples deleted) still count. When the library is full, every empty folder goes first, deepest first: the
+     * instrument's DROP refuses a folder that still holds a sample or a folder (lib.c smp_lib_folder_drop) */
+    let swept = false;
+    async function dropEmptyFolders() {
+      const nf = (dev.lib && dev.lib.nf) || 64;
+      let freed = 0, again = true;
+      while (again) {
+        again = false;
+        for (let f = nf - 1; f >= 2; f--) {
+          const r = await call(C.LIB.DROP, [f], 10000, 1).catch(() => null);
+          if (r) { freed++; again = true; }
+        }
+      }
+      log(`${freed} empty folder${freed === 1 ? "" : "s"} removed to make room`);
+      return freed;
+    }
     async function folderFor(it) {
       let at = libAt == null ? -1 : libAt, key = String(at);
       for (const lv of levelsOf(it)) {
@@ -1038,7 +1055,11 @@ if (typeof module !== "undefined") module.exports = DN2;
         if (!made.has(key)) {
           // the instrument answers a folder it cannot make with status 1 (call() rejects it as
           // "command 30: refused"): almost always the library's 64 folders (every level counts)
-          const p = (await call(C.LIB.FOLDER_IN, [at < 0 ? 0xFF : at, ...folderBytes(lv)], 10000).catch(e => {
+          const make = () => call(C.LIB.FOLDER_IN, [at < 0 ? 0xFF : at, ...folderBytes(lv)], 10000);
+          const p = (await make().catch(async e => {
+            if (/refused/.test(e.message) && !swept) { swept = true; if (await dropEmptyFolders()) return make(); }
+            throw e;
+          }).catch(e => {
             throw new Error(/refused/.test(e.message) ? `folder ${lv}: the +Drive library has no room for another folder (${(dev.lib && dev.lib.nf) || 64} at most, every level counts): delete or merge some folders in the browser, then send again` : e.message); })).payload;
           if (p[0] === 0xFF) throw new Error(`folder ${lv}: refused (${(dev.lib && dev.lib.nf) || 64} folders at most)`);
           if (p[1] & 2 && !capped.has(at)) { capped.add(at); log(`${it.folder}: deeper than ${C.LIB_DEPTH} levels; the rest go into ${libFolder(p[0]) || "the sixth level"}`); }
@@ -1156,7 +1177,7 @@ if (typeof module !== "undefined") module.exports = DN2;
 
   /* -- wiring -- */
   $("connectBtn").onclick = connect;
-  /* the manager's modules (tools/web/manager/) reach the sample link through this, never through the port itself */
+  /* the manager's modules (site/manager/) reach the sample link through this, never through the port itself */
   window.WishesLink = {
     call: (cmd, payload, timeout, tries) => call(cmd, payload, timeout, tries),
     get dev() { return dev; },
@@ -1232,7 +1253,7 @@ if (typeof module !== "undefined") module.exports = DN2;
     }
     busy = false; refresh();
   }
-  /* v0.39: ERASE MOD DATA (link commands 28 ERASE, 29 its status; docs/erase-mod-data.md) */
+  /* v0.39: ERASE MOD DATA (link commands 28 ERASE, 29 its status; docs/design/system/erase-mod-data.md) */
   const ERASE_WHY = ["", "refused (outside the mod's regions)", "the card's erase failed 5 times", "a read failed 5 times", "a sector did not erase", "the +Drive is not ready", "the card stayed busy"];
   async function runErase() {
     if (busy || !dev) return;

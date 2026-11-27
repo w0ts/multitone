@@ -135,8 +135,11 @@ def check_root(d: Drive) -> list[Result]:
     if M.be32(r, 4) != 1 or M.be32(r, 28) != M.crc32(r[:28]):
         return [Result(FAIL, "root", "'MTRO' but its version or CRC-32 does not check: stage 1 reads it as pick 0")]
     pick, pending, tries, why, flags = (M.be32(r, 8 + 4 * k) for k in range(5))
-    route = "without the reset" if flags & 1 else "with the reset"
-    return [Result(PASS, "root", f"pick {pick}, pending {pending}, tries {tries}, last_why {why}, route {route}")]
+    out = [Result(PASS, "root", f"pick {pick}, pending {pending}, tries {tries}, last_why {why}")]
+    if flags & 1:
+        out.append(Result(INFO, "root", "flags bit 0 set (the route without the reset, withdrawn 2026-11-27: an "
+                                        "older build wrote it; stage 1 ignores it, ROUTE 0 clears it)"))
+    return out
 
 
 def check_fw_slots(d: Drive) -> list[Result]:

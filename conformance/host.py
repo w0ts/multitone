@@ -7,8 +7,8 @@
     python3 conformance/host.py serve [--no-drive]
         A fake DN2 on stdin/stdout: one request a line (hex), one reply a line (hex; an empty line: no reply).
     python3 conformance/host.py demo FIRMWARE.syx [--capture OUT.syx]
-        The kit's reference host installs FIRMWARE in formats v1 and v2, picks it, forgets it and sets the route
-        (ROUTE 1, then 0), against the fake;
+        The kit's reference host installs FIRMWARE in formats v1 and v2, picks it, forgets it and sets the reset route
+        (ROUTE 0; ROUTE 1, the route without the reset, must be refused: withdrawn 2026-11-27), against the fake;
         --capture writes what it sent: a capture that passes 'replay', to compare with your own.
 
 Exit 0 when nothing failed, 1 when a check failed, 2 when a file cannot be read.
@@ -72,11 +72,14 @@ def cmd_demo(a: argparse.Namespace) -> int:
         print(f"PASS  install   slot {n}: format v{h.version}, {h.length:,} B, '{h.name}'")
     print(f"{'PASS' if host.pick(2) == 0 else 'FAIL'}  pick      slot 2 picked (INFO pick {host.info()['pick']})")
     print(f"{'PASS' if host.forget(2) == 0 else 'FAIL'}  forget    slot 2 forgotten (INFO pick {host.info()['pick']})")
-    for nobs in (True, False):
-        st, flags = host.route(nobs), host.info()["root_flags"]
-        ok = st == 0 and flags & 1 == int(nobs)
-        print(f"{'PASS' if ok else 'FAIL'}  route     {'without the reset' if nobs else 'the reset route'} "
-              f"(INFO root flags {flags:#x})")
+    other = Host(FakeDN2().handle)          # (a second fake: ROUTE 1 is not in the capture, which must replay clean)
+    st, flags = other.route(1), other.info()["root_flags"]
+    ok = st == 1 and flags == 0
+    print(f"{'PASS' if ok else 'FAIL'}  route     ROUTE 1 (without the reset, withdrawn 2026-11-27) refused, "
+          f"status {st}, INFO root flags {flags:#x}")
+    st, flags = host.route(0), host.info()["root_flags"]
+    ok = st == 0 and flags == 0
+    print(f"{'PASS' if ok else 'FAIL'}  route     ROUTE 0 (the reset route) status {st}, INFO root flags {flags:#x}")
     print(f"INFO  sent      {len(sent)} requests")
     if a.capture:
         a.capture.write_bytes(b"".join(sent))

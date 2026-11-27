@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 from . import proto as P
 from . import slot as sl
+from .bootcheck import decide
 from .syx import be32, crc32
 
 DRV_BASE, DRV_PART, DRV_END = 0x4D8000, 0x4000, 0x5D8000
@@ -39,7 +40,7 @@ class Root:
     pending: int = 0
     tries: int = 0
     last_why: int = 0
-    flags: int = 0                          # bit 0 MT1_ROOT_NOBS (ROUTE); every writer keeps it as it read it
+    flags: int = 0                          # bit 0 MT1_ROOT_NOBS, withdrawn: only an older build wrote it; ROUTE 0 clears it
 
 
 @dataclass
@@ -50,6 +51,8 @@ class FakeDN2:
     fail_sectors: set[int] = field(default_factory=set)     # writes to these sectors fail (status 3)
     sectors: dict[int, bytes] = field(default_factory=dict)
     rx: Install | None = None
+    remote_control: bool = False            # Wishes' REMOTE CONTROL setting (RESTART is refused while it is off or unset)
+    restarts: int = 0                       # RESTARTs accepted (the DN2 would restart 200 ms later)
 
     # -- the +Drive --
     def read(self, sector: int) -> bytes:
@@ -85,6 +88,16 @@ class FakeDN2:
         first = slot_sector(n) + 1
         return b"".join(self.read(first + k) for k in range((length + 511) // 512))[:length]
 
+    def boot(self) -> int:
+        """stage 1's power-on, as the kit models it (bootcheck.decide): the slot it boots; 0 is stock 1.12 +
+        Multitone. A pick with its tries used up falls back and writes nothing. A pick still allowed is booted, and
+        the root counts the boot (pending 1, tries + 1), inside Multitone's range like every write of the fake."""
+        rt = self.root()
+        d = decide(rt.pick, rt.tries)
+        if rt.pick and not d.falls_back:
+            self.put_root(Root(rt.pick, 1, rt.tries + 1, rt.last_why, rt.flags))
+        return d.slot
+
     # -- the messages --
     def handle(self, msg: bytes) -> bytes | None:
         b = P.parse_request(msg)
@@ -99,10 +112,12 @@ class FakeDN2:
     def _dispatch(self, cmd: int, a: bytes) -> tuple[int, bytes]:
         if cmd == P.INFO:
             return P.OK, self._info()
-        if (cmd == P.BEGIN2 and self.proto < 2) or (cmd == P.ROUTE and self.proto < P.ROUTE_MIN):
+        if (cmd == P.BEGIN2 and self.proto < 2) or (cmd in (P.ROUTE, P.RESTART) and self.proto < P.ROUTE_MIN):
             return P.UNKNOWN, b""
         if cmd == P.ROUTE:
             return self._route(a), b""
+        if cmd == P.RESTART:
+            return self._restart(), b""
         if cmd in (P.BEGIN, P.BEGIN2):
             return self._begin(a, cmd == P.BEGIN2), b""
         if cmd == P.WRITE:
@@ -126,13 +141,22 @@ class FakeDN2:
         return b"".join(P.u32(w) for w in words[:count])
 
     def _route(self, a: bytes) -> int:
-        """ROUTE: the root's flags bit 0 from the argument's bit 0, every other field kept (a root that does not
-        read valid is written as a fresh one, nothing picked)"""
-        if len(a) < 4:
+        """ROUTE (docs/protocol-7d03.md 2.6): refused (1) with bit 0 set, the route without the reset being
+        withdrawn (2026-11-27), nothing written; ROUTE 0 clears the bit on a root an older build wrote, every other
+        field kept (a root that does not read valid is written as a fresh one, nothing picked)"""
+        if len(a) < 4 or be32(a, 0) & P.ROOT_NOBS:
             return P.REFUSED
         rt = self.root()
-        flags = (rt.flags & ~P.ROOT_NOBS) | (be32(a, 0) & P.ROOT_NOBS)
-        return P.OK if self.put_root(Root(rt.pick, rt.pending, rt.tries, rt.last_why, flags)) else P.DRIVE_ERROR
+        return P.OK if self.put_root(Root(rt.pick, rt.pending, rt.tries, rt.last_why, rt.flags & ~P.ROOT_NOBS)) \
+            else P.DRIVE_ERROR
+
+    def _restart(self) -> int:
+        """RESTART (2.7): refused (1) while REMOTE CONTROL is off or unset, or while an install is open; else status
+        0 and the DN2 restarts 200 ms later (here: counted)"""
+        if not self.remote_control or self.rx is not None:
+            return P.REFUSED
+        self.restarts += 1
+        return P.OK
 
     def _begin(self, a: bytes, v2: bool) -> int:
         self.rx = None

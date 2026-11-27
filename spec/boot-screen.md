@@ -27,7 +27,9 @@ What is still drawn, and by whom:
 | route | before the firmware's own start-up | what the firmware shows |
 |---|---|---|
 | the reset route (the kernel's soft reset) | the bootstrap's boot screen (section 2: a fixed image and the OS version, drawn at every boot before MAIN OS starts; it cannot be changed) | the bar again from its decision point, then the UI |
-| the no-reset route (the jump without the reset, `docs/design.md` 1.7) | none: the bootstrap does not run, stage 1's frame stays | the bar on stage 1's frame, then the UI |
+| ~~the no-reset route~~ (the jump without the reset): **WITHDRAWN 2026-11-27**, `spec/boot-rule.md`: a firmware always boots through the reset. | history only: none, the bootstrap did not run, stage 1's frame stayed | history only: the bar on stage 1's frame, then the UI |
+
+The reset route is the only one: every boot of a firmware shows the bootstrap's boot screen first (`spec/boot-rule.md`).
 
 ## 2. The progress record (64 B at `0x47F0FFC0`, through the uncached alias `0x4FF0FFC0`)
 

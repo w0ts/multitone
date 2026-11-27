@@ -322,6 +322,13 @@ Wishes, upstream builds and stock 1.11 are all guests on the +Drive. The boot ha
 | 1 | the bootstrap loads the thin host; the kernel decides what boots and keeps the fallbacks | SPI NOR flash | rarely: only when the kernel itself changes (a reflash) |
 | 2 | the host stages the chosen firmware and hands over through the soft reset (1.4) | the +Drive | every release, by a copy (1.2), never a flash write |
 
+**The boot rule (the User, 2026-11-27; `spec/boot-rule.md`).** A firmware always boots through the reset. It never
+leaves stock a sector 0 without `0xBEEFBACE` (stock formats the +Drive at boot when it is missing), and it never writes
+stock's store (sectors 0..0x457FFF) except through stock's own saves. The route without the reset described in the
+hot-boot bullet below (the cost list of this section) is **WITHDRAWN (2026-11-27)**: it wiped the User's +Drive; the study
+is in the Wishes repo, `docs/research/storage/drive-wipe-2026-11-27.md`. What the study text says about it below is
+history, kept as it was written.
+
 **The rule: recovery code lives in flash and is frozen; everything that changes lives on the +Drive.** The part that
 decides what boots and that guarantees the host comes back stays in the flash, because the bootstrap reads only the
 flash: a decision loaded from the +Drive could be the thing that fails. Each guest still carries its own kernel for
@@ -368,7 +375,8 @@ last, hot-boot into it. So:
   **U13: can the kernel see a held key at the eMMC-ready point** (the panel controller's own state, a read the
   kernel makes itself, or a short wait there)? If not, the key costs a host boot to the UI only when it is held: the
   host checks the held key in its first UI pass (as SAFE MODE's STOP entry), and the default path never waits for it;
-- **the hot boot** is the handover of 1.4 (staging, the soft reset, the copy and jump). A jump without the reset
+- **the hot boot** is the handover of 1.4 (staging, the soft reset, the copy and jump). **History (WITHDRAWN
+  2026-11-27, see the boot rule in 1.7: a firmware always boots through the reset):** a jump without the reset
   would save the second bootstrap pass but hands the guest peripherals the host left running; it is considered only
   if P1 shows the two give the guest the same machine, and only if the bootstrap pass is a large share of the time.
 

@@ -76,13 +76,21 @@ class Host:
     def forget(self, n: int) -> int:
         return self.ask(P.FORGET, P.u32(n)).status
 
-    def route(self, nobs: bool) -> int:
-        """ROUTE: 1 the route without the reset (when the guest allows it), 0 the reset route. INFO first: a
-        receiver below protocol 3 has no ROUTE, and the host does not send it (HostError)."""
+    def route(self, flags: int = 0) -> int:
+        """ROUTE with FLAGS: 0 the reset route (the only route since 2026-11-27: a receiver refuses bit 0, the
+        route without the reset). INFO first: a receiver below protocol 3 has no ROUTE, and the host does not send
+        it (HostError)."""
         proto = self.info()["proto"]
         if proto < P.ROUTE_MIN:
             raise HostError(f"ROUTE: the receiver speaks protocol {proto} (ROUTE needs {P.ROUTE_MIN})")
-        return self.ask(P.ROUTE, P.u32(1 if nobs else 0)).status
+        return self.ask(P.ROUTE, P.u32(flags)).status
+
+    def restart(self) -> int:
+        """RESTART (protocol 3): the DN2 restarts; refused unless REMOTE CONTROL is on. For debugging only."""
+        proto = self.info()["proto"]
+        if proto < P.ROUTE_MIN:
+            raise HostError(f"RESTART: the receiver speaks protocol {proto} (RESTART needs {P.ROUTE_MIN})")
+        return self.ask(P.RESTART).status
 
     def slot(self, n: int) -> sl.Header:
         r = self.ask(P.SLOT, P.u32(n))

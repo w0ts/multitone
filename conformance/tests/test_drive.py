@@ -55,7 +55,10 @@ def statuses(results, prefix: str) -> list[str]:
 class Root(unittest.TestCase):
     def test_root(self):
         self.assertEqual(by(D.check_root(D.MemDrive({D.ROOT_SECTOR: root()})), "root")[0].status, PASS)
-        self.assertIn("without the reset", D.check_root(D.MemDrive({D.ROOT_SECTOR: root()}))[0].text)
+        res = D.check_root(D.MemDrive({D.ROOT_SECTOR: root(flags=1)}))                  # an older build's bit 0
+        self.assertEqual([r.status for r in res], [PASS, INFO])
+        self.assertIn("withdrawn 2026-11-27", res[1].text)
+        self.assertEqual([r.status for r in D.check_root(D.MemDrive({D.ROOT_SECTOR: root(flags=0)}))], [PASS])
         self.assertEqual(D.check_root(D.MemDrive({}))[0].status, INFO)                  # none written
         bad = bytearray(root())
         bad[9] ^= 1

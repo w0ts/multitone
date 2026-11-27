@@ -47,10 +47,7 @@ class Stock112(unittest.TestCase):
         cls.cont = container(decode(cls.raw).data).data
 
     def test_every_check_passes(self):
-        res = G.run(self.raw, self.raw)
-        self.assertEqual(failed(res), [])
-        startup = next(r for r in res if r.check == "startup")
-        self.assertIn("eligible", startup.text)
+        self.assertEqual(failed(G.run(self.raw)), [])
 
     def test_doc_sizes_and_crcs(self):
         want = dict(re.findall(r"^\| (v\d [a-z_0-9 ]+?) \| (.+?) \|", doc_block("stock112"), re.M))
@@ -77,11 +74,6 @@ class Stock112(unittest.TestCase):
         img[0x401353AE - G.IMAGE] ^= 1
         self.assertEqual([r.check for r in G.check_sites(bytes(img)) if r.status == G.FAIL], ["site-R1"])
 
-    def test_a_changed_startup_is_reported(self):
-        img = bytearray(depack(main_os(self.cont)[0]))
-        img[0x40000550 - G.IMAGE] ^= 1
-        self.assertIn("differs", G.check_stock(bytes(img), self.raw)[0].text)
-
     def test_a_damaged_file_fails(self):
         raw = bytearray(self.raw)
         raw[5000] ^= 0x01                                       # a payload byte: that packet's checksum breaks
@@ -102,42 +94,10 @@ class Stock112(unittest.TestCase):
         self.assertEqual(sum(r.check == "same" and r.status == G.PASS for r in res), 2)
 
 
-class Startup(unittest.TestCase):
-    """the compare stage 1 makes before the chain without the reset (Wishes csrc/multitone/nobs.c), on made-up
-    images: no file needed"""
-
-    def setUp(self):
-        self.stock = bytes((k * 7 + 3) & 0xFF for k in range(0x2000))
-
-    def diff(self, changes: dict[int, bytes]) -> list[int]:
-        img = bytearray(self.stock)
-        for va, b in changes.items():
-            img[va - G.IMAGE:va - G.IMAGE + len(b)] = b
-        return G.startup_diff(bytes(img), self.stock)
-
-    def test_the_same_or_the_loader_call(self):
-        self.assertEqual(self.diff({}), [])
-        self.assertEqual(self.diff({0x4000053E: G.LOADER_BYTES}), [])
-
-    def test_a_byte_in_each_range(self):
-        for va, n in G.STARTUP:
-            self.assertEqual(self.diff({va + n - 1: b"\xEE"}), [va + n - 1])
-
-    def test_outside_the_ranges_is_free(self):
-        self.assertEqual(self.diff({0x40000600: b"\xEE", 0x40001CD4: b"\xEE"}), [])
-
-    def test_another_call(self):
-        self.assertEqual(len(self.diff({0x4000053E: bytes(8)})), 8)
-
-    def test_an_image_too_short(self):
-        self.assertTrue(G.startup_diff(self.stock[:0x1000], self.stock))
-
-
 class Guest(unittest.TestCase):
     def test_every_guest_check_passes(self):
         raw = _file("MT_GUEST_SYX")
-        stock = os.environ.get("DN2_OS112")
-        res = G.run(raw, read_file(pathlib.Path(stock)) if stock else None)
+        res = G.run(raw)
         self.assertEqual(failed(res), [])
         stage1 = next(r for r in res if r.check == "stage1")
         self.assertIn("not a Multitone stage 1", stage1.text)

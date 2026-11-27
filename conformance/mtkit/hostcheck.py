@@ -23,6 +23,9 @@ def _request_results(k: int, b: P.Body, status: int, seen_info: bool) -> list[Re
     out = []
     if b.cmd in (P.BEGIN2, P.ROUTE) and not seen_info:
         out.append(Result(FAIL, "order", f"{what}: {P.NAMES[b.cmd]} before any INFO (read the protocol first: section 2)"))
+    if b.cmd == P.ROUTE and len(b.args) >= 4 and b.args[3] & P.ROOT_NOBS:
+        out.append(Result(FAIL, "route", f"{what}: bit 0 set, the route without the reset, withdrawn 2026-11-27 "
+                                         "(a receiver refuses it)"))
     if b.cmd in (P.BEGIN, P.BEGIN2) and len(b.args) >= 48 and not _printable(b.args[16:48]):
         out.append(Result(FAIL, "name", f"{what}: the name is not printable ASCII, 31 characters, NUL-padded"))
     if status != P.OK:

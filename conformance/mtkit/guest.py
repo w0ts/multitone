@@ -6,7 +6,6 @@ docs/protocol-7d03.md (the slot formats) and site/multitone-fw.js (stage 1 detec
 """
 from __future__ import annotations
 
-import hashlib
 import struct
 from dataclasses import dataclass
 from typing import Callable
@@ -17,21 +16,12 @@ from .syx import PRODUCT_DN2, Container, be32, container, crc32, decode
 
 PASS, FAIL, INFO = "PASS", "FAIL", "INFO"
 
-STOCK_112_SHA256 = "7e5b8a733d4ab1fdf7e5d22757f7d8eddaa3cbf71d0858874a791844c02ceb35"
 STOCK_MAIN_LEN = 3196288        # stock 1.12's MAIN OS, unpacked
 # kernel.c vers[] for base 0x0112: the SPI NOR read routine's entry (8 B) and OsUpgradeStart's job call (6 B)
 SITES = (
     ("R1", "the SPI NOR read routine's entry", 0x401353AE, bytes.fromhex("4FEFFFF448D7040C")),
     ("U", "OsUpgradeStart's job call", 0x4012681C, bytes.fromhex("4EB940129C56")),
 )
-# stock 1.12's start-up as stage 1 compares it before the chain without the reset (Wishes csrc/multitone/nobs_ref.h,
-# nobs.c startup_is_stock): 596 bytes in four ranges (va, length)
-STARTUP = ((0x4000045C, 140),            # data_init and bss_clear
-           (0x400004E8, 138),            # the entry through the return after main's call
-           (0x40001992, 126),            # the vector table fill, VBR, the two software-interrupt handlers
-           (0x40001C14, 192))            # EPORT IRQ2, GPIO, the software interrupts' set-up
-LOADER_CALL = (0x4000053E, 0x40000546)   # jsr data_init; jsr bss_clear: stock's two calls, or the platform loader's
-LOADER_BYTES = bytes.fromhex("4EB94028DFB04E71")     # jsr 0x4028DFB0; nop: the platform loader's call
 MT_RAM = (0x47800000, 0x47F10000)        # mt.h: the window, then the kernel (code, data, the mark)
 MT_LOAD = 0x47F00000
 MAGIC_HEAD = b"MTKT"
@@ -181,36 +171,6 @@ def check_ram(img: bytes) -> list[Result]:
     return [Result(PASS, "ram", f"{n} CODE chunks, none inside Multitone's RAM 0x47800000..0x47F10000")]
 
 
-def check_stock(img: bytes, stock_raw: bytes) -> list[Result]:
-    sha = hashlib.sha256(stock_raw).hexdigest()
-    if sha != STOCK_112_SHA256:
-        return [Result(FAIL, "stock", f"--stock is not Elektron's OS 1.12 file (sha256 {sha[:16]}...)")]
-    st = depack(main_os(container(decode(stock_raw).data).data)[0])
-    diff = startup_diff(img, st)
-    if diff:
-        text = (f"start-up differs from stock at {len(diff)} bytes (first {diff[0]:#010x}): stage 1 chains it with "
-                "the reset")
-    else:
-        text = ("start-up is stock's (the 596 bytes stage 1 compares; at 0x4000053E stock's calls or the platform "
-                "loader's): eligible for the chain without the reset")
-    return [Result(INFO, "startup", text)]
-
-
-def startup_diff(img: bytes, stock_img: bytes) -> list[int]:
-    """nobs.c startup_is_stock: the addresses where IMG's start-up is not stock's ([]: stage 1 may skip the reset)"""
-    lo, hi = LOADER_CALL
-    diff = []
-    for start, n in STARTUP:
-        got, want = _at(img, start, n), _at(stock_img, start, n)
-        if len(got) != n:
-            return [start]
-        diff += [start + k for k in range(n) if not lo <= start + k < hi and got[k] != want[k]]
-    calls = _at(img, lo, hi - lo)
-    if calls not in (_at(stock_img, lo, hi - lo), LOADER_BYTES):
-        diff += [lo + k for k in range(hi - lo)]
-    return sorted(set(diff))
-
-
 def check_extras(img: bytes) -> list[Result]:
     rx = SYSEX_7D03 in img
     return [
@@ -222,7 +182,7 @@ def check_extras(img: bytes) -> list[Result]:
     ]
 
 
-def run(raw: bytes, stock_raw: bytes | None = None,
+def run(raw: bytes,
         more: Callable[[bytes], list[Result]] | None = None) -> list[Result]:
     """every check on a firmware file; MORE(image) adds checks on the unpacked MAIN OS (e.g. member.check_registry)"""
     fw = Firmware(raw)
@@ -238,10 +198,6 @@ def run(raw: bytes, stock_raw: bytes | None = None,
     out += res
     if not is_stage1:
         out += check_ram(fw.image)
-    if stock_raw is not None:
-        out += check_stock(fw.image, stock_raw)
-    else:
-        out.append(Result(INFO, "startup", "start-up not compared: give --stock Digitone_II_OS1.12.syx"))
     if more is not None:
         out += more(fw.image)
     return out + check_extras(fw.image)

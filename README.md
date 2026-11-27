@@ -9,7 +9,7 @@ shown to the user.
 
 ## Status
 
-Stage 1, "1.12 + Multitone", chains the picked firmware on the DN2 (with or without the reset), falls back after two
+Stage 1, "1.12 + Multitone", chains the picked firmware on the DN2 (always through the reset: the route without it is withdrawn, 2026-11-27, `spec/boot-rule.md`), falls back after two
 failed boots, and STOP held gives plain 1.12 + Multitone (2026-11-25, 2026-11-26). The shared data rule is built
 and tested in the emulator gates: stamps, checks and questions in Wishes and stage 1, the erases in Wishes.
 `site/protocol.html` marks each rule. The design study: [docs/design.md](docs/design.md) (2026-11-22).

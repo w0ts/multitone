@@ -81,7 +81,7 @@ A firmware without the receiver (stock alone, another build) does not answer at 
 
 Older receivers: one of protocol 2 has no ROUTE (status 2) and sends INFO's first 11 words; one of protocol 1 has no
 BEGIN2 either (status 2), answers SLOT with 64 bytes and sends INFO's first 9 words. A host reads INFO's protocol
-first: it sends format v1 to protocol 1, and **never sends ROUTE to a receiver below protocol 3**.
+first: it sends format v1 to protocol 1, and **never sends ROUTE or RESTART to a receiver below protocol 3**.
 
 ### 2.1 INFO
 
@@ -99,7 +99,7 @@ first: it sends format v1 to protocol 1, and **never sends ROUTE to a receiver b
 | 8 | 32 | the number of parts: 63 (slots 1..62) | slots |
 | 9 | 36 | what the healthy report did (below) | healthState |
 | 10 | 40 | how many times the healthy report ran | healthCalls |
-| 11 | 44 | the root's flags (section 4; bit 0: the route without the reset) | rootFlags |
+| 11 | 44 | the root's flags (section 4; bit 0: the route without the reset, withdrawn 2026-11-27: only an older build wrote it) | rootFlags |
 
 The page needs words 0..8 (36 bytes), takes 9 and 10 when they are there, and 11 from a receiver of protocol 3 or
 later. A root that does not read valid (section 4) is shown as a fresh one: pick 0, pending 0, tries 0, flags 0.
@@ -178,14 +178,15 @@ read-back of 7,718 sectors).
 stock then reformatted the +Drive at the next boot: all projects, presets, kits and samples were lost (Wishes'
 `docs/research/storage/drive-wipe-2026-11-27.md`). From that date a receiver refuses ROUTE with bit 0 set (status 1,
 nothing written), and stage 1 ignores the root's bit 0: every chain goes through the reset. ROUTE 0 still clears the
-bit on a root written by an older build. The rest of this section describes the old behaviour.
+bit on a root written by an older build (`spec/boot-rule.md`). **What follows is history, the behaviour before
+2026-11-27, kept as it was written; none of it applies any more.**
 
 `args`: u32 flags. Refused (1) when the body is shorter than 7 bytes (no flags word). Else the root is read (one that
 does not read valid is taken as a fresh one: nothing picked), bit 0 of its flags word is set to the argument's bit 0,
 and it is written back with every other field as it was (status 3 if the write fails). The argument's other bits are
 ignored. INFO's word 11 reads the flags back.
 
-- **1, the route without the reset:** at the next chained boot stage 1 jumps into the picked guest without resetting
+- **1, the route without the reset (WITHDRAWN: now refused):** at the next chained boot stage 1 jumps into the picked guest without resetting
   the DN2, when the guest's start-up allows it (Wishes' `docs/design/multitone-nobs.md`); else, or when a wait runs
   out, it takes the reset route.
 - **0, the reset route** (the default; a fresh root has it): stage 1 resets the DN2 into the guest.
@@ -212,7 +213,7 @@ answers status 2.
 | PROTO | 3 | the protocol this document describes |
 | PROTO_MIN | 1 | the oldest protocol a page speaks |
 | ROUTE_MIN | 3 | the first protocol with ROUTE and INFO's word 11 |
-| ROOT_NOBS | 1 | the root's flags, bit 0: the route without the reset |
+| ROOT_NOBS | 1 | the root's flags, bit 0: the route without the reset (WITHDRAWN 2026-11-27: refused by ROUTE, ignored by stage 1) |
 | SLOTS | 63 | parts of Multitone's +Drive range: 0 the root, 1..62 slots (part 63 is not used) |
 | FIRST | 1 | the first slot |
 | LAST | 62 | the last slot |
@@ -247,7 +248,7 @@ The root, the first 32 bytes of its sector (`s1.h struct mt1_root`):
 | 12 | 4 | pending: 1 while the pick was booted and has not reported healthy since |
 | 16 | 4 | tries: boots of the pick without a healthy report |
 | 20 | 4 | last_why: what stage 1 did at the last boot |
-| 24 | 4 | flags: bit 0 MT1_ROOT_NOBS, the route without the reset (ROUTE, section 2.6); the other bits 0 (the word was `spare` before protocol 3) |
+| 24 | 4 | flags: bit 0 MT1_ROOT_NOBS, the route without the reset (withdrawn 2026-11-27, ROUTE section 2.6: ignored by stage 1); the other bits 0 (the word was `spare` before protocol 3) |
 | 28 | 4 | CRC-32 of the 28 bytes before it |
 
 ## 5. Slot formats

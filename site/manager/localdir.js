@@ -74,14 +74,26 @@ export function localPane({ key, ext, dragType, onChange = () => {}, say = () =>
     try { if (remembered && (await granted(remembered, true))) await open(remembered); }
     catch (e) { say(`Folder: ${errorText(e)}`, "bad"); }
   }
+  /** a listed name ("MD/MD 00 INIT.dn2pst") -> its file handle, through its folders */
+  async function fileAt(n) {
+    const parts = n.split("/");
+    let d = dir;
+    for (const part of parts.slice(0, -1)) d = await d.getDirectoryHandle(part);
+    return d.getFileHandle(parts[parts.length - 1]);
+  }
   async function refresh() {
     if (!dir) return;
     const list = [];
-    try {
-      for await (const [n, h] of dir.entries()) {
-        if (h.kind === "file" && n.toLowerCase().endsWith(ext)) list.push({ name: n, size: (await h.getFile()).size });
+    // the folder and its sub-folders, four levels down (the User's "Presets" folder holds one folder a set):
+    // a file inside one is named by its path, "MD/MD 00 INIT.dn2pst"
+    async function walk(d, prefix, depth) {
+      for await (const [n, h] of d.entries()) {
+        if (n.startsWith(".")) continue;
+        if (h.kind === "file" && n.toLowerCase().endsWith(ext)) list.push({ name: prefix + n, size: (await h.getFile()).size });
+        else if (h.kind === "directory" && depth < 4) await walk(h, `${prefix}${n}/`, depth + 1);
       }
-    } catch (e) { say(`${dir.name}: ${errorText(e)}`, "bad"); }
+    }
+    try { await walk(dir, "", 0); } catch (e) { say(`${dir.name}: ${errorText(e)}`, "bad"); }
     files = list.sort((a, b) => a.name.localeCompare(b.name));
     const still = new Set(files.map((f) => f.name));
     for (const n of [...sel.chosen]) if (!still.has(n)) sel.chosen.delete(n);
@@ -128,8 +140,8 @@ export function localPane({ key, ext, dragType, onChange = () => {}, say = () =>
     files: () => files,
     /** the ticked files, in the listing's order */
     chosenFiles: () => files.filter((f) => sel.chosen.has(f.name)),
-    async read(n) { return new Uint8Array(await (await (await dir.getFileHandle(n)).getFile()).arrayBuffer()); },
-    async exists(n) { try { await dir.getFileHandle(n); return true; } catch (_) { return false; } },
+    async read(n) { return new Uint8Array(await (await (await fileAt(n)).getFile()).arrayBuffer()); },
+    async exists(n) { try { await fileAt(n); return true; } catch (_) { return false; } },
     async write(n, bytes) {
       const w = await (await dir.getFileHandle(n, { create: true })).createWritable();
       try { await w.write(bytes); await w.close(); } catch (e) { await w.abort?.(); throw e; }

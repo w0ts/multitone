@@ -182,7 +182,7 @@ export function mountLibrary(panel, ctx, kind) {
 
   // ---- the two panes: the computer's folder and the shown bank (PANES) ------------------------------
   const empties = (from = 0) => (bank ? bank.entries.filter((e) => !e.occupied && e.index >= from) : []);
-  const baseName = (n) => n.replace(/\.[^.]+$/, "").replace(/^[A-H]\d{3} /, "");
+  const baseName = (n) => n.split("/").pop().replace(/\.[^.]+$/, "").replace(/^[A-H]\d{3} /, "");
   const rightReady = () => {
     const n = local.chosenFiles().length;
     if (!local.folder()) return "Open a folder first";

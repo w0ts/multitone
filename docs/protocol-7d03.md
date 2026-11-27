@@ -76,7 +76,8 @@ A firmware without the receiver (stock alone, another build) does not answer at 
 | 6 | FORGET | u32 slot | 4 | none |
 | 7 | SLOT | u32 slot | 4 | 128 B: the first 128 bytes of the slot's header sector |
 | 8 | BEGIN2 | BEGIN's 48 bytes, then u32 img_len, u32 img_crc, u32 nranges, 4 × (u32 off, u32 len, u32 crc) | 108 | none |
-| 9 | ROUTE | u32 flags (bit 0: 1 the route without the reset, 0 the reset route) | 4 | none |
+| 9 | ROUTE | u32 flags (bit 0 must be 0: the reset route; 1 is refused since 2026-11-27, section 2.6) | 4 | none |
+| 10 | RESTART | none | 0 | none (status 0, then the DN2 restarts 200 ms later; section 2.7) |
 
 Older receivers: one of protocol 2 has no ROUTE (status 2) and sends INFO's first 11 words; one of protocol 1 has no
 BEGIN2 either (status 2), answers SLOT with 64 bytes and sends INFO's first 9 words. A host reads INFO's protocol
@@ -173,6 +174,12 @@ read-back of 7,718 sectors).
 
 ### 2.6 ROUTE: how stage 1 chains the pick (protocol 3)
 
+**The route without the reset is withdrawn (2026-11-27).** On the DN2 it made the guest's +Drive start-up fail, and
+stock then reformatted the +Drive at the next boot: all projects, presets, kits and samples were lost (Wishes'
+`docs/research/storage/drive-wipe-2026-11-27.md`). From that date a receiver refuses ROUTE with bit 0 set (status 1,
+nothing written), and stage 1 ignores the root's bit 0: every chain goes through the reset. ROUTE 0 still clears the
+bit on a root written by an older build. The rest of this section describes the old behaviour.
+
 `args`: u32 flags. Refused (1) when the body is shorter than 7 bytes (no flags word). Else the root is read (one that
 does not read valid is taken as a fresh one: nothing picked), bit 0 of its flags word is set to the argument's bit 0,
 and it is written back with every other field as it was (status 3 if the write fails). The argument's other bits are
@@ -185,6 +192,17 @@ ignored. INFO's word 11 reads the flags back.
 
 Stage 1 and Wishes both answer ROUTE (both own the root); PICK, FORGET and the healthy report keep the flags as they
 read them (END does not write the root). A receiver below protocol 3 answers status 2; a host does not send it there (section 2).
+
+### 2.7 RESTART: the DN2 restarts (2026-11-27)
+
+No `args`. Allowed only while Wishes' REMOTE CONTROL (USB CONFIG) is ON: Wishes reads its own setting; stage 1 reads
+it from Wishes' settings sector (`WSET`, +Drive sector 0x5FFD00: magic 'WSET', version 1, flags bit 1 = OFF, a check
+word) and refuses when that sector is missing or invalid. Refused (1) also while an install is open. Status 4 as for
+every command (no +Drive, an erase under way). On status 0 the receiver restarts the DN2 200 ms later from the UI loop
+(the reply goes out first), with the soft reset stage 1 makes before every chain: the DN2 then boots as at power-on
+(stage 1, the root's pick). The restart is dropped if an erase, a FORGET or an install starts in those 200 ms. Like the
+power switch, it does not wait for a save in progress: a host sends it only while the DN2 is idle. A build without it
+answers status 2.
 
 ## 3. Constants
 

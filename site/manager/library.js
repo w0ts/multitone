@@ -232,7 +232,7 @@ export function mountLibrary(panel, ctx, kind) {
       render();
     }
     if (n) st.set(`${n} ${kind}${n === 1 ? "" : "s"} deleted${locked.length ? `; ${locked.length} write-protected left` : ""}.`, "ok");
-  });
+  }, { pause: sel.chosen.size > 1 });   // the copies first: several = a transfer
 
   // ---- the two panes: the computer's folder and the shown bank (PANES) ------------------------------
   const empties = (from = 0) => (bank ? bank.entries.filter((e) => !e.occupied && e.index >= from) : []);
@@ -303,7 +303,7 @@ export function mountLibrary(panel, ctx, kind) {
       }
     }
     st.set(`${sent} of ${jobs.length} written${unverified ? `, ${unverified} NOT verified` : ", read back"}${left.length ? `; ${left.length} did not fit: ${left.slice(0, 5).join(", ")}${left.length > 5 ? "…" : ""}` : ""}.`, unverified || left.length || sent < jobs.length ? "warn" : "ok");
-  });
+  }, { pause: plan.reduce((a, p) => a + p.files.length, 0) > 1 });   // one preset or kit: no pause (the User, 2026-11-28)
   // files [{name, bytes}] into the shown bank's empty slots from slot FROM on (a drop on a row, the desktop's files)
   const sendJob = (files, from) => sendPlan([{ bank: bank.bank, from, files }]);
   // a file from the folder or the desktop -> {name, bytes: the stored form} (a Transfer zip unwrapped; soundfile.js)
@@ -367,7 +367,7 @@ export function mountLibrary(panel, ctx, kind) {
       await local.refresh();
     }
     st.set(`${named.length} saved to ${local.folder().name}.`, "ok");
-  });
+  }, { pause: ids.length > 1 });
 
   // one line (the User, 2026-11-27): the banks, ↻, the search, then the ticked ones' download and delete as icons;
   // all / some / none is the tick box at the head of the list

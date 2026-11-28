@@ -259,6 +259,8 @@ export function mountSamples(panel, ctx) {
     let ok = 0, bad = 0;
     const total = jobs.length;
     try {
+      // the engine held unless it is one small sample (the User, 2026-11-28: the manager decides; one item, no pause)
+      const pause = jobs.length > 1 || !(jobs[0].size < 65536);
       await linkTransfer(link, () => ctx.job(`Sending ${total} sample${total === 1 ? "" : "s"} to the +Drive`, async () => {
         for (const [n, j] of jobs.entries()) {
           if (stopWanted) break;
@@ -287,7 +289,7 @@ export function mountSamples(panel, ctx) {
             if (/library has no room|no answer/.test(errorText(e))) throw e;   // nothing after it would land either
           }
         }
-      }));
+      }), { pause });
     } finally {
       sending = false; stopBtn.hidden = true; ctx.progress(null);
       await read();
@@ -297,7 +299,8 @@ export function mountSamples(panel, ctx) {
     }
   }
   /** the left pane's NAMES -> jobs, each kept below its base (a whole folder keeps its name) */
-  const localJobs = (names) => local.units(names).map(({ name, base }) => ({ rel: base ? name.slice(base.length + 1) : name, bytes: async () => (await local.read(name)).buffer }));
+  const localJobs = (names) => local.units(names).map(({ name, base }) => ({ rel: base ? name.slice(base.length + 1) : name, size: local.files().find((f) => f.name === name)?.size,
+    bytes: async () => (await local.read(name)).buffer }));
   /** a desktop drop's ENTRIES -> jobs (a dropped folder keeps its name and its tree) */
   async function entryJobs(entries) {
     const out = [];

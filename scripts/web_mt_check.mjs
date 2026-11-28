@@ -960,11 +960,11 @@ async function eraseChecks() {
       plain.every((q) => !(q & 0x8000)) && flagged.length > 3 && flagged.every((q) => q & 0x8000) && !(got instanceof Error), `${plain.map(hex4)} | ${flagged.slice(0, 4).map(hex4)} ${got && got.message || ""}`);
     check("PAUSE: the counter runs in bits 0..14, one step a message", flagged.every((q, i) => i === 0 || ((q & 0x7FFF) === (((flagged[i - 1] & 0x7FFF) + 1) & 0x7FFF))), flagged.slice(0, 6).map(hex4));
     dp = model({ proto: 4 }); mp = manager(dp, { pause: false });
-    await mp.slots();
-    check("PAUSE: with pause off (o.pause false) a transfer carries no flag", dp.seqs.length > 3 && dp.seqs.every((q) => !(q & 0x8000)), dp.seqs.slice(0, 4).map(hex4));
+    await mp.install(goodFw(), 4, "p").catch((x) => x);
+    check("PAUSE: with pause off (o.pause false) an install carries no flag", dp.seqs.length > 3 && dp.seqs.every((q) => !(q & 0x8000)), dp.seqs.slice(0, 4).map(hex4));
     dp = model({ proto: 4 }); mp = manager(dp);
     await mp.slots();
-    check("PAUSE: the slot list (replies carrying data) is flagged", dp.seqs.length > 3 && dp.seqs.every((q) => q & 0x8000), dp.seqs.slice(0, 4).map(hex4));
+    check("PAUSE: the slot list is a short read: not flagged (the manager decides, the User 2026-11-28)", dp.seqs.length > 3 && dp.seqs.every((q) => !(q & 0x8000)), dp.seqs.slice(0, 4).map(hex4));
   }
   check("a protocol-7 receiver (above the page's 6): refused at INFO, only INFO sent", e.code === "device" && same(d.cmds, [1]), `${e.code} ${d.cmds}`);
   for (const p of [3, 4, 5]) {

@@ -1290,10 +1290,10 @@
     }
     function abort() { aborted = true; settle(false, new MtError("aborted", "stopped")); }
     function portLost() { aborted = true; settle(false, new MtError("lost", "the MIDI port disconnected")); }
-    // the transfers (an install, the slot list, the identities: replies carrying data) carry PAUSE when o.pause is on
+    // an install is a transfer: its messages carry PAUSE when o.pause is on (default); the slot list and the identities
+    // are short reads: the manager decides they hold nothing (the User, 2026-11-28)
     const install = (...a) => transfer(() => installNow(...a));
-    const slots = (...a) => transfer(() => slotsNow(...a));
-    const identities = (...a) => transfer(() => identitiesNow(...a));
+    const slots = slotsNow, identities = identitiesNow;
     return { info, slot, slots, install, pick, forget, route, identities, erasePlan, erase, eraseStatus, lock, abort, portLost, receive };
   }
 

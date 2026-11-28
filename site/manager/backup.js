@@ -43,7 +43,7 @@ export function mountBackup(panel, ctx) {
       extras.missing,
     ].filter(Boolean);
     st.set(`Saved ${name}: ${notes.join(". ")}.`, failed.length || extras.missing ? "warn" : "ok");
-  });
+  }, { pause: true });
 
   // ---- restore ----------------------------------------------------------------------------------
   const rows = el("tbody");
@@ -85,7 +85,7 @@ export function mountBackup(panel, ctx) {
       }
     }
     st.set(`Restored ${picked.length} item(s), each read back after writing.`, "ok");
-  });
+  }, { pause: true });
 
   panel.append(
     section("Full backup",

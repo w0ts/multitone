@@ -97,7 +97,7 @@ export function mountProjects(panel, ctx) {
       }
     } finally { ctx.progress(null); await reloadQuiet(); }
     st.set(`${sent} of ${files.length} written.`, sent < files.length ? "warn" : "ok");
-  });
+  }, { pause: true });   // a project is a transfer: the engine held
   async function sendLocal(names, from = 1) {
     if (!names.length || !local.folder()) return;
     const files = [];
@@ -141,7 +141,7 @@ export function mountProjects(panel, ctx) {
       }
     } finally { ctx.progress(null); await local.refresh(); }
     st.set(`${named.length} saved to ${local.folder().name}.`, "ok");
-  });
+  }, { pause: true });   // a project is a transfer: the engine held
 
   async function reloadQuiet() {
     try {

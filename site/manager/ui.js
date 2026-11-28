@@ -90,7 +90,7 @@ export function bytesText(n) {
 /** A status line: state.set("text", "ok" | "bad" | "warn" | ""). */
 /** FN as a transfer on Wishes' sample link (LINK.transfer: its messages carry PAUSE, the engine held; protocol-7d03.md
  *  section 1); a page without it (an older Wishes) runs FN as it is */
-export const linkTransfer = (link, fn) => (link && typeof link.transfer === "function" ? link.transfer(fn) : fn());
+export const linkTransfer = (link, fn, opts) => (link && typeof link.transfer === "function" ? link.transfer(fn, opts) : fn());
 /** a tab's status line (the progress bar is the manager's own: ctx.progress) */
 export function statusLine() {
   const p = el("p", { class: "note" });

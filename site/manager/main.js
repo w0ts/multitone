@@ -68,11 +68,30 @@ export function start(opts = {}) {
   let mt = null;                       // the Multitone panel, once mounted
   const busy = () => running !== null || !!mt?.busy;
 
-  async function job(label, fn) {
+  // PAUSE for every transfer (the User, 2026-11-28: "it should be for every transfer ... manager decide if it is
+  // transfer just one preset, no pause"): a job with {pause: true} holds the DN2's engine while it runs. DNX's transfers
+  // (presets, kits, projects, backups) speak Elektron's file protocol, which has no flag: a flagged INFO on Multitone's
+  // 7D 03 every second holds it (the DN2 resumes 2 s after the last flagged message; protocol-7d03.md section 1).
+  // Replies to it are nobody's (their seq is no session's) and are left alone.
+  function holdEngine() {
+    const Fw = opts.fw || window.MultitoneFw;
+    if (!Fw || !Fw.message) return () => {};
+    const T = Fw.timers ? Fw.timers() : { setTimeout, clearTimeout };
+    let n = (Math.random() * 0x7FFF) | 0, t = null, on = true;
+    const beat = () => {
+      if (!on) return;
+      if (mtPorts) { try { mtPorts.output.send(Fw.message(Fw.C.PAUSE | (n = (n + 1) & Fw.C.SEQ_MASK), Fw.CMD.INFO, [])); } catch (_) { /* the port went: nothing held */ } }
+      t = T.setTimeout(beat, 1000);
+    };
+    beat();
+    return () => { on = false; if (t != null) T.clearTimeout(t); };
+  }
+  async function job(label, fn, { pause = false } = {}) {
     if (busy()) { say(`Busy: ${running ?? "the firmware panel"}. Wait for it to finish.`, "warn"); return undefined; }
     running = label;
     say(`${label}…`);
     progress(0, 0);
+    const release = pause ? holdEngine() : () => {};
     try {
       const r = await fn();
       say(`${label}: done.`, "ok");
@@ -81,6 +100,7 @@ export function start(opts = {}) {
       say(`${label}: ${errorText(e)}`, "bad");
       return undefined;
     } finally {
+      release();
       running = null;
       progress(null);
     }

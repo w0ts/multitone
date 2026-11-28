@@ -108,6 +108,7 @@ The kit finds it by its magic and its CRC (`conformance/check.py --registry`); t
 | 70 | 2 | zero |
 | 72 | 48 × O | the open list (3.3) |
 | then | 20 × R | the declared +Drive ranges: s32 first, s32 last, u8 first's base, u8 last's base (0 a sector, 1 END, 2 CEIL: the value is then an offset from it), u16 zero, 8 B the format id (`registry/formats.txt`, or the line's own id) |
+| (layout 2) | 12 | the build date, ASCII `YYYY-MM-DD`, then 2 zero bytes (2026-11-28: the receiver copies it into the slot's `MTID` record at its bytes 48..57) |
 | end | 4 | CRC-32 over everything before it |
 
 "Types run" is what decides whether a project's sounds can play here (`spec/data-rule.md` 5.1): a firmware may run

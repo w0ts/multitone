@@ -115,8 +115,8 @@ def parse(b: bytes, at: int = 0) -> Descriptor:
     if len(b) < at + HEAD.size + BODY.size + MID.size + 4:
         raise DescriptorError("too short for a descriptor")
     magic, layout, size = HEAD.unpack_from(b, at)
-    if magic != MTFW or layout != LAYOUT:
-        raise DescriptorError(f"not an MTFW descriptor of layout {LAYOUT}")
+    if magic != MTFW or layout not in (LAYOUT, 2):          # 2 (2026-11-28): + the build date, 12 B before the CRC
+        raise DescriptorError(f"not an MTFW descriptor of layout {LAYOUT} or 2")
     if size > len(b) - at or size < HEAD.size + BODY.size + MID.size + 4:
         raise DescriptorError(f"size {size} runs past the image")
     blob = b[at:at + size]
@@ -127,7 +127,7 @@ def parse(b: bytes, at: int = 0) -> Descriptor:
     o += BODY.size
     lo, hi, nr, bits, no, _ = MID.unpack_from(blob, o)
     o += MID.size
-    if no > OPEN_MAX or nr > RANGE_MAX or o + no * OPEN.size + nr * RANGE.size + 4 != size:
+    if no > OPEN_MAX or nr > RANGE_MAX or o + no * OPEN.size + nr * RANGE.size + (12 if layout == 2 else 0) + 4 != size:
         raise DescriptorError("its counts do not match its size")
     opens = []
     for _ in range(no):

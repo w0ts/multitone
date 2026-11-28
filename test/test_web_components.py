@@ -19,6 +19,6 @@ def test_the_flasher_and_the_manager_mount_as_documented(tmp_path):
                  "flags.flash false (the Firmwares tab): no Flash target, the +Drive",
                  "installer: no cleared Multitone build yet, Build off",
                  "installer API: the host's stock file is checked at mount, the state reported; no cleared build: blocked, build() refuses",
-                 "manager.html: the Firmwares tab is the shared flasher (pick a .syx; Send to the +Drive; no Flash)",
+                 "manager.html: the Firmwares tab is the slot panel alone (no file box, no target choice, no Flash)",
                  "manager: flags.firmware false and no samples: Projects, Presets, Kits, Backup only"):
         assert want in names, want

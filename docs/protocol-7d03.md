@@ -36,6 +36,15 @@ All numbers are big-endian (the ColdFire's own order): `u32` is 4 bytes, most si
   page sends the next one only after the reply (or a time-out), and takes a reply only when its seq and cmd match.
 - A lost request or reply is the page's to handle: it sends the same request again (same seq rules, a new seq).
   WRITE is safe to repeat (section 3); END and BEGIN are not sent again by the page.
+- **PAUSE, seq bit 15 (2026-11-28).** A request whose seq has bit 15 set (`seq | 0x8000`) asks the firmware to pause
+  its heavy background work while a transfer runs; the reply echoes the seq, bit 15 included, so the flag travels in
+  both directions with no extra field. The page counts its seq in bits 0..14 only (0x0000..0x7FFF, wrapping) and sets
+  bit 15 on every message of a transfer when its per-transfer attribute "pause engine" is on (the default). The
+  firmware pauses while such messages arrive and resumes **2 s after the last one**; there is no start or end command.
+  A receiver that does not use the flag still echoes the seq unchanged, so the bit is safe for every receiver and
+  every protocol number. Stage 1 echoes it and pauses nothing (it runs stock 1.12, nothing of ours to pause).
+  The same rule holds on Wishes' sample link `7D 01` (same body layout: u16 seq, u8 cmd), where Wishes pauses its
+  heavy pollers and shows "ENGINE PAUSED DURING TRANSFERS".
 
 <!-- check:status -->
 | status | meaning |

@@ -82,6 +82,16 @@ class Frames(unittest.TestCase):
         self.assertIsNone(dn2.handle(bytes.fromhex("F0 00 20 3C 7D 02 00 00 01 01 F7")))  # another channel
         self.assertIsNone(dn2.handle(P.request(1, P.WRITE, bytes(700))))                  # too long
 
+    def test_pause_bit_echoed(self):
+        """seq bit 15 (PAUSE, section 1): every receiver answers with the seq as sent, bit 15 included"""
+        self.assertIn("PAUSE, seq bit 15", DOC.read_text())
+        for proto in (3, P.PROTO):
+            dn2 = FakeDN2(proto=proto)
+            for seq in (0x0001 | P.PAUSE, P.SEQ_MASK | P.PAUSE, 0x0002):
+                raw = unpack7(dn2.handle(P.request(seq, P.INFO))[6:-1])
+                self.assertEqual(struct.unpack(">H", raw[:2])[0], seq)
+                self.assertEqual(raw[2], P.INFO | 0x80)
+
 
 class Receiver(unittest.TestCase):
     def setUp(self):

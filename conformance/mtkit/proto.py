@@ -21,6 +21,8 @@ PROTO = 6                       # 2: BEGIN2; 3: ROUTE and INFO's 12th word (the 
 ERASE_MIN = 6
 CHECKS_MIN = 4                  # BEGIN refused (format v1), BEGIN / BEGIN2 / END answer a reason word (2.8)
 ROUTE_MIN = 3                   # a host never sends ROUTE to a receiver below this
+PAUSE = 0x8000                  # seq bit 15: pause the engine during a transfer; the reply echoes it (section 1, 2026-11-28)
+SEQ_MASK = 0x7FFF               # a host counts its seq in bits 0..14
 ROOT_NOBS = 0x1                 # the root's flags, bit 0: WITHDRAWN 2026-11-27 (the route without the reset wiped the +Drive);
                                 # a receiver refuses ROUTE with it set, stage 1 ignores it (docs/protocol-7d03.md 2.6)
 

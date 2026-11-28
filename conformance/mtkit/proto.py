@@ -15,7 +15,8 @@ OK, REFUSED, UNKNOWN, DRIVE_ERROR, NO_DRIVE = range(5)
 MSG_MIN, MSG_MAX, BODY_MAX = 10, 692, 600
 FIRST, LAST = 1, 62
 SECTOR = 512
-PROTO = 3                       # 2: BEGIN2; 3: ROUTE and INFO's 12th word (the root's flags)
+PROTO = 4                       # 2: BEGIN2; 3: ROUTE and INFO's 12th word (the root's flags); 4: the install checks
+CHECKS_MIN = 4                  # BEGIN refused (format v1), BEGIN / BEGIN2 / END answer a reason word (2.8)
 ROUTE_MIN = 3                   # a host never sends ROUTE to a receiver below this
 ROOT_NOBS = 0x1                 # the root's flags, bit 0: WITHDRAWN 2026-11-27 (the route without the reset wiped the +Drive);
                                 # a receiver refuses ROUTE with it set, stage 1 ignores it (docs/protocol-7d03.md 2.6)

@@ -2,7 +2,8 @@
 
 This is the one description of the SysEx channel the device manager's Firmware tab speaks to the Digitone II, to
 store a firmware in one of Multitone's slots on the +Drive, pick the slot stage 1 boots, forget a slot and list them.
-**Protocol 3** (formats v1 and v2, the route); a page speaks protocol 1, 2 and 3.
+**Protocol 4** (2026-11-28: the install checks, section 2.8; format v1 refused); a page speaks protocol 1, 2, 3 and 4.
+Protocol 3 added the route, 2 format v2.
 
 - The DN2's side: `csrc/multitone/guestrx.c`, with `s1.h` (the root and slot structures) and `mt.h`, in the Wishes
   repository (github.com/w0ts/dn2-wishes, branch `claude/mt-testB`, commit be5d9ee0; protocol 2 was `claude/mt-speed2`,
@@ -69,13 +70,13 @@ A firmware without the receiver (stock alone, another build) does not answer at 
 | cmd | name | args | args bytes | reply data |
 |---|---|---|---|---|
 | 1 | INFO | none | 0 | 12 × u32 (section 2.1) |
-| 2 | BEGIN | u32 slot, u32 length, u32 CRC-32, u32 base, 32 B name | 48 | none |
+| 2 | BEGIN | u32 slot, u32 length, u32 CRC-32, u32 base, 32 B name | 48 | protocol 4: u32 the reason (2.8) |
 | 3 | WRITE | u32 offset, the sector's bytes (512, the last: the rest) | 4 + n | u32 next offset |
-| 4 | END | none | 0 | u32 the CRC-32 read back |
+| 4 | END | none | 0 | u32 the CRC-32 read back; protocol 4: then u32 the reason (2.8) |
 | 5 | PICK | u32 slot (0: none) | 4 | none |
 | 6 | FORGET | u32 slot | 4 | none |
 | 7 | SLOT | u32 slot | 4 | 128 B: the first 128 bytes of the slot's header sector |
-| 8 | BEGIN2 | BEGIN's 48 bytes, then u32 img_len, u32 img_crc, u32 nranges, 4 × (u32 off, u32 len, u32 crc) | 108 | none |
+| 8 | BEGIN2 | BEGIN's 48 bytes, then u32 img_len, u32 img_crc, u32 nranges, 4 × (u32 off, u32 len, u32 crc) | 108 | protocol 4: u32 the reason (2.8) |
 | 9 | ROUTE | u32 flags (bit 0 must be 0: the reset route; 1 is refused since 2026-11-27, section 2.6) | 4 | none |
 | 10 | RESTART | none | 0 | none (status 0, then the DN2 restarts 200 ms later; section 2.7) |
 
@@ -88,7 +89,7 @@ first: it sends format v1 to protocol 1, and **never sends ROUTE or RESTART to a
 <!-- check:info -->
 | word | offset | field | page (parseInfo) |
 |---|---|---|---|
-| 0 | 0 | the protocol: 3 | proto |
+| 0 | 0 | the protocol: 4 | proto |
 | 1 | 4 | an install is open: 1, else 0 | receiving |
 | 2 | 8 | the open install's slot | rxSlot |
 | 3 | 12 | the open install's next offset | next |
@@ -133,6 +134,9 @@ In order:
 2. Refused (1) when the body is shorter than 51 bytes (BEGIN2: 111), the slot is 0 or above 62, or the base is not
    0x0112; BEGIN: when the length is below 0x20 or above 0x2FFE00 (3 MiB - 512); BEGIN2: when the header's fields
    fail stage 1's bounds (section 5.2). The receiver stores the unused ranges as zeros whatever was sent.
+   **Protocol 4: BEGIN (format v1) is always refused** (reason V1): the receiver never unpacks, so it cannot check a
+   packed MAIN OS; a host sends BEGIN2 to every receiver of protocol 2 and later. Every refusal answers its reason
+   (section 2.8: SLOT, BASE, ROOM; 0 when taken).
 3. **The slot's header sector is zeroed first** (status 3 if that write fails): from here on stage 1 never boots what
    was in the slot before, even if the install breaks off.
 4. The install is open: slot, length, CRC, base, name (and v2's fields) are kept for END.
@@ -158,7 +162,9 @@ short last sector that way).
 Refused (1, data 0) unless an install is open and the next offset equals the length. Else every sector is read back
 from the +Drive and its CRC-32 (over exactly the length's bytes) is compared with BEGIN's: a failed read (data 0) or
 another CRC (data: the CRC read) is status 3, and no header is written. Only then is the slot's header written (v1 or
-v2, section 5; status 3 if that write fails). END always closes the install. The page waits up to 120 s for it (the
+v2, section 5; status 3 if that write fails). **Protocol 4:** before the header, the install checks of section 2.8
+ride in the read-back; a check that fails is status 1 with its reason (the CRC first: a CRC failure stays status 3),
+and no header is written (BEGIN zeroed it: the slot stays empty, a PICK of it is refused). END always closes the install. The page waits up to 120 s for it (the
 read-back of 7,718 sectors).
 
 ### 2.5 PICK, FORGET, SLOT
@@ -205,12 +211,46 @@ every command (no +Drive, an erase under way). On status 0 the receiver restarts
 power switch, it does not wait for a save in progress: a host sends it only while the DN2 is idle. A build without it
 answers status 2.
 
+### 2.8 The install checks (protocol 4, 2026-11-28)
+
+Wishes' `docs/design/multitone/format-guard.md` section 9 (the User's decision of 2026-11-27): when a firmware is
+received for install, a set of checks runs, here at END (the receiver: only bytes at fixed places of what it stores,
+sector by sector as the read-back reads them, no unpacking), in the page before it sends a byte, and in the kit
+(`conformance/mtkit/guest.py`, which also models the receiver's: `receiver_reason`). The page and the kit run the whole
+list on the file; the receiver runs the ones marked R. The constants are `csrc/multitone/fgsites.h` (Wishes) and
+`mtkit/guest.py` SITES / ANCHORS.
+
+The reason word: `code << 8 | index`. 0: taken.
+
+<!-- check:reasons -->
+| code | name | what failed | R |
+|---|---|---|---|
+| 1 | V1 | BEGIN (format v1) sent | yes |
+| 2 | HEADER | range 0 does not start with ELE3, or its section count is not 1..16 inside range 0 | yes |
+| 3 | PRODUCT | the container header's product (u32 at 4) is not 52 (Digitone II) | yes |
+| 4 | VERSION | the header's text at 0x13..0x1B is not " 1.12" and four NULs | yes |
+| 5 | ENTRY | the image's first word (the entry) is odd or outside the image | yes |
+| 6 | SITE | index 1 R1 0x401353AE (8 B), 2 U 0x4012681C (6 B), 3 FG 0x4002ED56 (40 B): not stock 1.12's bytes | yes |
+| 7 | ANCHOR | index 1..6: the format guard's anchors (`mtkit/guest.py` ANCHORS): not stock 1.12's bytes | yes |
+| 8 | RAM | index 1..16: that CODE chunk of the DNFW area (after stock's 3,196,288 B) loads inside Multitone's RAM 0x47800000..0x47F10000; 0x81..0x84: an area that cannot be read inside the image | yes |
+| 9 | SLOT | BEGIN / BEGIN2: the slot is 0 or above 62 | yes |
+| 10 | BASE | BEGIN / BEGIN2: the base is not 0x0112 | yes |
+| 11 | ROOM | BEGIN2: the request too short (1), the fields outside stage 1's bounds (2); BEGIN: the length (3) | yes |
+
+The page and the kit also run, on the whole file: every packet's checksum, the container and section 3 as stage 1
+reads them (they unpack within 4 MiB, 1 to 4 MiB), **stock-base** (at least 50 % of stock 1.12's 6,242 MAIN OS
+sectors unchanged: `mtkit/stock112_sectors.crc`, their CRC-32s, no byte of Elektron's), **store-writers** (absolute
+calls of FORMAT 0x4012F612 and the factory content 0x4012F8E8 no more than stock's 2 and 1), the slot round-trips, the
+registry line. The kernel keeps its own boot check of SITE 1..3 and every ANCHOR (a slot written by an older receiver
+or another tool): such a guest is not booted, stage 1 boots instead.
+
 ## 3. Constants
 
 <!-- check:constants -->
 | JS (multitone-fw.js C.) | value | what |
 |---|---|---|
-| PROTO | 3 | the protocol this document describes |
+| PROTO | 4 | the protocol this document describes |
+| CHECKS_MIN | 4 | the first protocol with the install checks: BEGIN refused, the reason words (2.8) |
 | PROTO_MIN | 1 | the oldest protocol a page speaks |
 | ROUTE_MIN | 3 | the first protocol with ROUTE and INFO's word 11 |
 | ROOT_NOBS | 1 | the root's flags, bit 0: the route without the reset (WITHDRAWN 2026-11-27: refused by ROUTE, ignored by stage 1) |

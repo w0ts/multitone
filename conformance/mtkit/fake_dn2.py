@@ -8,6 +8,7 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass, field
 
+from . import guest as G
 from . import proto as P
 from . import slot as sl
 from .bootcheck import decide
@@ -119,7 +120,8 @@ class FakeDN2:
         if cmd == P.RESTART:
             return self._restart(), b""
         if cmd in (P.BEGIN, P.BEGIN2):
-            return self._begin(a, cmd == P.BEGIN2), b""
+            st, why = self._begin(a, cmd == P.BEGIN2)
+            return st, (P.u32(why) if self.proto >= P.CHECKS_MIN else b"")
         if cmd == P.WRITE:
             return self._write(a)
         if cmd == P.END:
@@ -158,26 +160,31 @@ class FakeDN2:
         self.restarts += 1
         return P.OK
 
-    def _begin(self, a: bytes, v2: bool) -> int:
+    def _begin(self, a: bytes, v2: bool) -> tuple[int, int]:
+        """-> (status, the reason word: protocol 4, docs/protocol-7d03.md 2.8)"""
         self.rx = None
+        if not v2 and self.proto >= P.CHECKS_MIN:
+            return P.REFUSED, G.R_V1 << 8 | 1
         if len(a) < (108 if v2 else 48):
-            return P.REFUSED
+            return P.REFUSED, G.R_ROOM << 8 | 1
         n, length, crc, base = struct.unpack_from(">4I", a, 0)
-        if not P.FIRST <= n <= P.LAST or base != sl.BASE:
-            return P.REFUSED
+        if not P.FIRST <= n <= P.LAST:
+            return P.REFUSED, G.R_SLOT << 8 | 1
+        if base != sl.BASE:
+            return P.REFUSED, G.R_BASE << 8 | 1
         fields = None
         if v2:
             img_len, img_crc, count = struct.unpack_from(">3I", a, 48)
             rr = tuple(struct.unpack_from(">3I", a, 60 + 12 * k) for k in range(min(count, sl.RANGES)))
             if count > sl.RANGES or not sl.room(img_len, list(rr), length):
-                return P.REFUSED
+                return P.REFUSED, G.R_ROOM << 8 | 2
             fields = (img_len, img_crc, rr)
         elif not sl.MIN_LEN <= length <= sl.ROOM:
-            return P.REFUSED
+            return P.REFUSED, G.R_ROOM << 8 | 3
         if not self.write(slot_sector(n), ZERO):
-            return P.DRIVE_ERROR
+            return P.DRIVE_ERROR, 0
         self.rx = Install(n, length, crc, a[16:48], fields)
-        return P.OK
+        return P.OK, 0
 
     def _write(self, a: bytes) -> tuple[int, bytes]:
         rx = self.rx
@@ -197,11 +204,17 @@ class FakeDN2:
 
     def _end(self) -> tuple[int, bytes]:
         rx, self.rx = self.rx, None
+        why = P.u32(0) if self.proto >= P.CHECKS_MIN else b""      # (protocol 4: the reason word after the CRC)
         if rx is None or rx.next != rx.length:
-            return P.REFUSED, P.u32(0)
-        got = crc32(self.payload(rx.slot, rx.length))
+            return P.REFUSED, P.u32(0) + why
+        stored = self.payload(rx.slot, rx.length)
+        got = crc32(stored)
         if got != rx.crc:
-            return P.DRIVE_ERROR, P.u32(got)
+            return P.DRIVE_ERROR, P.u32(got) + why
+        if self.proto >= P.CHECKS_MIN and rx.v2 is not None:
+            r = G.receiver_reason(stored, rx.v2[0], rx.v2[2][0][1])
+            if r:
+                return P.REFUSED, P.u32(got) + P.u32(r)
         if rx.v2 is None:
             body = struct.pack(">6I", sl.MAGIC_SLOT, 1, sl.BASE, rx.length, rx.crc, 0) + rx.name + bytes(4)
         else:
@@ -211,8 +224,8 @@ class FakeDN2:
             body += struct.pack(">3I", img_len, img_crc, len(rr)) + b"".join(struct.pack(">3I", *r) for r in full)
             body += bytes(8)
         if not self.write(slot_sector(rx.slot), body + P.u32(crc32(body))):
-            return P.DRIVE_ERROR, P.u32(got)
-        return P.OK, P.u32(got)
+            return P.DRIVE_ERROR, P.u32(got) + why
+        return P.OK, P.u32(got) + why
 
     def _pick(self, a: bytes) -> int:
         n = be32(a, 0) if len(a) >= 4 else -1

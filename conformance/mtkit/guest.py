@@ -6,6 +6,7 @@ docs/protocol-7d03.md (the slot formats) and site/multitone-fw.js (stage 1 detec
 """
 from __future__ import annotations
 
+import pathlib
 import struct
 from dataclasses import dataclass
 from typing import Callable
@@ -17,11 +18,35 @@ from .syx import PRODUCT_DN2, Container, be32, container, crc32, decode
 PASS, FAIL, INFO = "PASS", "FAIL", "INFO"
 
 STOCK_MAIN_LEN = 3196288        # stock 1.12's MAIN OS, unpacked
-# kernel.c vers[] for base 0x0112: the SPI NOR read routine's entry (8 B) and OsUpgradeStart's job call (6 B)
+# kernel.c vers[] for base 0x0112 and csrc/multitone/fgsites.h (the Wishes repository; docs/design/multitone/
+# format-guard.md 9.2): the sites the kernel patches in a guest -- the SPI NOR read routine's entry (R1), OsUpgradeStart's
+# job call (U) and the boot task's +Drive state call with its whole format decision (FG: the kernel's jsr mt_fg_state at
+# 0x4002ED5E, the format guard)
 SITES = (
     ("R1", "the SPI NOR read routine's entry", 0x401353AE, bytes.fromhex("4FEFFFF448D7040C")),
     ("U", "OsUpgradeStart's job call", 0x4012681C, bytes.fromhex("4EB940129C56")),
+    ("FG", "the boot task's +Drive state call and its format decision", 0x4002ED56,
+     bytes.fromhex("4EB94018E0A82F004EB94012D484588F7201B280670E2A3940287A600805000467000E6878017A01")),
 )
+# the stock code the format guard relies on in a guest (fgsites.h ANCHOR 1..6): the flags word's store, MT_READY's
+# setter and its test, the state routine mt_fg_state calls, the boot job's FORMAT and factory content calls
+ANCHORS = (
+    (1, "the start-up's store of the bootstrap's flags word (0x40287A60)", 0x400004E8,
+     bytes.fromhex("41EF000423D040287A60")),
+    (2, "the eMMC init's store of MT_READY (0x4461C68C)", 0x4012C3AE, bytes.fromhex("4461C6B0720123C14461C68C")),
+    (3, "the test of MT_READY before the mount", 0x4012C48C, bytes.fromhex("4AB94461C68C56C071004480")),
+    (4, "MmcFs's state routine (0x4012D484)", 0x4012D484, bytes.fromhex("4FEFFFEC48D7040C207C0001E030246F")),
+    (5, "the boot job's FORMAT call", 0x4002EB40, bytes.fromhex("4EB94012F612")),
+    (6, "the boot job's factory content call", 0x4002EBB2, bytes.fromhex("4EB94012F8E8")),
+)
+FORMAT_FN, FACTORY_FN = 0x4012F612, 0x4012F8E8       # stock's store writers (absolute calls: 2 and 1 in stock 1.12)
+STOCK_CALLS = {FORMAT_FN: 2, FACTORY_FN: 1}
+STOCK_SECTORS = 6242                                 # whole 512-byte sectors of stock 1.12's MAIN OS
+STOCK_TABLE = pathlib.Path(__file__).with_name("stock112_sectors.crc")   # their CRC-32s (stockbase.py; no OS bytes)
+STOCK_SHARE = 0.5                                    # a guest keeps at least half of them
+# the receiver's reason words (protocol 4, docs/protocol-7d03.md 2.8): code << 8 | index
+R_V1, R_HEADER, R_PRODUCT, R_VERSION, R_ENTRY, R_SITE, R_ANCHOR, R_RAM, R_SLOT, R_BASE, R_ROOM = range(1, 12)
+VERSION_TEXT = bytes.fromhex("20312E313200000000")   # the container header's 0x13..0x1C: " 1.12"
 MT_RAM = (0x47800000, 0x47F10000)        # mt.h: the window, then the kernel (code, data, the mark)
 MT_LOAD = 0x47F00000
 MAGIC_HEAD = b"MTKT"
@@ -100,6 +125,96 @@ def check_sites(img: bytes) -> list[Result]:
         out.append(Result(PASS if ok else FAIL, f"site-{sid}",
                           f"{what} at {va:#010x}: {got.hex(' ')}" + ("" if ok else f" (stock: {stock.hex(' ')})")))
     return out
+
+
+def check_anchors(img: bytes) -> list[Result]:
+    out = []
+    for k, what, va, stock in ANCHORS:
+        got = _at(img, va, len(stock))
+        ok = got == stock
+        out.append(Result(PASS if ok else FAIL, f"anchor-{k}",
+                          f"{what} at {va:#010x}" + (": stock's bytes" if ok else f": {got.hex(' ')} (stock: {stock.hex(' ')})")))
+    return out
+
+
+def stock_table() -> list[int] | None:
+    """the CRC-32 of each of stock 1.12's whole MAIN OS sectors (stockbase.py makes the file), or None"""
+    if not STOCK_TABLE.exists():
+        return None
+    raw = STOCK_TABLE.read_bytes()
+    if len(raw) != 4 * STOCK_SECTORS:
+        return None
+    return list(struct.unpack(f">{STOCK_SECTORS}I", raw))
+
+
+def check_stock_base(img: bytes) -> list[Result]:
+    t = stock_table()
+    if t is None:
+        return [Result(FAIL, "stock-base", f"{STOCK_TABLE.name} missing or damaged: run mtkit/stockbase.py")]
+    same = sum(1 for i in range(STOCK_SECTORS) if crc32(img[512 * i:512 * i + 512]) == t[i])
+    ok = same >= STOCK_SHARE * STOCK_SECTORS
+    return [Result(PASS if ok else FAIL, "stock-base",
+                   f"{same:,} of stock 1.12's {STOCK_SECTORS:,} MAIN OS sectors unchanged ({100 * same / STOCK_SECTORS:.1f} %, "
+                   f"at least {int(100 * STOCK_SHARE)} % needed: a firmware built on stock 1.12)")]
+
+
+def check_store_writers(img: bytes) -> list[Result]:
+    """absolute calls of stock's FORMAT and factory content: no more than stock's own (a heuristic: a pc-relative or
+    pointer call is not seen)"""
+    got = {fn: img.count(bytes.fromhex("4EB9") + struct.pack(">I", fn)) for fn in STOCK_CALLS}
+    ok = all(got[fn] <= n for fn, n in STOCK_CALLS.items())
+    return [Result(PASS if ok else FAIL, "store-writers",
+                   f"absolute calls of FORMAT {got[FORMAT_FN]} (stock 2), of the factory content {got[FACTORY_FN]} "
+                   "(stock 1)" + ("" if ok else ": the firmware may format or install factory content past the "
+                                                 "format guard"))]
+
+
+def receiver_reason(payload: bytes, img_len: int, r0_len: int) -> int:
+    """the receiver's install checks at END (csrc/multitone/guestrx.c, protocol 4) on a v2 payload: 0 when they pass,
+    else the reason word (code << 8 | index) of the first failure in its order: the sites past the image, the entry,
+    then the sites and anchors, the container's header (magic and count, product, version), then the RAM"""
+    img = payload[:img_len]
+    p0 = (img_len + 511) & ~511
+    table = [(va, stock, R_SITE << 8 | k) for k, (_, _, va, stock) in enumerate(SITES, 1)]
+    table += [(va, stock, R_ANCHOR << 8 | k) for k, _, va, stock in ANCHORS]
+    for va, stock, why in table:
+        if va - IMAGE + len(stock) > img_len:
+            return why
+    e = be32(img, 0)
+    if e & 1 or e < IMAGE + 4 or e - IMAGE >= img_len:
+        return R_ENTRY << 8 | 1
+    for va, stock, why in table:
+        if _at(img, va, len(stock)) != stock:
+            return why
+    h = payload[p0:p0 + 0x20]
+    count = be32(h, 0x1C)
+    if h[:4] != b"ELE3" or not 1 <= count <= 16 or 0x20 + 16 * count > r0_len:
+        return R_HEADER << 8 | 1
+    if be32(h, 4) != PRODUCT_DN2:
+        return R_PRODUCT << 8 | 1
+    if h[0x13:0x1C] != VERSION_TEXT:
+        return R_VERSION << 8 | 1
+    if img_len > STOCK_MAIN_LEN:
+        a = img[STOCK_MAIN_LEN:]
+        if len(a) < 12:
+            return R_RAM << 8 | 0x81
+        if a[:4] == b"DNFW":
+            total, n = be32(a, 4), be32(a, 8)
+            if n > 64 or 12 + 12 * n > len(a) or total > len(a):
+                return R_RAM << 8 | 0x82
+            codes = []
+            for i in range(n):
+                cid, off, ln = struct.unpack_from(">4sII", a, 12 + 12 * i)
+                if cid == b"CODE":
+                    if len(codes) >= 16 or off > len(a) or 12 > len(a) - off or ln < 12:
+                        return R_RAM << 8 | 0x83
+                    codes.append(off)
+            lo, hi = MT_RAM
+            for j, off in enumerate(codes):
+                load, n_, bss = struct.unpack_from(">3I", a, off)
+                if load < hi and (load >= lo or n_ + bss > lo - load):
+                    return R_RAM << 8 | (j + 1)
+    return 0
 
 
 def check_fit(fw: Firmware) -> list[Result]:
@@ -193,6 +308,9 @@ def run(raw: bytes,
     if fw.image is None:
         return out
     out += check_sites(fw.image)
+    out += check_anchors(fw.image)
+    out += check_stock_base(fw.image)
+    out += check_store_writers(fw.image)
     out += check_fit(fw)
     res, is_stage1 = check_stage1(fw.image)
     out += res

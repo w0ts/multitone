@@ -159,7 +159,7 @@ class FallbackWithoutFormat(unittest.TestCase):
     """a failed guest boot falls back to stock, and the drive stays as it was (the kit's model of stage 1)"""
 
     def dn2(self, tries: int) -> FakeDN2:
-        dn2 = FakeDN2()
+        dn2 = FakeDN2(proto=3)                                   # (a protocol 3 receiver: v1 taken)
         dn2.sectors.update(stock_store())                 # stock's store beside Multitone's range
         Host(dn2.handle).install(CONT, 1, "GUEST", 1)
         dn2.put_root(Root(pick=1, pending=1, tries=tries))

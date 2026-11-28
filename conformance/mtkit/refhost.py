@@ -60,14 +60,16 @@ class Host:
             payload = cont
             r = self.ask(P.BEGIN, head + P.u32(len(cont)) + P.u32(crc32(cont)) + P.u32(sl.BASE) + sl.name_bytes(name))
         if r.status != P.OK:
-            raise HostError(f"BEGIN: status {r.status}")
+            why = be32(r.data, 0) if len(r.data) >= 4 else 0
+            raise HostError(f"BEGIN: status {r.status}, reason {why:#06x}")
         for off in range(0, len(payload), P.SECTOR):
             r = self.ask(P.WRITE, P.u32(off) + payload[off:off + P.SECTOR])
             if r.status != P.OK:
                 raise HostError(f"WRITE {off:#x}: status {r.status}")
         r = self.ask(P.END)
         if r.status != P.OK:
-            raise HostError(f"END: status {r.status}, CRC read back {be32(r.data, 0):08x}")
+            why = be32(r.data, 4) if len(r.data) >= 8 else 0          # (protocol 4: the reason word, 2.8)
+            raise HostError(f"END: status {r.status}, CRC read back {be32(r.data, 0):08x}, reason {why:#06x}")
         return fmt
 
     def pick(self, n: int) -> int:

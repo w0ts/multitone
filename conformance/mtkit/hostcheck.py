@@ -51,8 +51,9 @@ def _slot_results(dn2: FakeDN2, n: int, cont: bytes | None) -> list[Result]:
     return out
 
 
-def replay(messages: list[bytes], cont: bytes | None = None) -> list[Result]:
-    dn2 = FakeDN2()
+def replay(messages: list[bytes], cont: bytes | None = None, proto: int = P.PROTO) -> list[Result]:
+    """PROTO: the receiver replayed against (4: the install checks; a host that sends format v1 to it fails)"""
+    dn2 = FakeDN2(proto=proto)
     out: list[Result] = []
     seen_info, last_seq = False, None
     for k, msg in enumerate(messages, 1):

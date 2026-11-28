@@ -76,7 +76,7 @@ class Frames(unittest.TestCase):
         self.assertEqual(cmds, P.NAMES)
 
     def test_ignored_frames(self):
-        dn2 = FakeDN2()
+        dn2 = FakeDN2(proto=3)                                   # (a protocol 3 receiver: v1 taken)
         self.assertIsNone(dn2.handle(bytes.fromhex("F0 00 20 3C 7D 03 00 01 F7")))      # shorter than 10
         self.assertIsNone(dn2.handle(P.request(1, P.INFO)[:-1] + b"\x00"))               # no F7
         self.assertIsNone(dn2.handle(bytes.fromhex("F0 00 20 3C 7D 02 00 00 01 01 F7")))  # another channel
@@ -85,7 +85,7 @@ class Frames(unittest.TestCase):
 
 class Receiver(unittest.TestCase):
     def setUp(self):
-        self.dn2 = FakeDN2()
+        self.dn2 = FakeDN2(proto=3)                              # (protocol 3: format v1 taken; 4: ProtocolFour)
         self.host = Host(self.dn2.handle)
 
     def ask(self, cmd, args=b""):
@@ -255,7 +255,7 @@ class Receiver(unittest.TestCase):
 
 
 def capture(fn) -> list[bytes]:
-    dn2, sent = FakeDN2(), []
+    dn2, sent = FakeDN2(proto=3), []
 
     def t(msg):
         sent.append(msg)
@@ -267,7 +267,7 @@ def capture(fn) -> list[bytes]:
 class HostReplay(unittest.TestCase):
     def test_reference_host_passes(self):
         msgs = capture(lambda h: (h.install(CONT, 4, "OK", 1), h.pick(4)))
-        res = replay(msgs, None)
+        res = replay(msgs, None, proto=3)                           # (format v1: a protocol 3 receiver)
         self.assertFalse([r for r in res if r.status == G.FAIL], res)
         self.assertTrue(any(r.check == "slot" and r.status == G.PASS for r in res))
 
@@ -280,7 +280,7 @@ class HostReplay(unittest.TestCase):
             "order": [P.request(1, P.BEGIN2, bytes(108))],          # BEGIN2 before INFO
         }
         for check, bad in cases.items():
-            res = replay(bad, None)
+            res = replay(bad, None, proto=3)
             self.assertIn(check, {r.check for r in res if r.status == G.FAIL}, check)
 
     def test_route_needs_info_first(self):

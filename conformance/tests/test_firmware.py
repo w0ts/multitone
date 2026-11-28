@@ -19,6 +19,7 @@ KIT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(KIT))
 
 from mtkit import guest as G                    # (the kit's package; the path is set just above)
+from mtkit import proto as P
 from mtkit import slot as sl
 from mtkit.depack import depack, main_os
 from mtkit.fake_dn2 import FakeDN2
@@ -80,7 +81,7 @@ class Stock112(unittest.TestCase):
         self.assertEqual([r.check for r in G.run(bytes(raw)) if r.status == G.FAIL], ["syx"])
 
     def test_install_both_formats_and_replay(self):
-        dn2, sent = FakeDN2(), []
+        dn2, sent = FakeDN2(proto=3), []                        # (format v1: a protocol 3 receiver)
 
         def t(msg):
             sent.append(msg)
@@ -89,9 +90,52 @@ class Stock112(unittest.TestCase):
         self.assertEqual(host.install(self.cont, 1, "STOCK", 1), 1)
         self.assertEqual(host.install(self.cont, 2, "STOCK", 2), 2)
         self.assertEqual((host.slot(1).version, host.slot(2).version), (1, 2))
-        res = replay(sent, self.cont)
+        res = replay(sent, self.cont, proto=3)
         self.assertEqual(failed(res), [])
         self.assertEqual(sum(r.check == "same" and r.status == G.PASS for r in res), 2)
+
+    def test_protocol_4_takes_stock_in_v2_and_refuses_v1(self):
+        dn2 = FakeDN2()
+        host = Host(dn2.handle)
+        self.assertEqual(host.install(self.cont, 1, "STOCK"), 2)
+        self.assertEqual(host.slot(1).version, 2)
+        with self.assertRaises(Exception):
+            host.install(self.cont, 2, "STOCK", 1)
+        r = host.ask(P.BEGIN, P.u32(3) + P.u32(len(self.cont)) + P.u32(crc32(self.cont)) + P.u32(sl.BASE) + bytes(32))
+        self.assertEqual((r.status, r.data), (P.REFUSED, P.u32(0x0101)))
+
+    def test_the_receivers_checks_on_stock_and_each_changed_byte(self):
+        """protocol 4 (guestrx.c, docs/protocol-7d03.md 2.8): stock 1.12 passes; one byte changed at a site or an
+        anchor, the header, the product, the version or the entry: that check's reason"""
+        s2 = sl.slot_v2(self.cont)
+        r0 = s2.ranges[0][1]
+        self.assertEqual(G.receiver_reason(s2.payload, s2.img_len, r0), 0)
+        p0 = (s2.img_len + 511) & ~511
+        cases = [(va + len(b) - 1 - G.IMAGE, 0x0600 | k) for k, (_, _, va, b) in enumerate(G.SITES, 1)]
+        cases += [(va + len(b) - 1 - G.IMAGE, 0x0700 | k) for k, _, va, b in G.ANCHORS]
+        cases += [(p0, 0x0201), (p0 + 0x1F, 0x0201), (p0 + 7, 0x0301), (p0 + 0x14, 0x0401), (3, 0x0501)]
+        for at, why in cases:
+            pay = bytearray(s2.payload)
+            pay[at] ^= 0x01 if at != p0 + 0x1F else 0x06       # (the count: 6 -> 0)
+            self.assertEqual(G.receiver_reason(bytes(pay), s2.img_len, r0), why, hex(at))
+
+    def test_a_code_chunk_in_multitones_ram_is_refused(self):
+        s2 = sl.slot_v2(self.cont)
+        img = s2.payload[:s2.img_len]
+        area = (b"DNFW" + P.u32(56) + P.u32(1) + b"CODE" + P.u32(24) + P.u32(32)
+                + P.u32(0x47F00000) + P.u32(16) + bytes(24))
+        big = img + area
+        pay = big + bytes(-len(big) % 512) + s2.payload[(s2.img_len + 511) & ~511:]
+        self.assertEqual(G.receiver_reason(pay, len(big), s2.ranges[0][1]), 0x0801)
+        self.assertEqual([r.check for r in G.check_ram(big) if r.status == G.FAIL], ["ram"])
+
+    def test_stock_base_and_store_writers(self):
+        img = depack(main_os(self.cont)[0])
+        self.assertEqual(failed(G.check_stock_base(img) + G.check_store_writers(img)), [])
+        other = bytes(len(img))                                 # nothing of stock 1.12 left
+        self.assertEqual([r.check for r in G.check_stock_base(other) if r.status == G.FAIL], ["stock-base"])
+        extra = img + bytes.fromhex("4EB94012F612")             # a third absolute call of FORMAT
+        self.assertEqual([r.check for r in G.check_store_writers(extra) if r.status == G.FAIL], ["store-writers"])
 
 
 class Guest(unittest.TestCase):

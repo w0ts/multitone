@@ -210,16 +210,20 @@ export function localPane({ key, ext, dragType, onChange = () => {}, say = () =>
   function units(names) {
     const set = new Set(names);
     const whole = (d) => { const h = inside(d); return h.length > 0 && h.every((f) => set.has(f.name)); };
+    // only the folders inside the one shown count (the User, 2026-11-28: "i am IN _sample on the left": its name, and
+    // the names above it, are never sent); a file right in the shown folder keeps no folder
+    const below = (d) => !here || d.startsWith(here + "/");
     return names.map((name) => {
       const ps = name.split("/").slice(0, -1);
       for (let i = 1; i <= ps.length; i++) {
         const d = ps.slice(0, i).join("/");
-        if (whole(d)) return { name, base: parentOf(d) };
+        if (below(d) && whole(d)) return { name, base: parentOf(d) };
       }
       return { name, base: parentOf(name) };
     });
   }
-  sel.bind(() => files.map((f) => f.name), render);
+  // (tree) all / none ticks what the shown folder holds, not the whole tree
+  sel.bind(() => files.filter((f) => !tree || !here || f.name.startsWith(here + "/")).map((f) => f.name), render);
 
   const node = el("div", { class: "pane local" });
   if (!hasFolderApi()) {

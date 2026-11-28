@@ -67,7 +67,7 @@ export function mountLibrary(panel, ctx, kind) {
   function pick(b) {
     wanted = b; sel.clear();
     pressed();
-    if (cache.has(b)) { bank = cache.get(b); render(); st.set(`Bank ${b}: ${bank.used} of ${ctx.dnx.BANK_SIZE[kind]} used.`); return; }
+    if (cache.has(b)) { bank = cache.get(b); render(); st.set(`Bank ${b}: ${bank.used} of ${ctx.dnx.BANK_SIZE[kind]} used.`); if (kind === "preset") machines(bank); return; }
     read();
   }
 
@@ -261,7 +261,9 @@ export function mountLibrary(panel, ctx, kind) {
   /** PLAN [{bank, files: [{name, bytes, slot?}]}] -> each file into its bank's empty slot (its own slot when its name
    *  says one, "B004 NAME", and that slot is empty; else the next empty one), after ONE confirmation for all (empty
    *  slots only: nothing is replaced). Files that do not fit are named and left out */
-  const sendPlan = (plan) => ctx.job(`Sending ${plan.reduce((a, p) => a + p.files.length, 0)} ${kind}s`, async () => {
+  // after a send, the machines and tags of the presets just written are read (the bank shown now; the others when picked)
+  const sendPlan = (plan) => sendOnly(plan).then((r) => { if (kind === "preset" && bank) machines(bank); return r; });
+  const sendOnly = (plan) => ctx.job(`Sending ${plan.reduce((a, p) => a + p.files.length, 0)} ${kind}s`, async () => {
     const device = await ctx.getDevice();
     const jobs = [], left = [], lines = [];
     for (const p of plan) {

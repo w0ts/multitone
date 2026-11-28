@@ -177,10 +177,10 @@ export function mountSamples(panel, ctx) {
     const what = [rows.length ? `${rows.length} sample${rows.length > 1 ? "s" : ""}` : "", folders.length ? `${folders.length} folder${folders.length > 1 ? "s" : ""}` : ""].filter(Boolean).join(" and ");
     if (!(await ask([`Delete ${what} from the +Drive library?`, "This cannot be undone. Project slots already loaded from them keep their copies."]))) return;
     let gone = 0;
-    await ctx.job(`Deleting ${what} from the +Drive`, async () => {
+    await linkTransfer(link, () => ctx.job(`Deleting ${what} from the +Drive`, async () => {
       for (const e of rows) { st.set(`Deleting ${gone + 1} of ${rows.length}: ${e.name}`); await link.call(LIB.DELETE, [e.k & 255, e.k >> 8], 10000); gone++; }
       for (const f of folders) await link.call(LIB.DROP, [f], 10000, 1).catch(() => null);
-    });
+    }));   // a delete writes the +Drive: the engine held (the User, 2026-11-28: !CPU while deleting)
     dsel.clear();
     await read();
     st.set(`${gone} of ${rows.length} sample${rows.length === 1 ? "" : "s"} deleted${folders.length ? ", their folders removed" : ""}.`, gone === rows.length ? "ok" : "warn");
@@ -193,7 +193,7 @@ export function mountSamples(panel, ctx) {
       lib = await readLibrary(link, (d, n) => ctx.progress(d, n));
       const free = lib.room != null ? ` · ${bytesText(Math.max(0, lib.room - lib.used))} free` : "";
       st.set(`${lib.rows.length} of ${lib.cap.toLocaleString()} samples in ${lib.folders.filter(Boolean).length} folders${free}.`, "ok");
-    }).catch((e) => st.set(errorText(e), "bad")).finally(() => ctx.progress(null));
+    }, { pause: false }).catch((e) => st.set(errorText(e), "bad")).finally(() => ctx.progress(null));
     render(); panes?.sync();
   }
 
@@ -289,7 +289,7 @@ export function mountSamples(panel, ctx) {
             if (/library has no room|no answer/.test(errorText(e))) throw e;   // nothing after it would land either
           }
         }
-      }), { pause });
+      }, { pause }), { pause });
     } finally {
       sending = false; stopBtn.hidden = true; ctx.progress(null);
       await read();

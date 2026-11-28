@@ -90,7 +90,7 @@ export function start(opts = {}) {
     beat();
     return () => { on = false; if (t != null) T.clearTimeout(t); };
   }
-  async function job(label, fn, { pause = false } = {}) {
+  async function job(label, fn, { pause = true } = {}) {
     if (busy()) { say(`Busy: ${running ?? "the firmware panel"}. Wait for it to finish.`, "warn"); return undefined; }
     running = label;
     say(`${label}…`);

@@ -82,7 +82,7 @@ export function mountLibrary(panel, ctx, kind) {
         const ok = await ctx.job(`Reading ${LABEL[kind].toLowerCase()} bank ${letter}`, async () => {
           cache.set(letter, await ctx.dnx.listBank(await ctx.getDevice(), kind, letter));
           return true;
-        }).finally(() => ctx.progress(null));
+        }, { pause: false }).finally(() => ctx.progress(null));
         if (!ok) return;                 // refused (another job) or failed: the status line says why
       }
       bank = cache.get(wanted);
@@ -153,7 +153,7 @@ export function mountLibrary(panel, ctx, kind) {
   const editOnDrive = async (e) => {
     const now = { name: e.name, tags: e.tags != null ? ctx.dnx.tagNames(e.tags) : null };
     if (now.tags == null) {                          // its tags not read yet: read them first
-      const info = await ctx.job(`Reading ${slotName(e)}`, async () => ctx.dnx.presetInfo(await ctx.getDevice(), bank.bank, e.index));
+      const info = await ctx.job(`Reading ${slotName(e)}`, async () => ctx.dnx.presetInfo(await ctx.getDevice(), bank.bank, e.index), { pause: false });
       if (!info) return;
       e.machine = info.machine; e.tags = info.tags; now.tags = ctx.dnx.tagNames(info.tags);
     }
@@ -168,7 +168,7 @@ export function mountLibrary(panel, ctx, kind) {
       bank = fresh; cache.set(bank.bank, bank); render();
       st.set(r.outcome === "written" ? `${r.from.name} → ${r.to.name}: ${r.verified ? "written and read back" : "written, NOT verified"}${r.notes.length ? ` (${r.notes.join("; ")})` : ""}.`
         : r.outcome === "unchanged" ? "Nothing changed." : "Cancelled.", r.outcome === "written" && !r.verified ? "warn" : "ok");
-    });
+    }, { pause: false });   // one preset: no pause (the User, 2026-11-28)
   };
   // a preset file in the folder: its name and tags edited inside it (the preset and the manifest's tags), and the file
   // renamed to match ("B001 OLD.dn2pst" -> "B001 NEW.dn2pst": the part before the old name kept)

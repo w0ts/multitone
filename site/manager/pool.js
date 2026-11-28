@@ -65,7 +65,7 @@ export function mountPool(panel, ctx, { classic } = {}) {
       ctx.progress(0, 0);
       pool = await readPool(ctx.link(), SLOTS);
       st.set(`${pool.length} of ${SLOTS} slots hold a sample.`);
-    });
+    }, { pause: false });
     render(); panes?.sync();
   }
 

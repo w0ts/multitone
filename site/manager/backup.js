@@ -61,7 +61,7 @@ export function mountBackup(panel, ctx) {
     st.set(`${f.name}: ${m.device.name}${m.device.firmwareVersion ? ` OS ${m.device.firmwareVersion}` : ""}, taken ${m.taken}; ` +
       `${opened.entries.length} items${opened.damaged.length ? `, ${opened.damaged.length} DAMAGED (not offered)` : ""}` +
       `${opened.unlisted.some((u) => u.startsWith("wishes/")) ? ", with samples" : ""}.`, opened.damaged.length ? "warn" : "");
-  });
+  }, { pause: false });
 
   const restore = () => ctx.job("Restoring", async () => {
     if (!opened) throw new Error("open a backup first");

@@ -25,7 +25,7 @@ export function mountProjects(panel, ctx) {
     projects = (await ctx.dnx.listProjects(device)).filter((p) => p.name.trim() !== "");
     render();
     st.set(`${projects.length} of ${SLOTS} slots hold a project.`);
-  });
+  }, { pause: false });
 
   function render() {
     const bySlot = new Map(projects.map((p) => [p.index, p]));

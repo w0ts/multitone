@@ -442,6 +442,8 @@
         5: "is damaged (its CRC-32 does not check)",
         6: "has a registry number above 0x3FFF",
         7: "names a registered firmware number with another brand or name than the registry's",
+        8: "is registry line 0 (Elektron . DN2): this is a Multitone stage 1 image (stock 1.12 + the kernel), the OS "
+          + "of the flash, never a slot's firmware",
       }[i] || `failed check ${i}`);
       default: return `reason ${hex8(why)}`;
     }
@@ -796,11 +798,13 @@
   //    find/parse: the magic, then a descriptor that parses and whose CRC checks), sends its offset as BEGIN2's desc_off
   //    (protocol 6 with identity records) and runs the receiver's END checks on it first; the reason IDENT, 12 << 8 | k --
   const MAGIC_FW = 0x4D544657;   // 'MTFW'
-  const IDENT = { MAGIC: 1, LAYOUT: 2, SIZE: 3, OUTSIDE: 4, CRC: 5, NUMBER: 6, REGISTRY: 7 };
+  // STAGE1 (the User, 2026-11-28: "we should actually refuse such image"): number 0 is Multitone's stage 1, which goes
+  // into the flash as the OS; plain stock 1.12 carries no descriptor and still installs
+  const IDENT = { MAGIC: 1, LAYOUT: 2, SIZE: 3, OUTSIDE: 4, CRC: 5, NUMBER: 6, REGISTRY: 7, STAGE1: 8 };
   const IDENT_SIZE = [76, 2140];  // the receiver's bounds on a descriptor's size (with its CRC)
   /** the receiver's END checks on the descriptor at OFF in IMG (its first IMGLEN bytes) -> 0, or IDENT's k (the order the
    *  rules were given: magic, layout 1 or 2, size 76..2140, inside the image, the CRC, number <= 0x3FFF, then for numbers
-   *  0..3 brand and name the registry's) */
+   *  0..3 brand and name the registry's, then number 0 refused: a stage-1 image, never a slot's) */
   function identReason(img, imgLen, off, registry = REGISTRY) {
     if (off >= imgLen || imgLen - off < 8) return IDENT.OUTSIDE;
     if (get32(img, off) !== MAGIC_FW) return IDENT.MAGIC;
@@ -813,6 +817,7 @@
     if (number > C.NUMBER_MAX) return IDENT.NUMBER;
     const line = number <= 3 ? registry.firmwares.find((f) => f.number === number) : null;
     if (number <= 3 && (!line || asciiAt(img, off + 16, 16) !== line.brand || asciiAt(img, off + 32, 16) !== line.name)) return IDENT.REGISTRY;
+    if (number === 0) return IDENT.STAGE1;
     return 0;
   }
   /** the descriptor at OFF (its structure already checked) -> {layout, size, number, flags, version, brand, name, date,
@@ -833,13 +838,19 @@
     for (let at = 0; at + 8 <= imgLen; at++) {
       if (img[at] !== 0x4D || get32(img, at) !== MAGIC_FW) continue;
       const k = identReason(img, imgLen, at, registry);
-      const d = k === 0 || k === IDENT.NUMBER || k === IDENT.REGISTRY ? descriptorAt(img, at) : null;
+      const d = k === 0 || k === IDENT.NUMBER || k === IDENT.REGISTRY || k === IDENT.STAGE1 ? descriptorAt(img, at) : null;
       if (d && d.countsOk) good.push({ off: at, desc: d, k }); else stray++;
     }
     if (!good.length) return { off: 0xFFFFFFFF, desc: null, reason: 0, text: "", found: 0, stray };
     if (good.length > 1) return { off: 0xFFFFFFFF, desc: null, reason: 0, found: good.length, stray, text: `the firmware carries ${good.length} identities (MTFW descriptors), one expected` };
     const g = good[0];
     return { off: g.off, desc: g.desc, reason: g.k ? REASON.IDENT << 8 | g.k : 0, text: g.k ? reasonText(REASON.IDENT << 8 | g.k) : "", found: 1, stray };
+  }
+  /** FW (checkFirmware's result) -> its identity (findDescriptor) when it is a Multitone stage-1 image (registry line 0,
+   *  IDENT STAGE1), else null: such an image is never sent to a slot (scripts/mt_cli.py stage1_image, guestrx.c IDENT 8) */
+  function stage1Image(fw) {
+    const id = fw && (fw.identity || (fw.v2 ? findDescriptor(fw.v2.payload, fw.v2.imgLen) : null));
+    return id && id.reason === (REASON.IDENT << 8 | IDENT.STAGE1) ? id : null;
   }
   /** a slot (parseSlot) and its record (parseIdentity, or null) -> {number, by}: the record's number; else stock 1.12
    *  (number 0) by its image CRC; else null, not identified (2.5, 4.3 rule 1) */
@@ -1088,6 +1099,9 @@
       checkSlot(n, false);
       aborted = false;
       if (crc32(fw.bytes) !== fw.crc) throw new MtError("input", "the container changed since it was checked");
+      // a Multitone stage-1 image (descriptor line 0) is never sent, whatever the receiver: it is the flash's OS
+      const s1 = stage1Image(fw);
+      if (s1) throw Object.assign(new MtError("checks", `Not sent: ${s1.text}.`), { reason: s1.reason, untouched: true });
       const i = await readInfo(o.TRIES);
       const checks = i.proto >= o.CHECKS_MIN;
       const v2 = i.proto >= 2 && fw.v2 ? fw.v2 : null;
@@ -1604,7 +1618,8 @@
         // its identity (protocol 6 with identity records: the slot is named by it; without one the slot shows as "Slot n")
         + (!r.identity ? "" : r.identity.desc
           ? ` Identity: ${esc(r.identity.desc.brand)} . ${esc(r.identity.desc.name)} . ${esc(versionText(r.identity.desc.version))}${r.identity.desc.date ? `, built ${esc(r.identity.desc.date)}` : ""}, registry number ${r.identity.desc.number}.`
-            + (r.identity.reason ? ` <b>${esc(r.identity.text)}</b>: a DN2 with identity records refuses it.` : "")
+            + (stage1Image(r) ? ` <b>${esc(r.identity.text)}</b>: this page never stores it in a slot.`
+              : r.identity.reason ? ` <b>${esc(r.identity.text)}</b>: a DN2 with identity records refuses it.` : "")
           : r.identity.text ? ` <b>Identity: ${esc(r.identity.text)}</b>.` : " No identity (no MTFW descriptor): its slot shows as \"Slot n\".")
         + (S.known ? ` Checked: ${esc(S.known)}.`
           : " <b>Unchecked file:</b> not one this page lists (a cleared Wishes build, Elektron's OS 1.12). It is stored as it is; nothing here checks what it does on the DN2.");
@@ -1667,7 +1682,7 @@
     parseInfo, parseSlot, statusText, createManager, MtError, mount, timers,
     ERASE_OP, ERASE_NAME, ERASE_CONFIRM, ERASE_REASON, ERASE_OUTCOME, ERASE_PHASE, ERASE_FAIL, REGISTRY_LINES, REGISTRY, parseRegistry,
     ceiling, normSpans, cutSpans, planId, planErase, checkEraseTarget, eraseArgs, parseIdentity, slotIdentity,
-    versionText, slotText, IDENT, identReason, descriptorAt, findDescriptor, parseEraseStatus, keptFormats,
+    versionText, slotText, IDENT, identReason, descriptorAt, findDescriptor, stage1Image, parseEraseStatus, keptFormats,
     LOCK_KINDS, LOCK_STATUS, lockKind, checkLock, lockArgs, parseLock };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.MultitoneFw = api;

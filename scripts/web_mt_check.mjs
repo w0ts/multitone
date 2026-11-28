@@ -574,6 +574,7 @@ async function identChecks() {
     ["6 NUMBER 0x4000", 6, withDesc(mtfwDesc({ number: 0x4000 })), at],
     ["7 REGISTRY (number 3, name Wishez)", 7, withDesc(mtfwDesc({ name: "Wishez" })), at],
     ["7 REGISTRY (number 0, brand w0ts)", 7, withDesc(mtfwDesc({ number: 0, name: "DN2" })), at],
+    ["8 STAGE1 (number 0, Elektron . DN2: a Multitone stage-1 image)", 8, withDesc(mtfwDesc({ number: 0, brand: "Elektron", name: "DN2", version: 0x010C0000 })), at],
   ];
   for (const [name, k, fw, off] of cases) {
     const got = M.identReason(fw.v2.payload, fw.v2.imgLen, off), model = modelIdent(fw.v2.payload, fw.v2.imgLen, off);
@@ -582,7 +583,7 @@ async function identChecks() {
   check("IDENT passes: dn2mk2 (2, De-Pattern), a member past the registered lines (number 50, any brand)",
     M.identReason(withDesc(mtfwDesc({ number: 2, brand: "De-Pattern", name: "dn2mk2" })).v2.payload, L, at) === 0
     && M.identReason(withDesc(mtfwDesc({ number: 50, brand: "someone", name: "thing" })).v2.payload, L, at) === 0);
-  check("IDENT's seven sentences differ", new Set([1, 2, 3, 4, 5, 6, 7].map((k) => M.reasonText(12 << 8 | k))).size === 7);
+  check("IDENT's eight sentences differ", new Set([1, 2, 3, 4, 5, 6, 7, 8].map((k) => M.reasonText(12 << 8 | k))).size === 8);
 
   // the install at protocol 6 with identity records: desc_off after the 108 bytes, the name zeros, END's MTID, the panel's name
   let d = model({ proto: 6 }), m = manager(d);
@@ -608,6 +609,18 @@ async function identChecks() {
   d = model({ proto: 6 }); m = manager(d);
   let e = await m.install(bad7, 5, "x").catch((x) => x);
   check("a descriptor naming number 3 with another name: not sent (IDENT 7), INFO alone", e.code === "checks" && e.reason === (12 << 8 | 7) && e.untouched && same(d.cmds, [1]), e.message);
+  // a stage-1 image (line 0, Elektron . DN2; the User, 2026-11-28): never sent, nothing at all asked, at any protocol
+  const s1fw = withDesc(mtfwDesc({ number: 0, brand: "Elektron", name: "DN2", version: 0x010C0000 }));
+  const s1id = M.findDescriptor(s1fw.v2.payload, s1fw.v2.imgLen);
+  check("a stage-1 image: found (number 0), its reason IDENT 8, stage1Image says so; Wishes (3) and no descriptor are not",
+    s1id.off === at && s1id.desc.number === 0 && s1id.reason === (12 << 8 | 8) && M.stage1Image(s1fw) && !M.stage1Image(fw2) && !M.stage1Image(goodFw())
+    && /stage 1 image/.test(s1id.text), JSON.stringify(s1id));
+  for (const [p, caps] of [[6, 7], [4, 7], [2, 0]]) {
+    const ds = model({ proto: p, caps }), ms = manager(ds);
+    const es = await ms.install(s1fw, 5, "x").catch((x) => x);
+    check(`protocol ${p}: a stage-1 image not sent (IDENT 8), no command at all, the slot untouched`,
+      es.code === "checks" && es.reason === (12 << 8 | 8) && es.untouched && ds.cmds.length === 0 && /stage 1 image/.test(es.message), `${es.code} ${ds.cmds} ${es.message}`);
+  }
   e = await m.install(two, 5, "x").catch((x) => x);
   check("two descriptors: not sent, said", e.code === "checks" && /2 identities/.test(e.message));
   const rawAsk = (dd, cmd, args) => new Promise((res) => dd.handle(M.message(9, cmd, args), (b) => res(M.parse(b))));
@@ -812,6 +825,7 @@ function modelIdent(img, imgLen, off) {
   if (number > 0x3FFF) return 6;
   const line = REG_LINES.find((l) => l.number === number);
   if (number <= 3 && (!line || textAt(img, off + 16, 16) !== line.brand || textAt(img, off + 32, 16) !== line.name)) return 7;
+  if (number === 0) return 8;
   return 0;
 }
 // END's MTID record from the descriptor: its bytes 8..47, its date (layout 2) at 48..57

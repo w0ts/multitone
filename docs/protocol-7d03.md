@@ -248,7 +248,7 @@ The reason word: `code << 8 | index`. 0: taken.
 | 9 | SLOT | BEGIN / BEGIN2: the slot is 0 or above 62 | yes |
 | 10 | BASE | BEGIN / BEGIN2: the base is not 0x0112 | yes |
 | 11 | ROOM | BEGIN2: the request too short (1), the fields outside stage 1's bounds (2); BEGIN: the length (3) | yes |
-| 12 | IDENT | protocol 6, END with BEGIN2's desc_off: the MTFW descriptor there, checked in this order, the first failure: 1 magic, 2 layout (1 or 2), 3 size outside 76..2140, 4 outside the image, 5 CRC, 6 number above 0x3FFF, 7 brand/name not the registry's (numbers 0..3) | yes |
+| 12 | IDENT | protocol 6, END with BEGIN2's desc_off: the MTFW descriptor there, checked in this order, the first failure: 1 magic, 2 layout (1 or 2), 3 size outside 76..2140, 4 outside the image, 5 CRC, 6 number above 0x3FFF, 7 brand/name not the registry's (numbers 0..3), 8 number 0: registry line 0 is Multitone's stage 1 (stock 1.12 + the kernel, the OS of the flash), never a slot's firmware (2026-11-28; plain stock 1.12 has no descriptor and still installs; the page refuses it before sending, at any protocol) | yes |
 
 The page and the kit also run, on the whole file: every packet's checksum, the container and section 3 as stage 1
 reads them (they unpack within 4 MiB, 1 to 4 MiB), **stock-base** (at least 50 % of stock 1.12's 6,242 MAIN OS

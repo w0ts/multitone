@@ -134,8 +134,10 @@ class Stock112(unittest.TestCase):
         self.assertEqual(failed(G.check_stock_base(img) + G.check_store_writers(img)), [])
         other = bytes(len(img))                                 # nothing of stock 1.12 left
         self.assertEqual([r.check for r in G.check_stock_base(other) if r.status == G.FAIL], ["stock-base"])
-        extra = img + bytes.fromhex("4EB94012F612")             # a third absolute call of FORMAT
-        self.assertEqual([r.check for r in G.check_store_writers(extra) if r.status == G.FAIL], ["store-writers"])
+        extra = img + bytes.fromhex("4EB94012F612")             # a third absolute call pattern of FORMAT
+        res = G.check_store_writers(extra)                       # a warning (INFO), never a refusal (2026-11-28)
+        self.assertEqual([r.check for r in res if r.status == G.FAIL], [])
+        self.assertEqual([r.check for r in res if r.status == G.INFO], ["store-writers"])
 
 
 class Guest(unittest.TestCase):

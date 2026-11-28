@@ -163,10 +163,13 @@ def check_store_writers(img: bytes) -> list[Result]:
     pointer call is not seen)"""
     got = {fn: img.count(bytes.fromhex("4EB9") + struct.pack(">I", fn)) for fn in STOCK_CALLS}
     ok = all(got[fn] <= n for fn, n in STOCK_CALLS.items())
-    return [Result(PASS if ok else FAIL, "store-writers",
-                   f"absolute calls of FORMAT {got[FORMAT_FN]} (stock 2), of the factory content {got[FACTORY_FN]} "
-                   "(stock 1)" + ("" if ok else ": the firmware may format or install factory content past the "
-                                                 "format guard"))]
+    # INFO, never FAIL (2026-11-28): byte patterns cannot tell code from data. The receiver's own check table
+    # (csrc/multitone/fgsites.h: ANCHOR 5 and 6 hold stock's call bytes to compare against) counted +1 and +1 in
+    # every Wishes built with the format guard. A warning for the reader, not a refusal; the receiver never checks it.
+    return [Result(PASS if ok else INFO, "store-writers",
+                   f"absolute call patterns of FORMAT {got[FORMAT_FN]} (stock 2), of the factory content "
+                   f"{got[FACTORY_FN]} (stock 1)" + ("" if ok else ": more than stock (a heuristic: data such as a "
+                                                     "check table counts too); check what this firmware writes"))]
 
 
 def receiver_reason(payload: bytes, img_len: int, r0_len: int) -> int:

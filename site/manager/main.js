@@ -70,17 +70,21 @@ export function start(opts = {}) {
 
   // PAUSE for every transfer (the User, 2026-11-28: "it should be for every transfer ... manager decide if it is
   // transfer just one preset, no pause"): a job with {pause: true} holds the DN2's engine while it runs. DNX's transfers
-  // (presets, kits, projects, backups) speak Elektron's file protocol, which has no flag: a flagged INFO on Multitone's
-  // 7D 03 every second holds it (the DN2 resumes 2 s after the last flagged message; protocol-7d03.md section 1).
-  // Replies to it are nobody's (their seq is no session's) and are left alone.
+  // (presets, kits, projects, backups) speak Elektron's file protocol, which has no flag: Wishes' sample-link STATUS
+  // (7D 01 command 3, no arguments, seq | 0x8000) every second holds it; Wishes reads the flag on any 7D 01/7D 03
+  // message and resumes 2 s after the last one (protocol-7d03.md section 1). STATUS reads RAM only (not 7D 03 INFO: that
+  // reads the +Drive's root sector every time, the spec owner 2026-11-28). Sent only while Wishes' link is up (another
+  // firmware answers no 7D 01 and runs nothing of ours to pause); its replies are nobody's and are left alone.
+  const STATUS = 3;
   function holdEngine() {
+    const D = typeof DN2 !== "undefined" ? DN2 : null;          // the host page's sample code (Wishes' index.html)
     const Fw = opts.fw || window.MultitoneFw;
-    if (!Fw || !Fw.message) return () => {};
-    const T = Fw.timers ? Fw.timers() : { setTimeout, clearTimeout };
+    if (!D || !D.request) return () => {};
+    const T = Fw && Fw.timers ? Fw.timers() : { setTimeout, clearTimeout };
     let n = (Math.random() * 0x7FFF) | 0, t = null, on = true;
     const beat = () => {
       if (!on) return;
-      if (mtPorts) { try { mtPorts.output.send(Fw.message(Fw.C.PAUSE | (n = (n + 1) & Fw.C.SEQ_MASK), Fw.CMD.INFO, [])); } catch (_) { /* the port went: nothing held */ } }
+      if (mtPorts && link()?.dev) { try { mtPorts.output.send(D.request(0x8000 | (n = (n + 1) & 0x7FFF), STATUS, [])); } catch (_) { /* the port went: nothing held */ } }
       t = T.setTimeout(beat, 1000);
     };
     beat();

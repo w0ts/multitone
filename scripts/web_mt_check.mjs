@@ -90,6 +90,34 @@ function statusBytes(d) {
   return Array.from(b);
 }
 
+// -- LOCK in the receiver (dn2-wishes guestrx.c lock_take / lock_run at claude/lock-erase 56e1373b): busy (6) while an
+//    earlier one runs; refused (1, no data) for an install open, a short request, a kind above 2, a state above 1, a
+//    bank past the kind's (8, projects 1), a count of 0 or above 32, a short list, an n past the bank (256 sounds, 128
+//    kits and projects); then stock's SET per item (id = bank x per + n): bit 0 the bit after, bit 1 stock's query,
+//    bit 7 SET refused (d.lockEmpty: an empty slot or a nameless item); status 3 when the bitmap's write failed, 5
+//    when an item is not in the asked state, else 0 --
+function lockReply(q, d) {
+  if (d.lockBusy) { d.lockBusy--; return [6, []]; }
+  const n = q.length;
+  if (d.on || n < 19) return [1, []];
+  const kind = g32(q, 3), on = g32(q, 7), bank = g32(q, 11), cnt = g32(q, 15);
+  const per = kind === 0 ? 256 : 128, banks = kind === 2 ? 1 : 8;
+  if (kind > 2 || on > 1 || bank >= banks || cnt === 0 || cnt > 32 || n < 19 + 4 * cnt) return [1, []];
+  const ids = [];
+  for (let i = 0; i < cnt; i++) { const v = g32(q, 19 + 4 * i); if (v >= per) return [1, []]; ids.push(bank * per + v); }
+  d.lockSets = (d.lockSets || 0) + 1;
+  const bits = d.locks[kind];
+  let off = false;
+  const items = ids.map((id) => {
+    const refused = d.lockEmpty.has(`${kind}:${id}`);
+    if (!refused) { if (on) bits.add(id); else bits.delete(id); }
+    const bit = bits.has(id) ? 1 : 0, query = d.readOnly.has(`${kind}:${id}`) ? 1 : bit;
+    if (bit !== on) off = true;
+    return bit | query << 1 | (refused ? 0x80 : 0);
+  });
+  return [d.bitmapFail ? 3 : off ? 5 : 0, [...be(cnt), ...items]];
+}
+
 // -- protocol 4's install checks, from the kit itself (conformance/mtkit/guest.py, fb31664): its SITES and ANCHORS
 //    (address, stock bytes) and reason codes are read from the file; kitReason is its receiver_reason, line for line --
 const GUEST = readFileSync(new URL("../conformance/mtkit/guest.py", import.meta.url), "utf8");
@@ -155,11 +183,13 @@ function areaImage(load, edit = () => {}) {
 
 // -- a model of guestrx.c: the same refusals, the same order, the header last --
 function model({ drop = () => false, lose = () => false, corrupt = -1, channel = true, drive = true, proto = 1, oldResend = false,
-  sectors = 48340992, fwNumber = 3, caps = 7, beginReason = 0, endReason = 0 } = {}) {
+  sectors = 48340992, fwNumber = 3, caps = 7, beginReason = 0, endReason = 0, ignorePart = false } = {}) {
   const d = { slots: new Map(), root: { pick: 0, pending: 0, tries: 0, flags: 0 }, on: 0, slot: 0, next: 0, len: 0, crc: 0, base: 0,
     name: new Uint8Array(32), sent: 0, writes: 0, headerWrites: [], fmt: 1, v2: null,
     // protocol 6 (erase-split2.md): the slots' MTID records, the MTER request, the checkpoint and the result stage 1 left
-    mtid: new Map(), mter: null, ckpt: null, result: null, erWrites: 0, cmds: [] };
+    mtid: new Map(), mter: null, ckpt: null, result: null, erWrites: 0, cmds: [],
+    // protocol 5 (LOCK): each kind's protection bits, items stock refuses, items stock reads as protected anyway
+    locks: [new Set(), new Set(), new Set()], lockEmpty: new Set(), readOnly: new Set(), lockBusy: 0, bitmapFail: false };
   const H = proto >= 2 ? 128 : 64;                 // SLOT's answer: guestrx.c SLOT_HDR
   const sl = (n) => { if (!d.slots.has(n)) d.slots.set(n, { hdr: new Uint8Array(H), data: new Uint8Array(proto >= 2 ? 0x800000 : 0x300000) }); return d.slots.get(n); };
   const header = (n, valid) => {
@@ -240,12 +270,14 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
       if (q.length < 7) st = 1; else d.root = { ...d.root, flags: (d.root.flags & ~1) | (a & 1) };
     } else if (cmd === 7) {
       if (a === 0 || a >= 63) st = 1;
-      else if (proto >= 6 && q.length >= 11 && g32(q, 7) === 1) data = [...(d.mtid.get(a) || new Uint8Array(64)), ...new Uint8Array(64)];   // part 1: bytes 128..255
+      else if (proto >= 6 && q.length >= 11 && g32(q, 7) === 1 && (d.parts = (d.parts || 0) + 1) && !ignorePart) data = [...(d.mtid.get(a) || new Uint8Array(64)), ...new Uint8Array(64)];   // part 1: bytes 128..255
+      else if (proto >= 6 && q.length >= 11 && g32(q, 7) === 1) data = Array.from(sl(a).hdr);   // (claude/lock-erase: the part word ignored)
       else data = Array.from(sl(a).hdr);
     } else if (cmd === 12 && proto >= 6) {          // ERASE: the receiver's checks in the design's order (2.1), one write
       const reason = eraseReason(q, d, valid);
       st = reason ? 1 : 0; data = be(reason);
     } else if (cmd === 13 && proto >= 6) data = statusBytes(d);
+    else if (cmd === 11 && proto >= 5) [st, data] = lockReply(q, d);
     else st = 2;
     if (drop(cmd, d, a)) return;
     reply(Uint8Array.from([...M.HEADER, ...M.pack7([q[0], q[1], cmd | 0x80, st, ...data]), 0xF7]));
@@ -434,7 +466,94 @@ async function synthetic() {
   check("no +Drive: status 4, said", nd.code === "device" && nd.message.includes("no +Drive"), nd.message);
   check("parseSlot: garbage is neither used nor empty", (() => { const x = M.parseSlot(1, random(64, 5)); return !x.used && !x.empty; })());
   await checksProto4();
+  await lockChecks();
+  await noRecordChecks();
   await eraseChecks();
+}
+
+// -- LOCK (11, protocol 5; dn2-wishes docs/design/multitone/lock.md 4, guestrx.c at claude/lock-erase 56e1373b) --
+async function lockChecks() {
+  const lockCmds = (d) => d.cmds.filter((c) => c === 11).length;
+  // never sent below protocol 5, nor where INFO word 12 says no LOCK
+  for (const [p, caps, name] of [[3, 7, "protocol 3"], [4, 7, "protocol 4"], [6, 2, "protocol 6 with capability bit 0 off"]]) {
+    const d = model({ proto: p, caps }), m = manager(d);
+    const e = await m.lock("kit", 0, [1], true).catch((x) => x);
+    check(`LOCK, ${name}: "proto", INFO alone sent`, e.code === "proto" && same(d.cmds, [1]), `${e.code} ${d.cmds}`);
+  }
+  // the page's own refusals: nothing sent
+  let d = model({ proto: 6 }), m = manager(d);
+  const bad = [["drum", 0, [1]], [3, 0, [1]], ["kit", 8, [1]], ["sound", -1, [1]], ["project", 1, [1]], ["sound", 0, [256]], ["kit", 0, [128]],
+    ["project", 0, [128]], ["kit", 0, []], ["kit", 0, [1.5]], ["kit", 0, "1"]];
+  const codes = [];
+  for (const [k, b, items] of bad) codes.push(await code(m.lock(k, b, items, true)));
+  check("LOCK refused before sending: an unknown kind, bank 8 (kits), project bank 1, sound 256, kit 128, project 128 (stock's 128 never), no items, not integers",
+    codes.every((c) => c === "input") && d.sent === 0, `${codes} ${d.sent}`);
+
+  // protocol 5 (no INFO word 12) and 6: locked and unlocked; the bytes; the ids bank x per + n
+  d = model({ proto: 5 }); m = manager(d);
+  let r = await m.lock("sound", 2, [0, 5, 255], true);
+  check("LOCK at protocol 5: sounds C:1, C:6, C:256 locked (ids 512, 517, 767), every item ok, plain words",
+    r.ok && r.kind === "sound" && r.bank === 2 && r.locked && [...d.locks[0]].sort((a, b) => a - b).join() === "512,517,767"
+    && r.items.map((x) => x.n).join() === "0,5,255" && r.items.every((x) => x.ok && x.locked && x.text === "locked"), JSON.stringify(r));
+  r = await m.lock("preset", 2, [5], false);
+  check("LOCK at protocol 5: a SET back to unlocked (\"preset\" = sound)", r.ok && !d.locks[0].has(517) && d.locks[0].has(512) && r.items[0].text === "unlocked");
+  check("LOCK's bytes: u32 kind, state, bank, count, then each n", same(M.lockArgs(1, 3, [7, 127], true), [...be(1), ...be(1), ...be(3), ...be(2), ...be(7), ...be(127)])
+    && same(M.message(0x11, 11, M.lockArgs(2, 0, [0], false)), [0xF0, 0, 0x20, 0x3C, 0x7D, 3, ...cPack7([0, 0x11, 11, ...be(2), ...be(0), ...be(0), ...be(1), ...be(0)]), 0xF7]));
+  d = model({ proto: 6 }); m = manager(d);
+  r = await m.lock(1, 7, Array.from({ length: 40 }, (_, i) => i + 80), true);
+  check("LOCK at protocol 6, 40 kits of bank H: two messages (32 + 8), 40 items locked", r.ok && r.items.length === 40 && lockCmds(d) === 2 && d.locks[1].size === 40 && d.locks[1].has(7 * 128 + 119));
+
+  // per item: an empty slot or a nameless item (stock refuses it, status 5), a project opened read-only
+  d = model({ proto: 6 }); m = manager(d);
+  d.lockEmpty.add("1:3"); d.readOnly.add("2:9");
+  r = await m.lock("kit", 0, [2, 3, 4], true);
+  const k3 = r.items[1];
+  check("LOCK status 5: kit 3 refused by stock (an empty slot or no name), the others locked; said per item",
+    !r.ok && r.items[0].ok && r.items[2].ok && !k3.ok && k3.refused && !k3.locked && /stock refused it/.test(k3.text) && /kit with no name/.test(k3.text), JSON.stringify(r.items));
+  r = await m.lock("project", 0, [9], false);
+  check("LOCK: a project opened read-only: unlocked, stock's query still protected, said", r.ok && r.items[0].query && /read-only/.test(r.items[0].text), r.items[0].text);
+
+  // busy (6), a lost reply, an install open (1), the bitmap's write failed (3), held (4)
+  d = model({ proto: 6 }); m = manager(d, { LOCK_BUSY_MS: 1 });
+  d.lockBusy = 2;
+  r = await m.lock("kit", 1, [0], true);
+  check("LOCK busy twice (6): asked again, then done", r.ok && lockCmds(d) === 3 && d.locks[1].has(128));
+  d = model({ proto: 6, drop: (cmd, dd) => cmd === 11 && !dd.dropped && (dd.dropped = 1) }); m = manager(d, { LOCK_TIMEOUT_MS: 30 });
+  r = await m.lock("kit", 0, [5], true);
+  check("LOCK's reply lost: the same SET sent again, the same state", r.ok && d.lockSets === 2 && d.locks[1].has(5) && d.locks[1].size === 1);
+  d = model({ proto: 6 }); m = manager(d);
+  d.on = 1;
+  let e = await m.lock("kit", 0, [5], true).catch((x) => x);
+  check("LOCK while an install is open: refused (1), nothing changed", e.code === "refused" && !d.locks[1].size, e.message);
+  d.on = 0; d.bitmapFail = true;
+  e = await m.lock("kit", 0, [5, 6], true).catch((x) => x);
+  check("LOCK status 3: \"bitmap\", stock shows everything protected said, the items read", e.code === "bitmap" && /EVERYTHING/.test(e.message) && e.results.length === 2, e.message);
+  d = model({ proto: 6, drive: false }); m = manager(d);
+  e = await m.lock("kit", 0, [5], true).catch((x) => x);
+  check("LOCK with no +Drive: status 4 at INFO already, nothing more sent", e.code === "device" && same(d.cmds, [1]), `${e.code} ${d.cmds}`);
+  check("LOCK's reply parsed: a count that is not the request's, or short: null",
+    M.parseLock(Uint8Array.from([...be(2), 1]), M.lockKind("kit"), [1, 2], true) === null && M.parseLock(Uint8Array.from([...be(1), 1, 1]), M.lockKind("kit"), [1, 2], true) === null);
+}
+
+// -- the build of claude/lock-erase writes no MTID record (INFO 12 bit 2 off; SLOT ignores the part word): identities and
+//    DATA plans with no record at all: no throw, every slot not identified, the plan "no other slot identified" --
+async function noRecordChecks() {
+  for (const [caps, ignorePart, name] of [[3, true, "capabilities 3 (no identity records), SLOT ignoring the part word"], [7, true, "capability bit 2 on but SLOT answering the header for part 1"]]) {
+    const d = model({ proto: 6, caps, ignorePart }), m = manager(d);
+    const good = goodFw();
+    await m.install(good, 4, "dn2mk2"); d.mtid.set(4, mtidRecord(2, "De-Pattern", "dn2mk2"));
+    await m.install(good, 9, "Wishes"); d.mtid.set(9, mtidRecord(3, "w0ts", "Wishes"));
+    d.parts = 0;
+    const ids = await m.identities();
+    const parts = d.parts;
+    const plan = await m.erasePlan(2, 3);
+    check(`no MTID, ${name}: identities read (no throw), every slot not identified; part 1 asked ${caps & 4 ? "for the 2 used slots and answered with the header" : "never"}`,
+      ids.length === 62 && ids.every((x) => x.number === null) && ids[3].used && ids[8].used && (caps & 4 ? parts === 2 : parts === 0), `${parts}`);
+    check(`no MTID, ${name}: DATA(3) planned as "no other slot identified" (02326120), nothing held, nothing kept`,
+      plan.id === 0x02326120 && !plan.held.length && !plan.kept.length && plan.total === 1076227, plan.id.toString(16));
+    const r = await m.erase(2, 3, { confirm: "DATA", plan });
+    check(`no MTID, ${name}: DATA(3) scheduled with that id`, d.mter && d.mter.planId === 0x02326120 && r.planId === 0x02326120);
+  }
 }
 
 // -- protocol 4 (docs/protocol-7d03.md 2.8, the kit's guest.py at fb31664): format v2 only, the reason words, the install
@@ -533,7 +652,13 @@ async function checksProto4() {
   r = await m.install(fwOf(random(5000, 9)), 7, "v1 to 3");
   check("protocol 3: a firmware with no v2 still goes as format v1", r.format === 1 && (await m.slot(7)).used);
   d = model({ proto: 5 }); m = manager(d);
-  check("protocol 5 (LOCK, above this page's PROTO 4): refused at INFO, nothing else sent", (await code(m.install(good, 3, "x"))) === "device" && same(d.cmds, [1]));
+  r = await m.install(good, 3, "proto 5");
+  check("protocol 5 (LOCK) accepted: a good firmware installed, the install checks on", r.format === 2 && (await m.slot(3)).used);
+  d = model({ proto: 5 }); m = manager(d);
+  check("protocol 5: a firmware failing the checks is not sent", (await code(m.install(bad3, 3, "x"))) === "checks" && same(d.cmds, [1]));
+  d = model({ proto: 6 }); m = manager(d);
+  r = await m.install(good, 3, "proto 6");
+  check("protocol 6 accepted: a good firmware installed, the install checks on", r.format === 2 && (await m.slot(3)).used);
   check("reason texts: every code has its own plain sentence", Object.values(R).every((c) => M.reasonText(c << 8 | 1) && !/^reason/.test(M.reasonText(c << 8 | 1)))
     && new Set(Object.values(R).map((c) => M.reasonText(c << 8 | 1))).size === Object.values(R).length);
 }
@@ -671,12 +796,15 @@ async function eraseChecks() {
     (() => { const e = M.parseEraseStatus(Uint8Array.from(statusBytes({}))); return !e.request.present && !e.checkpoint.present && !e.result.present && e.result.outcomeName === "none"; })()
     && M.parseEraseStatus(new Uint8Array(95)) === null && M.ERASE_OUTCOME[7] === "REFUSED" && M.ERASE_REASON[5] === "IN_USE");
 
-  // sessions against the model. The page's C.PROTO is 4 (LOCK, 5, is not spoken yet): a protocol-6 receiver is refused
-  // at INFO by the page as it is, and the sessions below raise PROTO to 6.
-  const P6 = { PROTO: 6 };
+  // sessions against the model: the page as it is (C.PROTO 6) speaks to a protocol-6 receiver; one above 6 is refused at INFO
+  const P6 = {};
   let d = model({ proto: 6 }), m = manager(d);
-  let e = await m.erase(1, 0, { confirm: "SMPL" }).catch((x) => x);
-  check("the page as it is (PROTO 4) and a protocol-6 receiver: refused at INFO, only INFO sent", e.code === "device" && same(d.cmds, [1]), `${e.code} ${d.cmds}`);
+  let e = await m.erase(1, 0, { confirm: "SMPL" });
+  check("the page as it is (PROTO 6) and a protocol-6 receiver: ERASE SAMPLES scheduled", M.C.PROTO === 6 && d.mter && d.mter.op === 1);
+  await m.erase(0, 0, { confirm: "STOP" });
+  d = model({ proto: 7 }); m = manager(d);
+  e = await m.erase(1, 0, { confirm: "SMPL" }).catch((x) => x);
+  check("a protocol-7 receiver (above the page's 6): refused at INFO, only INFO sent", e.code === "device" && same(d.cmds, [1]), `${e.code} ${d.cmds}`);
   for (const p of [3, 4, 5]) {
     d = model({ proto: p }); m = manager(d, P6);
     const codes = [await code(m.erase(1, 0, { confirm: "SMPL" })), await code(m.erase(0, 0, { confirm: "STOP" })), await code(m.eraseStatus()), await code(m.erasePlan(4, 0))];
@@ -830,7 +958,7 @@ const num = (s) => Number(s.replace(/ \(.*$/, "").replace(/^(\d+) .*$/, "$1"));
 function doc() {
   const src = readFileSync(DOC, "utf8");
   const cmds = docTable(src, "commands");
-  check("doc: commands 1..10, the module's numbers", cmds.length === 10 && cmds.every(([n, name]) => M.CMD[name] === Number(n)), JSON.stringify(cmds.map((r) => r.slice(0, 2))));
+  check("doc: commands 1..13, the module's numbers", cmds.length === 13 && cmds.every(([n, name]) => M.CMD[name] === Number(n)), JSON.stringify(cmds.map((r) => r.slice(0, 2))));
   // the install checks' reasons (2.8): each code's name, the module's
   const reasons = docTable(src, "reasons");
   check("doc: the reason codes 1..11 (2.8), the module's", reasons.length === 11 && reasons.every(([n, name]) => M.REASON[name] === Number(n))

@@ -130,6 +130,14 @@ export function icon(name) {
 export function lockMark() {
   return el("span", { class: "lockmark", title: "Write-protected on the DN2: it cannot be deleted or replaced", "aria-label": "write-protected" }, icon("lock"));
 }
+/** the toolbar's lock button (the User, 2026-11-27: "unlock/lock using the lock icon next to the delete icon"):
+ *  ONCLICK(); its count follows the ticked rows (set(n)) */
+export function lockButton(onclick) {
+  const count = el("span", {}, " 0");
+  const b = el("button", { class: "quiet", disabled: true, "aria-label": "Lock or unlock the ticked ones", title: "Lock or unlock the ticked ones (locked: the DN2 refuses to delete or replace them)", onclick }, icon("lock"), count);
+  b.set = (n) => { b.disabled = !n; count.textContent = ` ${n}`; };
+  return b;
+}
 /** a button that is an icon (the User, 2026-11-27: "use icons for the buttons"): its label for screen readers and the tooltip */
 export function iconButton(name, label, onclick) {
   return el("button", { class: "quiet sm", "aria-label": label, title: label, onclick }, icon(name));

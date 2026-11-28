@@ -21,6 +21,8 @@
  *             (struct mt1_slot2: the MAIN OS stored unpacked, then the container's other bytes)
  *   9 ROUTE   (protocol 3) u32 flags: bit 0 into the root's flags (1 the route without the reset, 0 the reset route);
  *             never sent to a receiver below protocol 3
+ *  11 LOCK    (protocol 5) u32 kind (0 sound, 1 kit, 2 project), u32 state, u32 bank, u32 count, count x u32 n ->
+ *             u32 count, count x u8 item: stock's own protection SET (never a toggle), answered by the UI task
  *  12 ERASE   (protocol 6) u32 op, u32 target, u32 plan id, u32 confirm -> u32 reason: SCHEDULES an erase (a request
  *             record); stage 1 runs it at the next power-on. 13 ERASE STATUS -> 96 B. SLOT gains u32 part (1: the
  *             slot's MTID identity record). INFO words 12..15. Never sent below protocol 6 (the ERASE section below).
@@ -37,11 +39,18 @@
 "use strict";
 (function (root) {
   const HEADER = [0xF0, 0x00, 0x20, 0x3C, 0x7D, 0x03];
-  const CMD = { INFO: 1, BEGIN: 2, WRITE: 3, END: 4, PICK: 5, FORGET: 6, SLOT: 7, BEGIN2: 8, ROUTE: 9, RESTART: 10, ERASE: 12, ERASE_STATUS: 13 };
+  const CMD = { INFO: 1, BEGIN: 2, WRITE: 3, END: 4, PICK: 5, FORGET: 6, SLOT: 7, BEGIN2: 8, ROUTE: 9, RESTART: 10, LOCK: 11, ERASE: 12, ERASE_STATUS: 13 };
   const STATUS = { 0: "ok", 1: "refused", 2: "unknown command", 3: "a +Drive error", 4: "no +Drive, or ERASE MOD DATA running" };
   const C = {
-    PROTO: 4,                  // guestrx.c PROTO: 2 takes BEGIN2 (format v2; protocol 1 gets v1), 3 takes ROUTE, 4 the install checks
+    PROTO: 6,                  // guestrx.c PROTO: 2 takes BEGIN2 (format v2; protocol 1 gets v1), 3 takes ROUTE, 4 the install
+                               // checks, 5 LOCK (11), 6 ERASE (12, 13) and INFO 16 words (dn2-wishes claude/lock-erase 56e1373b)
     CHECKS_MIN: 4,             // the first protocol with the install checks: BEGIN refused (V1), the reason words (2.8)
+    LOCK_MIN: 5,               // the first protocol with LOCK (dn2-wishes docs/design/multitone/lock.md 4)
+    CAP_LOCK: 1,               // INFO word 12 (protocol 6), bit 0: LOCK
+    LOCK_MAX: 32,              // items in one LOCK message (one bank each)
+    LOCK_TIMEOUT_MS: 3000,     // LOCK is answered by the UI task after stock's writes: the host waits about 3 s, then asks again
+    LOCK_BUSY_TRIES: 20,       // status 6 (an earlier LOCK not answered yet): asked again after LOCK_BUSY_MS, this many times
+    LOCK_BUSY_MS: 250,
     PROTO_MIN: 1,
     ROUTE_MIN: 3,              // the first protocol with ROUTE and INFO's 12th word (the root's flags)
     ROOT_NOBS: 1,              // s1.h MT1_ROOT_NOBS: the root's flags, bit 0
@@ -781,6 +790,50 @@
         failingSector: get32(d, 68), failValue: get32(d, 72), cellsErased: get32(d, 76), cellsKept: get32(d, 80), formatsKept: get32(d, 84), slots },
     };
   }
+  // -- LOCK (11, protocol 5; dn2-wishes docs/design/multitone/lock.md 4, guestrx.c lock_take at claude/lock-erase
+  //    56e1373b): stock 1.12's own protection SET for sounds (presets), kits and projects. One bank per message, at
+  //    most 32 items; n is 0-based in the bank. A SET, never a toggle: asking twice gives the same state. --
+  const LOCK_KINDS = [
+    { kind: 0, name: "sound", banks: 8, per: 256 },          // banks A..H, 256 sounds each
+    { kind: 1, name: "kit", banks: 8, per: 128 },            // banks A..H, 128 kits each
+    { kind: 2, name: "project", banks: 1, per: 128 },        // bank 0, projects 0..127 (never stock's slot 128)
+  ];
+  const LOCK_STATUS = { 0: "done", 1: "refused (a bad field, or an install open)", 2: "unknown command (a build before protocol 5)",
+    3: "stock's protection list could not be written", 4: "no +Drive, or the receiver is held", 5: "done, some items not in the asked state",
+    6: "busy: an earlier LOCK is not answered yet" };
+  /** a kind as a number (0..2) or a name ("sound" or "preset", "kit", "project") -> its LOCK_KINDS entry, or null */
+  function lockKind(k) {
+    const n = typeof k === "string" ? { sound: 0, preset: 0, kit: 1, project: 2 }[k.toLowerCase()] : k;
+    return LOCK_KINDS.find((x) => x.kind === n) || null;
+  }
+  /** the receiver's limits (lock_take), checked before anything is sent; throws MtError "input" */
+  function checkLock(kind, bank, items) {
+    const k = lockKind(kind);
+    if (!k) throw new MtError("input", `LOCK: kind ${kind}: sound (or preset), kit or project`);
+    if (!Number.isInteger(bank) || bank < 0 || bank >= k.banks) throw new MtError("input", `LOCK ${k.name}: bank ${bank}: ${k.banks > 1 ? `0..${k.banks - 1} (A..H)` : "0 (projects have one bank)"}`);
+    if (!Array.isArray(items) || !items.length) throw new MtError("input", "LOCK: no items");
+    const bad = items.find((n) => !Number.isInteger(n) || n < 0 || n >= k.per);
+    if (bad !== undefined) throw new MtError("input", `LOCK ${k.name}: item ${bad}: 0..${k.per - 1} in the bank`);
+    return k;
+  }
+  /** LOCK's arguments for one message (at most LOCK_MAX items) */
+  function lockArgs(kind, bank, items, locked) {
+    return [...be32(kind), ...be32(locked ? 1 : 0), ...be32(bank), ...be32(items.length), ...items.flatMap((n) => be32(n))];
+  }
+  /** LOCK's reply data (u32 count, count x u8 item: bit 0 the item's bit after, bit 1 stock's query now, bit 7 stock's
+   *  SET refused it) for ITEMS asked LOCKED -> [{n, ok, locked, query, refused, text}], or null when short */
+  function parseLock(d, k, items, locked) {
+    if (!d || d.length < 4 || get32(d, 0) !== items.length || d.length < 4 + items.length) return null;
+    const want = locked ? 1 : 0;
+    return items.map((n, i) => {
+      const b = d[4 + i], bit = b & 1, query = (b >> 1) & 1, refused = !!(b & 0x80), ok = bit === want;
+      const text = ok ? (bit ? "locked" : "unlocked") + (query !== bit ? `, though stock reads it as ${query ? "protected" : "not protected"} now${query ? " (a project opened read-only this session)" : ""}` : "")
+        : refused ? `not ${locked ? "locked" : "unlocked"}: stock refused it (${k.kind === 2 ? "an empty project slot" : `an empty slot, or a ${k.name} with no name`})`
+          : `not ${locked ? "locked" : "unlocked"}: it stays ${bit ? "locked" : "unlocked"}`;
+      return { n, ok, locked: !!bit, query: !!query, refused, text };
+    });
+  }
+
   /** formats kept's bits -> the format ids: bit i (bit 0 the least significant) = the i-th format line of formats.txt,
    *  0-based, comments skipped (2.6.3). REGISTRY_LINES.formats must keep the file's order (the check compares them). */
   function keptFormats(mask, registry = REGISTRY) { return registry.formats.filter((_, i) => i < 32 && (mask >>> i) & 1).map((f) => f.id); }
@@ -1001,13 +1054,17 @@
       if (i.proto < o.ERASE_MIN) throw new MtError("proto", `the receiver speaks protocol ${i.proto}: no ERASE (protocol ${o.ERASE_MIN} and later)`);
       if (i.caps === null || !(i.caps & o.CAP_ERASE)) throw new MtError("proto", "the receiver's capabilities (INFO word 12) do not include ERASE");
     }
-    /** every slot's header and identity (SLOT part 1, protocol 6) -> [parseSlot() + {number, by}]; each() sees each one */
-    async function readIdentities(proto, each = () => {}) {
+    /** every slot's header and identity -> [parseSlot() + {number, by}]; each() sees each one. SLOT part 1 (the MTID
+     *  record) is asked only when INFO's capabilities say the receiver writes identity records (bit 2): a receiver
+     *  without them (claude/lock-erase 56e1373b: bit 2 is 0, and SLOT ignores the part word) is never asked, and its
+     *  slots are not identified (stock 1.12 by its image CRC alone): they share nothing and block nothing (4.2 rule 5) */
+    async function readIdentities(i, each = () => {}) {
       const out = [];
+      const records = i.proto >= o.ERASE_MIN && i.caps !== null && !!(i.caps & o.CAP_IDENT);
       for (let n = o.FIRST; n <= o.LAST; n++) {
         const s = await readSlot(n);
         let rec = null;
-        if (s.used && proto >= o.ERASE_MIN) {
+        if (s.used && records) {
           const r = await request(CMD.SLOT, [...be32(n), ...be32(1)], o.INFO_TIMEOUT_MS);
           rec = r.status === 0 ? parseIdentity(r.data) : null;
         }
@@ -1017,9 +1074,9 @@
       return out;
     }
     /** the slots with their identities (a receiver below protocol 6: only stock 1.12 slots are identified) */
-    async function identities(each) { aborted = false; const i = await readInfo(o.TRIES); return readIdentities(i.proto, each); }
+    async function identities(each) { aborted = false; const i = await readInfo(o.TRIES); return readIdentities(i, each); }
     async function freshPlan(op, target, i, each) {
-      const slots = op === ERASE_OP.DATA ? await readIdentities(i.proto, each) : [];
+      const slots = op === ERASE_OP.DATA ? await readIdentities(i, each) : [];
       return planErase(op, target, { sectors: i.sectors, slots });
     }
     /** what ERASE op TARGET would erase on this DN2 now (planErase), to show before asking; DATA reads every slot */
@@ -1090,9 +1147,45 @@
       log(`ERASE ${ERASE_NAME[op]}${op ? ` ${target}` : ""}: ${op ? `scheduled, plan ${hex8(id)}, ${plan.total} sectors; the DN2 erases at its next power-on` : "the pending request withdrawn"}`);
       return { op, target, planId: id, plan, info: await readInfo(o.TRIES) };
     }
+    /** LOCK (11, protocol 5): sets ITEMS (0-based numbers in BANK) of KIND ("sound" or "preset", "kit", "project", or
+     *  0..2) to LOCKED (true) or unlocked (false) with stock 1.12's own SET. More than 32 items go as several messages
+     *  of one bank each. INFO first: below protocol 5, or with INFO word 12 present and its bit 0 (LOCK) off, nothing
+     *  else is sent (MtError "proto"); bad fields: MtError "input", nothing sent. A lost reply: asked again (a SET);
+     *  busy (6, an earlier LOCK still running): asked again after LOCK_BUSY_MS.
+     *  -> {kind, bank, locked, ok (every item in the asked state), items: [{n, ok, locked, query, refused, text}]}.
+     *  Status 3 (stock's list not written: stock then shows everything protected until a later good write or the next
+     *  start): MtError "bitmap" with .results so far; 1: "refused"; 4 and 6 left: "device" (each with .results). */
+    async function lock(kind, bank, items, locked) {
+      const k = checkLock(kind, bank, items);
+      aborted = false;
+      const i = await readInfo(o.TRIES);
+      if (i.proto < o.LOCK_MIN) throw new MtError("proto", `the receiver speaks protocol ${i.proto}: no LOCK (protocol ${o.LOCK_MIN} and later)`);
+      if (i.caps !== null && !(i.caps & o.CAP_LOCK)) throw new MtError("proto", "the receiver's capabilities (INFO word 12) do not include LOCK");
+      const results = [];
+      const fail = (code, text) => Object.assign(new MtError(code, text), { results });
+      const wait = (ms) => new Promise((res) => setT(res, ms));
+      for (let at = 0; at < items.length; at += o.LOCK_MAX) {
+        const part = items.slice(at, at + o.LOCK_MAX);
+        let r;
+        for (let b = 0; ; b++) {
+          r = await request(CMD.LOCK, lockArgs(k.kind, bank, part, locked), o.LOCK_TIMEOUT_MS);
+          if (r.status !== 6 || b >= o.LOCK_BUSY_TRIES) break;
+          await wait(o.LOCK_BUSY_MS);
+        }
+        if (r.status === 2) throw fail("proto", `LOCK: ${statusText(2)} (a build before protocol ${o.LOCK_MIN})`);
+        if (r.status === 1) throw fail("refused", `LOCK ${k.name}: ${LOCK_STATUS[1]}; nothing changed`);
+        if (r.status !== 0 && r.status !== 3 && r.status !== 5) throw fail("device", `LOCK ${k.name}: ${LOCK_STATUS[r.status] || statusText(r.status)}`);
+        const got = parseLock(r.data, k, part, locked);
+        if (!got) throw fail("device", `LOCK ${k.name}: the answer is short (${r.data.length} B for ${part.length} items)`);
+        results.push(...got);
+        if (r.status === 3) throw fail("bitmap", `LOCK ${k.name}: stock's protection list could not be written: until a later LOCK writes it, or the DN2 starts again, stock shows EVERYTHING as protected. Try again.`);
+      }
+      log(`LOCK ${k.name} bank ${bank}: ${results.filter((x) => x.ok).length} of ${results.length} ${locked ? "locked" : "unlocked"}`);
+      return { kind: k.name, bank, locked: !!locked, ok: results.every((x) => x.ok), items: results };
+    }
     function abort() { aborted = true; settle(false, new MtError("aborted", "stopped")); }
     function portLost() { aborted = true; settle(false, new MtError("lost", "the MIDI port disconnected")); }
-    return { info, slot, slots, install, pick, forget, route, identities, erasePlan, erase, eraseStatus, abort, portLost, receive };
+    return { info, slot, slots, install, pick, forget, route, identities, erasePlan, erase, eraseStatus, lock, abort, portLost, receive };
   }
 
   // -- the panel: mount(panelEl, midi, opts) builds its own DOM in panelEl and talks over MIDI (a MIDIAccess with
@@ -1455,7 +1548,8 @@
     mainOs, depack, slotV2, begin2Args, STAGE1, SITES, ANCHORS, REASON, REASON_NAME, reasonText, receiverReason, storeWriters, stockBase, installChecks, platformArea, stage1FromImage, stage1Info, sectionBytes,
     parseInfo, parseSlot, statusText, createManager, MtError, mount, timers,
     ERASE_OP, ERASE_NAME, ERASE_CONFIRM, ERASE_REASON, ERASE_OUTCOME, ERASE_PHASE, ERASE_FAIL, REGISTRY_LINES, REGISTRY, parseRegistry,
-    ceiling, normSpans, cutSpans, planId, planErase, checkEraseTarget, eraseArgs, parseIdentity, slotIdentity, parseEraseStatus, keptFormats };
+    ceiling, normSpans, cutSpans, planId, planErase, checkEraseTarget, eraseArgs, parseIdentity, slotIdentity, parseEraseStatus, keptFormats,
+    LOCK_KINDS, LOCK_STATUS, lockKind, checkLock, lockArgs, parseLock };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.MultitoneFw = api;
 })(typeof self !== "undefined" ? self : this);

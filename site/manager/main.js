@@ -97,7 +97,19 @@ export function start(opts = {}) {
   }
   $("connectBtn")?.addEventListener("click", () => { device?.close?.(); device = null; });   // (the host's sample link)
 
-  const ctx = { get dnx() { return dnx; }, job, getDevice, say, link, progress, connection: opts.connection || null };
+  // one Multitone (7D 03) session for the tabs on the page's connection: LOCK (Presets, Kits, Projects), the erase tools
+  // (System); replies are matched by their ids, so the Firmwares panel's own session can talk too
+  let mtPorts = null, mtSession = null;
+  opts.connection?.on((st) => { mtPorts = st.connected ? { input: st.input, output: st.output } : null; mtSession = null; });
+  function mtManager() {
+    const Fw = opts.fw || window.MultitoneFw;
+    if (!Fw || !mtPorts) return null;
+    if (mtSession) return mtSession;
+    const m = Fw.createManager({ send: (b) => mtPorts.output.send(b) });
+    mtPorts.input.addEventListener("midimessage", (e) => { const b = e.data; if (mtSession === m && b && b.length > 6 && b[4] === 0x7D && b[5] === 0x03) m.receive(b); });
+    return (mtSession = m);
+  }
+  const ctx = { get dnx() { return dnx; }, job, getDevice, say, link, progress, mt: mtManager, connection: opts.connection || null };
 
   // ---- System (named Maintenance until 2026-11-28): the host's Diagnostics and Erase mod data move into their own tab
   //      (the User, 2026-11-27: "this has nothing to do in samples"), handlers and all (they find their elements by id) ----

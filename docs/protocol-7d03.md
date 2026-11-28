@@ -252,7 +252,7 @@ or another tool): such a guest is not booted, stage 1 boots instead.
 <!-- check:constants -->
 | JS (multitone-fw.js C.) | value | what |
 |---|---|---|
-| PROTO | 4 | the protocol this document describes |
+| PROTO | 6 | the protocol this document describes |
 | CHECKS_MIN | 4 | the first protocol with the install checks: BEGIN refused, the reason words (2.8) |
 | PROTO_MIN | 1 | the oldest protocol a page speaks |
 | ROUTE_MIN | 3 | the first protocol with ROUTE and INFO's word 11 |

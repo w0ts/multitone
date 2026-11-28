@@ -1,7 +1,7 @@
 // Presets and Kits tabs (one module, two kinds): a bank at a time, A..H. Download, upload, rename
 // (presets), delete. Through DNX: listLibraryBank / readLibraryObject / safeWriteFile.
 // DNX's own note: a preset or kit WRITE was proven on a Digitone 1, never on a Digitone II.
-import { el, section, download, ask, statusLine, multiSelect, iconButton, lockMark, errorText, editDialog } from "./ui.js";
+import { el, section, download, ask, statusLine, multiSelect, iconButton, lockMark, lockButton, errorText, editDialog } from "./ui.js";
 import { localPane, safeFileName } from "./localdir.js";
 import { readSoundFile, presetZip } from "./soundfile.js";
 import { twoPanes } from "./twopanes.js";
@@ -40,7 +40,23 @@ export function mountLibrary(panel, ctx, kind) {
   // the computer's side as a folder tree (the User, 2026-11-27: "preset should also be shown on the left with folders")
   const local = panes && localPane({ key: `${kind}s`, ext: EXT[kind], dragType: DRAG.local, tree: true, onChange: () => panes?.sync?.(), say: (t, k) => st.set(t, k),
     edit: kind === "preset" ? (n) => editLocal(n) : null });
-  if (panes) sel.onchange = () => panes?.sync?.();
+  // lock / unlock the ticked ones (LOCK, 7D 03 command 11; Multitone protocol 5): a SET, never a toggle: all ticked locked ->
+  // unlocked, else locked; the bank is read again after it, so the locks shown are the DN2's
+  const lockBtn = lockButton(() => lockTicked());
+  sel.onchange = () => { lockBtn.set(sel.chosen.size); panes?.sync?.(); };
+  const lockTicked = () => ctx.job(`Locking ${kind}s`, async () => {
+    const ticked = bank.entries.filter((e) => e.occupied && sel.chosen.has(e.index));
+    if (!ticked.length) return;
+    const m = ctx.mt();
+    if (!m) throw new Error("connect the DN2 (⏏ above)");
+    const locked = !ticked.every((e) => e.writable === false);
+    const r = await m.lock(kind === "preset" ? "sound" : "kit", "ABCDEFGH".indexOf(bank.bank), ticked.map((e) => e.index - 1), locked);
+    const device = await ctx.getDevice(), old = bank, fresh = await ctx.dnx.listBank(device, kind, bank.bank);
+    for (const e of fresh.entries) { const o = old.entries.find((x) => x.index === e.index && x.occupied && x.name === e.name); if (o && e.occupied) { e.machine = o.machine; e.tags = o.tags; } }
+    bank = fresh; cache.set(bank.bank, bank); render();
+    const bad = r.items.filter((x) => !x.ok);
+    st.set(`${r.items.length - bad.length} of ${r.items.length} ${locked ? "locked" : "unlocked"}${bad.length ? `; not: ${bad.slice(0, 4).map((x) => `${slotName({ index: x.n + 1 })} (${x.text})`).join(", ")}${bad.length > 4 ? "…" : ""}` : ""}.`, bad.length ? "warn" : "ok");
+  });
   let wanted = "A";          // the bank button last pressed
   const cache = new Map();   // bank letter -> listing, this visit; ↻ reads again
 
@@ -355,7 +371,7 @@ export function mountLibrary(panel, ctx, kind) {
 
   // one line (the User, 2026-11-27): the banks, ↻, the search, then the ticked ones' download and delete as icons;
   // all / some / none is the tick box at the head of the list
-  const tools = el("div", { class: panes ? "pane-head banks oneline" : "row banks" }, sel.head, ...bankBtns, el("button", { class: "quiet", title: "Read this bank again", "aria-label": "Read this bank again", onclick: reread }, "↻"), filter, sel.btn);
+  const tools = el("div", { class: panes ? "pane-head banks oneline" : "row banks" }, sel.head, ...bankBtns, el("button", { class: "quiet", title: "Read this bank again", "aria-label": "Read this bank again", onclick: reread }, "↻"), filter, lockBtn, sel.btn);
   const list = el("div", panes ? { class: "pane-body" } : { class: "scrollbox", style: "max-height:max(320px, calc(100vh - 240px))" },
     el("table", { class: "oneline" }, el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Slot"), el("th", {}, "Name"), kind === "preset" && el("th", {}, "Machine"), kind === "preset" && el("th", {}, "Tags"), el("th", {}, ""))), tbody));
   if (panes) {

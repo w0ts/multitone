@@ -11,18 +11,8 @@ export function mountErase(panel, ctx) {
   const status = el("dl", { class: "kv sysinfo" });
   const unknown = el("div");
   const say = (t, k = "") => { line.textContent = t; line.className = `note ${k}`; };
-  let ports = null, mgr = null;
-
-  // a session of its own on the page's connection (replies matched by their ids: the Firmwares panel may talk too)
-  function session() {
-    if (!Fw || !ports) return null;
-    if (mgr) return mgr;
-    const m = Fw.createManager({ send: (b) => ports.output.send(b) });
-    ports.input.addEventListener("midimessage", (e) => { const b = e.data; if (mgr === m && b && b.length > 6 && b[4] === 0x7D && b[5] === 0x03) m.receive(b); });
-    mgr = m;
-    return m;
-  }
-  ctx.connection?.on((s) => { ports = s.connected ? { input: s.input, output: s.output } : null; mgr = null; if (!panel.closest("[hidden]")) refresh(); });
+  const session = () => ctx.mt();   // the manager's one Multitone session (main.js)
+  ctx.connection?.on(() => { if (!panel.closest("[hidden]")) setTimeout(refresh, 0); });
 
   const OP = Fw ? Fw.ERASE_OP || { CANCEL: 0, SAMPLES: 1, DATA: 2, SLOT: 3, EVERYTHING: 4 } : {};
   const NAMES = ["cancel", "the shared sample library", "a firmware's data", "a slot", "everything not stock"];

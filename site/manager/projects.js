@@ -1,7 +1,7 @@
 // Projects tab: the 128 project slots on the +Drive. Download a project alone, or with its samples (a .wishesprj.zip:
 // the .dn2prj and wishes/: its list and its samples, read back over Wishes' sample link 8, samplesback.js); upload
 // one into a slot (its samples' list put back when the file carries it); delete one.
-import { el, section, ask, bytesText, statusLine, errorText, multiSelect, lockMark } from "./ui.js";
+import { el, section, ask, bytesText, statusLine, errorText, multiSelect, lockMark, lockButton } from "./ui.js";
 import { projectSamples, readbackMissing } from "./samplesback.js";
 import { localPane, safeFileName } from "./localdir.js";
 import { twoPanes } from "./twopanes.js";
@@ -151,10 +151,23 @@ export function mountProjects(panel, ctx) {
   }
 
   // the same toolbar as every pane: all / some / none, ↻, then the trash; "with samples" makes ← save each project with
+  // lock / unlock the ticked projects (LOCK, protocol 5; a SET: all ticked locked -> unlocked, else locked)
+  const lockBtn = lockButton(() => ctx.job("Locking projects", async () => {
+    const ticked = projects.filter((p) => sel.chosen.has(p.index));
+    if (!ticked.length) return;
+    const m = ctx.mt();
+    if (!m) throw new Error("connect the DN2 (⏏ above)");
+    const locked = !ticked.every((p) => p.writable === false);
+    const r = await m.lock("project", 0, ticked.map((p) => p.index - 1), locked);
+    await reloadQuiet();
+    const bad = r.items.filter((y) => !y.ok);
+    st.set(`${r.items.length - bad.length} of ${r.items.length} ${locked ? "locked" : "unlocked"}${bad.length ? `; not: ${bad.slice(0, 4).map((y) => `${pad(y.n + 1)} (${y.text})`).join(", ")}` : ""}.`, bad.length ? "warn" : "ok");
+  }));
+  sel.onchange = () => { lockBtn.set(sel.chosen.size); panes?.sync?.(); };
   // its Wishes samples (a .wishesprj.zip; it needs Wishes' sample link 8)
   const withSamples = el("input", { type: "checkbox" });
   const withBox = el("label", { class: "note", title: "← saves each project with its Wishes samples, as a .wishesprj.zip" }, withSamples, " with samples");
-  const tools = el("div", { class: "pane-head oneline" }, sel.head, el("button", { class: "quiet", title: "Read the slots again", "aria-label": "Read the slots again", onclick: reload }, "↻"), withBox, el("span", { class: "spacer" }), sel.btn);
+  const tools = el("div", { class: "pane-head oneline" }, sel.head, el("button", { class: "quiet", title: "Read the slots again", "aria-label": "Read the slots again", onclick: reload }, "↻"), withBox, el("span", { class: "spacer" }), lockBtn, sel.btn);
   const list = el("div", { class: "pane-body" },
     el("table", { class: "oneline" }, el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Slot"), el("th", {}, "Name"), el("th", {}, ""))), tbody));
   panes = twoPanes({
@@ -165,6 +178,5 @@ export function mountProjects(panel, ctx) {
   });
   panel.append(section(null, st.node, panes.node));
   sel.bind(() => projects.map((p) => p.index), render);
-  sel.onchange = () => panes?.sync?.();
   render();
 }

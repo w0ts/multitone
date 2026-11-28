@@ -239,6 +239,9 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
       else {
         d.slot = a; d.len = len; d.crc = g32(q, 11); d.base = base; d.name = q.slice(19, 51); d.fmt = v2 ? 2 : 1;
         d.v2 = v2 ? q.slice(51, 111) : null; header(a, false); d.on = 1;
+        // protocol 6 with identity records: BEGIN2's optional trailing desc_off (args 108); none, or 0xFFFFFFFF: no identity
+        d.descOff = v2 && proto >= 6 && (caps & 4) && q.length >= 115 ? g32(q, 111) : 0xFFFFFFFF;
+        d.begins = [...(d.begins || []), q.slice(3)];
       }
       if (proto >= 4) data = be(why);
     } else if (cmd === 3) {
@@ -259,7 +262,9 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
       else if ((c = M.crc32(sl(d.slot).data, 0, d.len)) !== d.crc) st = 3;
       // protocol 4: the install checks in the read-back (the kit's receiver_reason), after the CRC; a failure: no header
       else if (proto >= 4 && d.fmt === 2 && (why = endReason || kitReason(sl(d.slot).data.subarray(0, d.len), g32(d.v2, 0), g32(d.v2, 16)))) st = 1;
-      else header(d.slot, true);
+      // protocol 6: the descriptor at desc_off checked (IDENT, 12 << 8 | k), then the header with the MTID record
+      else if (d.fmt === 2 && d.descOff !== 0xFFFFFFFF && (why = modelIdent(sl(d.slot).data, g32(d.v2, 0), d.descOff))) { why = 12 << 8 | why; st = 1; }
+      else { header(d.slot, true); if (d.fmt === 2 && d.descOff !== 0xFFFFFFFF) d.mtid.set(d.slot, mtidFromDescriptor(sl(d.slot).data, d.descOff)); }
       d.on = 0; data = [...be(c), ...(proto >= 4 ? be(why) : [])];
     } else if (cmd === 5 || cmd === 6) {
       if (a >= 63) st = 1;
@@ -378,7 +383,7 @@ async function synthetic() {
   let s = await m.slot(5);
   check("clean: slot 5 holds the bytes, read back", same(d.slots.get(5).data.subarray(0, 5000), img) && res.readBack === M.crc32(img));
   check("clean: header zeroed first, written last", JSON.stringify(d.headerWrites) === "[[5,false],[5,true]]" && d.writes === 10);
-  check("clean: SLOT parses it", s.used && s.name === "DN2wishes_v0.71.1" && s.len === 5000 && s.crc === M.crc32(img) && s.base === 0x0112);
+  check("clean: SLOT parses it; the name argument is never sent (its 32 bytes zero: a slot is named by its identity)", s.used && s.name === "" && s.len === 5000 && s.crc === M.crc32(img) && s.base === 0x0112);
   s = await m.slot(6);
   check("an empty slot", !s.used && s.empty);
   const list = await m.slots();
@@ -468,6 +473,7 @@ async function synthetic() {
   await checksProto4();
   await lockChecks();
   await noRecordChecks();
+  await identChecks();
   await eraseChecks();
 }
 
@@ -535,6 +541,98 @@ async function lockChecks() {
     M.parseLock(Uint8Array.from([...be(2), 1]), M.lockKind("kit"), [1, 2], true) === null && M.parseLock(Uint8Array.from([...be(1), 1, 1]), M.lockKind("kit"), [1, 2], true) === null);
 }
 
+// -- the slot identity (the spec owner's final layout, 2026-11-28): the page finds the MTFW descriptor, sends desc_off
+//    after BEGIN2's 108 bytes (protocol 6 with identity records), refuses what the receiver would (IDENT 12 << 8 | k),
+//    sends no name; END writes the MTID; the panel names a slot by it --
+const withDesc = (desc, at = 0x3000, opts = {}) => goodFw({ ...opts, edit: (img) => { img.set(desc, at); } });
+async function identChecks() {
+  // found: layout 2 (a date) and layout 1 (none); the kit's rule (counts fill the size) and two descriptors
+  const fw2 = withDesc(mtfwDesc()), fw1 = withDesc(mtfwDesc({ layout: 1 }));
+  const f2 = M.findDescriptor(fw2.v2.payload, fw2.v2.imgLen), f1 = M.findDescriptor(fw1.v2.payload, fw1.v2.imgLen);
+  check("MTFW found: layout 2 at 0x3000 (Wishes 0.72.1, number 3, built 2026-11-28); layout 1 has no date",
+    f2.off === 0x3000 && !f2.reason && f2.desc.number === 3 && f2.desc.name === "Wishes" && M.versionText(f2.desc.version) === "0.72.1" && f2.desc.date === "2026-11-28"
+    && f1.off === 0x3000 && f1.desc.date === "" && f1.desc.size === 136 - 12, JSON.stringify([f2, f1]));
+  const none = M.findDescriptor(goodFw().v2.payload, 0x140000);
+  const stray = withDesc(Uint8Array.from([0x4D, 0x54, 0x46, 0x57, 0, 1, 0, 0x88]));
+  const two = goodFw({ edit: (img) => { img.set(mtfwDesc(), 0x3000); img.set(mtfwDesc(), 0x5000); } });
+  const ft = M.findDescriptor(two.v2.payload, two.v2.imgLen), fs = M.findDescriptor(stray.v2.payload, stray.v2.imgLen);
+  check("MTFW: none -> desc_off 0xFFFFFFFF; stray 'MTFW' bytes are not one; two descriptors said (one expected)",
+    none.off === 0xFFFFFFFF && !none.text && fs.off === 0xFFFFFFFF && fs.stray === 1 && ft.off === 0xFFFFFFFF && /2 identities/.test(ft.text));
+
+  // each rule k of IDENT, the page's identReason against the model's (written from the rules), at a given desc_off
+  const at = 0x3000, L = 0x140000;
+  const fix = (desc, f) => { f(desc); desc.set(be(zlib.crc32(desc.subarray(0, desc.length - 4))), desc.length - 4); return desc; };
+  const cases = [
+    ["1 MAGIC (desc_off not at the descriptor)", 1, withDesc(mtfwDesc()), at - 4],
+    ["2 LAYOUT 3", 2, withDesc(fix(mtfwDesc(), (b) => { b[5] = 3; })), at],
+    ["3 SIZE 72 (below 76, the smallest: 72 fixed bytes and the CRC)", 3, withDesc(mtfwDesc({ layout: 1, opens: 0, size: 72 })), at],
+    ["3 SIZE 2144 (above 2140)", 3, withDesc(mtfwDesc({ size: 2144 })), at],
+    ["4 OUTSIDE (runs past the image)", 4, withDesc(mtfwDesc().subarray(0, 100), L - 100), L - 100],
+    ["4 OUTSIDE (desc_off past the image)", 4, withDesc(mtfwDesc()), L + 8],
+    ["5 CRC", 5, withDesc((() => { const b = mtfwDesc(); b[20] ^= 1; return b; })()), at],
+    ["6 NUMBER 0x4000", 6, withDesc(mtfwDesc({ number: 0x4000 })), at],
+    ["7 REGISTRY (number 3, name Wishez)", 7, withDesc(mtfwDesc({ name: "Wishez" })), at],
+    ["7 REGISTRY (number 0, brand w0ts)", 7, withDesc(mtfwDesc({ number: 0, name: "DN2" })), at],
+  ];
+  for (const [name, k, fw, off] of cases) {
+    const got = M.identReason(fw.v2.payload, fw.v2.imgLen, off), model = modelIdent(fw.v2.payload, fw.v2.imgLen, off);
+    check(`IDENT ${name}: page ${got} = model ${model} = ${k}; its own sentence`, got === k && model === k && /identity/.test(M.reasonText(12 << 8 | k)), `${got} ${model}`);
+  }
+  check("IDENT passes: dn2mk2 (2, De-Pattern), a member past the registered lines (number 50, any brand)",
+    M.identReason(withDesc(mtfwDesc({ number: 2, brand: "De-Pattern", name: "dn2mk2" })).v2.payload, L, at) === 0
+    && M.identReason(withDesc(mtfwDesc({ number: 50, brand: "someone", name: "thing" })).v2.payload, L, at) === 0);
+  check("IDENT's seven sentences differ", new Set([1, 2, 3, 4, 5, 6, 7].map((k) => M.reasonText(12 << 8 | k))).size === 7);
+
+  // the install at protocol 6 with identity records: desc_off after the 108 bytes, the name zeros, END's MTID, the panel's name
+  let d = model({ proto: 6 }), m = manager(d);
+  let r = await m.install(fw2, 5, "a name never sent");
+  const q = d.begins[0];
+  check("BEGIN2 at protocol 6 (identity records): 112 bytes, desc_off 0x3000 at args 108, the name's 32 bytes zero",
+    q.length === 112 && g32(q, 108) === 0x3000 && q.subarray(16, 48).every((x) => x === 0) && r.descOff === 0x3000, `${q.length} ${g32(q, 108)}`);
+  let ids = await m.identities();
+  const s5 = ids[4];
+  check("END wrote the MTID: SLOT part 1 read, identity number 3, Wishes 0.72.1, 2026-11-28; shown as \"Wishes 0.72.1\"",
+    s5.number === 3 && s5.by === "MTID" && s5.identity.date === "2026-11-28" && M.slotText(s5) === "Wishes 0.72.1" && M.slotText(s5, { date: true }) === "Wishes 0.72.1, 2026-11-28", JSON.stringify(s5.identity));
+  const held = await m.erasePlan(2, 3);
+  check("\"the same firmware\" = the MTID number: ERASE DATA(3) held by slot 5", held.held.join() === "5");
+  r = await m.install(goodFw(), 6, "x");
+  ids = await m.identities();
+  check("no descriptor: desc_off 0xFFFFFFFF sent, the slot not identified, shown as \"Slot 6\"",
+    g32(d.begins[1], 108) === 0xFFFFFFFF && ids[5].used && ids[5].number === null && M.slotText(ids[5]) === "Slot 6");
+  d.slots.set(7, { hdr: v2Header(0x16E8F3F1), data: new Uint8Array(0) });
+  ids = await m.identities();
+  check("a stock 1.12 slot (image CRC 16e8f3f1, no MTID): \"Slot 7 (stock 1.12)\"; an empty one is not used", M.slotText(ids[6]) === "Slot 7 (stock 1.12)" && !ids[7].used);
+  // refused before sending (IDENT 7, two descriptors); a wrong desc_off sent raw: END refuses IDENT 1, no header
+  const bad7 = withDesc(mtfwDesc({ name: "Wishez" }));
+  d = model({ proto: 6 }); m = manager(d);
+  let e = await m.install(bad7, 5, "x").catch((x) => x);
+  check("a descriptor naming number 3 with another name: not sent (IDENT 7), INFO alone", e.code === "checks" && e.reason === (12 << 8 | 7) && e.untouched && same(d.cmds, [1]), e.message);
+  e = await m.install(two, 5, "x").catch((x) => x);
+  check("two descriptors: not sent, said", e.code === "checks" && /2 identities/.test(e.message));
+  const rawAsk = (dd, cmd, args) => new Promise((res) => dd.handle(M.message(9, cmd, args), (b) => res(M.parse(b))));
+  d = model({ proto: 6 });
+  await rawAsk(d, 8, M.begin2Args(9, fw2.v2, "", 0x2FFC));
+  for (let off = 0; off < fw2.v2.len; off += 512) await rawAsk(d, 3, [...be(off), ...fw2.v2.payload.subarray(off, Math.min(fw2.v2.len, off + 512))]);
+  const end = await rawAsk(d, 4, []);
+  check("the model: a wrong desc_off sent raw: END status 1, IDENT 1 after the CRC, no header, no MTID",
+    end.status === 1 && g32(end.data, 4) === (12 << 8 | 1) && !d.headerWrites.some(([, v]) => v) && !d.mtid.has(9), `${end.status} ${g32(end.data, 4).toString(16)}`);
+  const er = M.reasonText(12 << 8 | 1);
+  check("IDENT said in plain words by the page", /identity \(its MTFW descriptor\) is not where/.test(er), er);
+
+  // receivers without identity records: no trailing word (protocol 4, 5, and 6 with capability bit 2 off)
+  for (const [p, caps] of [[4, 7], [5, 7], [6, 3]]) {
+    d = model({ proto: p, caps }); m = manager(d);
+    await m.install(fw2, 5, "x");
+    check(`protocol ${p}${p === 6 ? " without identity records" : ""}: BEGIN2 of 108 bytes as before (no desc_off), no MTID`, d.begins[0].length === 108 && !d.mtid.has(5));
+  }
+  // the MTID record parsed: the date, none, a bad CRC
+  const rec = M.parseIdentity(mtidRecord(3, "w0ts", "Wishes", { version: 0x00480100, date: "2026-11-28" }));
+  const bad = mtidRecord(3, "w0ts", "Wishes"); bad[50] ^= 1;
+  check("MTID parsed: number, brand, name, version 0.72.1, date; no date: \"\"; a bad CRC: null",
+    rec.number === 3 && rec.brand === "w0ts" && rec.name === "Wishes" && M.versionText(rec.version) === "0.72.1" && rec.date === "2026-11-28"
+    && M.parseIdentity(mtidRecord(2, "De-Pattern", "dn2mk2")).date === "" && M.parseIdentity(bad) === null && M.versionText(0x010C0000) === "1.12");
+}
+
 // -- the build of claude/lock-erase writes no MTID record (INFO 12 bit 2 off; SLOT ignores the part word): identities and
 //    DATA plans with no record at all: no throw, every slot not identified, the plan "no other slot identified" --
 async function noRecordChecks() {
@@ -562,7 +660,7 @@ async function checksProto4() {
   const sitesSame = (a, b) => a.length === b.length && a.every((x, i) => x.va === b[i].va && same(x.stock, b[i].stock));
   check("protocol 4: the page's SITES and ANCHORS are the kit's (guest.py), store writers the kit's",
     sitesSame(M.SITES, KIT_SITES) && sitesSame(M.ANCHORS, KIT_ANCHORS) && KIT_ANCHORS.length === 6 && KIT_SITES.length === 3
-    && JSON.stringify(Object.entries(M.REASON)) === JSON.stringify(Object.entries(R)) && KIT_FN.join() === [0x4012F612, 0x4012F8E8].join() && KIT_CALLS.join() === "2,1");
+    && JSON.stringify(Object.entries(M.REASON).filter(([k]) => k !== "IDENT")) === JSON.stringify(Object.entries(R)) && M.REASON.IDENT === 12 && KIT_FN.join() === [0x4012F612, 0x4012F8E8].join() && KIT_CALLS.join() === "2,1");
 
   // a firmware the checks pass: installed as format v2, BEGIN2 and END answer reason 0
   let d = model({ proto: 4 }), m = manager(d);
@@ -671,10 +769,56 @@ const hex4 = (v) => "0x" + (v >>> 0).toString(16).padStart(4, "0");
 const U = 48340992, U2 = 61120512;                 // the unit's +Drive, and the part before Elektron's reconfigure
 const sum = (spans) => spans.reduce((t, [a, b]) => t + b - a + 1, 0);
 const handId = (op, target, spans, cells) => zlib.crc32(Buffer.from([...be(op), ...be(target), ...spans.flatMap(([a, b]) => [...be(a), ...be(b)]), ...be(cells)]));
-function mtidRecord(number, brand, name, { layout = 1, version = 0x00450600 } = {}) {   // spec/identity.md 3.2
+// the MTID record, the spec owner's final layout (2026-11-28): 'MTID', u16 layout 1, u16 size 64, u16 number, u16 flags,
+// u32 version, 16 B brand, 16 B name, 48..57 "YYYY-MM-DD" (zeros: none), 58..59 zero, 60 CRC-32 of 0..59
+function mtidRecord(number, brand, name, { layout = 1, version = 0x00450600, date = "" } = {}) {
   const r = new Uint8Array(64);
   r.set(be(0x4D544944), 0); r[4] = layout >> 8; r[5] = layout & 255; r[7] = 64; r[8] = number >> 8; r[9] = number & 255;
   r.set(be(version), 12); r.set(Array.from(brand, (c) => c.charCodeAt(0)), 16); r.set(Array.from(name, (c) => c.charCodeAt(0)), 32);
+  r.set(Array.from(date, (c) => c.charCodeAt(0)), 48);
+  r.set(be(zlib.crc32(r.subarray(0, 60))), 60);
+  return r;
+}
+// an MTFW descriptor (spec/identity.md 3.4): 'MTFW', u16 layout, u16 size, the identity body (u16 number, u16 flags, u32
+// version, 16 B brand, 16 B name), own types lo/hi, u16 ranges, 16 B types run, u16 opens, u16 0, opens x 48 B, ranges x
+// 20 B, layout 2: "YYYY-MM-DD" and two zero bytes, then the CRC-32 of everything before it
+function mtfwDesc({ number = 3, brand = "w0ts", name = "Wishes", version = 0x00480100, layout = 2, date = "2026-11-28", opens = 1, ranges = 0, size = null } = {}) {
+  const n = size || 72 + 48 * opens + 20 * ranges + (layout === 2 ? 12 : 0) + 4;
+  const b = new Uint8Array(n);
+  b.set(be(0x4D544657), 0); b[4] = layout >> 8; b[5] = layout & 255; b[6] = n >> 8; b[7] = n & 255; b[8] = number >> 8; b[9] = number & 255;
+  b.set(be(version), 12); b.set(Array.from(brand, (c) => c.charCodeAt(0)), 16); b.set(Array.from(name, (c) => c.charCodeAt(0)), 32);
+  b[48] = 50; b[49] = 62; b[51] = ranges; b[69] = opens;
+  for (let i = 0; i < opens; i++) { b.set(Array.from(brand, (c) => c.charCodeAt(0)), 72 + 48 * i); b.set(Array.from(name, (c) => c.charCodeAt(0)), 88 + 48 * i); b.set(be(version), 108 + 48 * i); }
+  if (layout === 2) b.set(Array.from(date, (c) => c.charCodeAt(0)), n - 16);
+  b.set(be(zlib.crc32(b.subarray(0, n - 4))), n - 4);
+  return b;
+}
+// the receiver's END checks on desc_off (the spec owner's rules, 2026-11-28, written here from them, not from the page):
+// 1 magic, 2 layout 1 or 2, 3 size 76..2140, 4 inside the image, 5 the CRC, 6 number <= 0x3FFF, 7 numbers 0..3: brand
+// and name the registry's (firmwares.txt, read from the file)
+const REG_LINES = readFileSync(new URL("../registry/firmwares.txt", import.meta.url), "utf8").split("\n").filter((l) => /^\d/.test(l))
+  .map((l) => l.split("|").map((x) => x.trim())).map((f) => ({ number: Number(f[0]), brand: f[2], name: f[3] }));
+const textAt = (b, a, n) => { let s = ""; for (let i = a; i < a + n && b[i]; i++) s += String.fromCharCode(b[i]); return s; };
+function modelIdent(img, imgLen, off) {
+  if (off >= imgLen || imgLen - off < 8) return 4;
+  if (g32(img, off) !== 0x4D544657) return 1;
+  const layout = img[off + 4] << 8 | img[off + 5], size = img[off + 6] << 8 | img[off + 7];
+  if (layout !== 1 && layout !== 2) return 2;
+  if (size < 76 || size > 2140) return 3;
+  if (off + size > imgLen) return 4;
+  if (zlib.crc32(img.subarray(off, off + size - 4)) !== g32(img, off + size - 4)) return 5;
+  const number = img[off + 8] << 8 | img[off + 9];
+  if (number > 0x3FFF) return 6;
+  const line = REG_LINES.find((l) => l.number === number);
+  if (number <= 3 && (!line || textAt(img, off + 16, 16) !== line.brand || textAt(img, off + 32, 16) !== line.name)) return 7;
+  return 0;
+}
+// END's MTID record from the descriptor: its bytes 8..47, its date (layout 2) at 48..57
+function mtidFromDescriptor(img, off) {
+  const size = img[off + 6] << 8 | img[off + 7], layout = img[off + 5];
+  const r = new Uint8Array(64);
+  r.set(be(0x4D544944), 0); r[5] = 1; r[7] = 64; r.set(img.subarray(off + 8, off + 48), 8);
+  if (layout === 2) r.set(img.subarray(off + size - 16, off + size - 6), 48);
   r.set(be(zlib.crc32(r.subarray(0, 60))), 60);
   return r;
 }
@@ -961,8 +1105,11 @@ function doc() {
   check("doc: commands 1..13, the module's numbers", cmds.length === 13 && cmds.every(([n, name]) => M.CMD[name] === Number(n)), JSON.stringify(cmds.map((r) => r.slice(0, 2))));
   // the install checks' reasons (2.8): each code's name, the module's
   const reasons = docTable(src, "reasons");
-  check("doc: the reason codes 1..11 (2.8), the module's", reasons.length === 11 && reasons.every(([n, name]) => M.REASON[name] === Number(n))
-    && Object.keys(M.REASON).length === 11, JSON.stringify(reasons.map((r) => r.slice(0, 2))));
+  // (IDENT, 12, protocol 6's identity check: given by the spec owner on 2026-11-28; the doc's table does not list it yet,
+  // so it is the one code the module may have beyond the doc's. Once the doc lists it, it is checked as every other row.)
+  const extra = Object.keys(M.REASON).filter((k) => !reasons.some(([, name]) => name === k));
+  check("doc: the reason codes (2.8), the module's; beyond the doc's rows only IDENT (12, not in the doc yet)", reasons.length >= 11
+    && reasons.every(([n, name]) => M.REASON[name] === Number(n)) && extra.every((k) => k === "IDENT"), JSON.stringify({ doc: reasons.map((r) => r.slice(0, 2)), extra }));
   const sts = docTable(src, "status");
   check("doc: statuses 0..4, the module's", sts.length === 5 && sts.every(([n]) => n in M.STATUS) && Object.keys(M.STATUS).length === 5);
   const consts = docTable(src, "constants");

@@ -37,12 +37,12 @@ export function mountErase(panel, ctx) {
       const ids = await m.identities();
       const odd = ids.filter((x) => x.used && x.number == null);
       if (odd.length) unknown.append(el("p", { class: "note" }, "Slots whose firmware is not identified (they never block an erase):"),
-        ...odd.map((x) => el("div", { class: "row" }, el("span", {}, `slot ${x.slot}: ${x.name || "no name"}`),
+        ...odd.map((x) => el("div", { class: "row" }, el("span", {}, MultitoneFw.slotText(x)),
           el("button", { class: "quiet sm", onclick: () => forget(x) }, "Delete"))));
     } catch (e) { say(`Slots: ${errorText(e)}`, "bad"); }
   }
   async function forget(x) {
-    if (!(await ask([`Delete slot ${x.slot} (${x.name || "no name"})?`, "Its header is zeroed: Multitone no longer boots it."]))) return;
+    if (!(await ask([`Delete ${MultitoneFw.slotText(x)}?`, "Its header is zeroed: Multitone no longer boots it."]))) return;
     await ctx.job(`Deleting slot ${x.slot}`, async () => { await session().forget(x.slot); });
     refresh();
   }

@@ -224,6 +224,8 @@
       try { res.v2 = slotV2(c); } catch (e) { res.v2 = null; res.v2error = e.message; }
       // the install checks (protocol 4): shown with the file; install() refuses to send a failing one to protocol 4
       if (res.v2) res.checks = installChecks(res.v2);
+      // its identity (the MTFW descriptor), as a receiver with identity records will be told it (protocol 6)
+      if (res.v2) res.identity = findDescriptor(res.v2.payload, res.v2.imgLen);
     }
     return res;
   }
@@ -409,7 +411,7 @@
   const VERSION_TEXT = hexBytes("20312E313200000000");   // the container header's 0x13..0x1C: " 1.12" and four NULs
   const MT_RAM = [0x47800000, 0x47F10000];               // mt.h: the window, then the kernel
   // the reason word: code << 8 | index (2.8)
-  const REASON = { V1: 1, HEADER: 2, PRODUCT: 3, VERSION: 4, ENTRY: 5, SITE: 6, ANCHOR: 7, RAM: 8, SLOT: 9, BASE: 10, ROOM: 11 };
+  const REASON = { V1: 1, HEADER: 2, PRODUCT: 3, VERSION: 4, ENTRY: 5, SITE: 6, ANCHOR: 7, RAM: 8, SLOT: 9, BASE: 10, ROOM: 11, IDENT: 12 };
   const REASON_NAME = Object.fromEntries(Object.entries(REASON).map(([k, v]) => [v, k]));
   /** a reason word -> one plain sentence for the user ("" for 0) */
   function reasonText(why) {
@@ -429,6 +431,16 @@
       case REASON.SLOT: return "the slot number is not 1 to 62";
       case REASON.BASE: return "the slot's base version is not 1.12";
       case REASON.ROOM: return i === 1 ? "the install request was too short" : i === 2 ? "the firmware does not fit a slot's bounds" : "the firmware's length is outside a slot's bounds";
+      // protocol 6: the firmware's identity (its MTFW descriptor, at BEGIN2's desc_off), checked at END
+      case REASON.IDENT: return "the firmware's identity (its MTFW descriptor) " + ({
+        1: "is not where the install said it is",
+        2: "has a layout this DN2 does not know",
+        3: "has a size no descriptor has",
+        4: "runs past the firmware's code",
+        5: "is damaged (its CRC-32 does not check)",
+        6: "has a registry number above 0x3FFF",
+        7: "names a registered firmware number with another brand or name than the registry's",
+      }[i] || `failed check ${i}`);
       default: return `reason ${hex8(why)}`;
     }
   }
@@ -525,11 +537,14 @@
     return { ok: !text, reason, text, warning, writers, base };
   }
 
-  /** BEGIN2's arguments */
-  function begin2Args(n, v2, name) {
+  /** BEGIN2's arguments (108 B); with DESCOFF (protocol 6 with identity records) a trailing u32 desc_off: the MTFW
+   *  descriptor's offset in the image, 0xFFFFFFFF none. The name field is ignored by the receiver from protocol 6 on;
+   *  install() sends zeros there (the User, 2026-11-28: no slot name, the identity in the protocol) */
+  function begin2Args(n, v2, name, descOff) {
     const rr = v2.ranges.concat(Array(C.RANGES - v2.ranges.length).fill({ off: 0, len: 0, crc: 0 }));
     return [...be32(n), ...be32(v2.len), ...be32(v2.crc), ...be32(C.BASE), ...nameBytes(name),
-      ...be32(v2.imgLen), ...be32(v2.imgCrc), ...be32(v2.ranges.length), ...rr.flatMap((r) => [...be32(r.off), ...be32(r.len), ...be32(r.crc)])];
+      ...be32(v2.imgLen), ...be32(v2.imgCrc), ...be32(v2.ranges.length), ...rr.flatMap((r) => [...be32(r.off), ...be32(r.len), ...be32(r.crc)]),
+      ...(descOff === undefined || descOff === null ? [] : be32(descOff))];
   }
 
   // -- the replies --
@@ -747,14 +762,82 @@
     return [...be32(op), ...be32(target), ...be32(id >>> 0), ...be32(word4(ERASE_CONFIRM[op]))];
   }
 
-  /** the identity record (spec/identity.md 3.2, 64 B: 'MTID', layout 1, size 64, the identity body, CRC over 0..59)
-   *  -> {number, flags, version, brand, name}, or null */
+  const asciiAt = (d, a, n) => { let s = ""; for (let i = a; i < a + n && d[i]; i++) s += String.fromCharCode(d[i]); return s; };
+  const dateAt = (d, a) => { const s = asciiAt(d, a, 10); return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : ""; };
+  /** the identity record a slot carries (SLOT part 1, bytes 0..63; the spec owner's final layout, 2026-11-28): 0 'MTID',
+   *  4 u16 layout 1, 6 u16 size 64, 8..47 the descriptor's u16 number, u16 flags, u32 version (major, minor, patch,
+   *  build), 16 B brand, 16 B name; 48..57 the build date "YYYY-MM-DD" (zeros: none), 58..59 zero, 60 CRC-32 of 0..59
+   *  -> {number, flags, version, brand, name, date}, or null */
   function parseIdentity(d) {
     if (!d || d.length < 64 || get32(d, 0) !== C.MAGIC_ID) return null;
     const u16 = (i) => (d[i] << 8) | d[i + 1];
     if (u16(4) !== 1 || u16(6) !== 64 || crc32(d, 0, 60) !== get32(d, 60)) return null;
-    const str = (a, n) => { let s = ""; for (let i = a; i < a + n && d[i]; i++) s += String.fromCharCode(d[i]); return s; };
-    return { number: u16(8), flags: u16(10), version: get32(d, 12), brand: str(16, 16), name: str(32, 16) };
+    return { number: u16(8), flags: u16(10), version: get32(d, 12), brand: asciiAt(d, 16, 16), name: asciiAt(d, 32, 16), date: dateAt(d, 48) };
+  }
+  /** a version word (major, minor, patch, build: a byte each) -> "0.72.1", "1.12" (the kit's version_text) */
+  function versionText(v) {
+    const p = [v >>> 24 & 255, v >>> 16 & 255, v >>> 8 & 255, v & 255];
+    while (p.length > 2 && p[p.length - 1] === 0) p.pop();
+    return p.join(".");
+  }
+  /** what the page calls a slot (the User, 2026-11-28: "no slot name, id in the protocol"): its MTID's name and version
+   *  (and the date with DATE), else "Slot n (stock 1.12)" for stock's image, else "Slot n"; the header's free-text name
+   *  is never shown. S: a slot with its identity (identities(), slotIdentity) */
+  function slotText(s, { date = false } = {}) {
+    const id = s && s.identity;
+    if (id) return `${id.name || id.brand || "?"} ${versionText(id.version)}` + (date && id.date ? `, ${id.date}` : "");
+    return `Slot ${s ? s.slot : "?"}` + (s && s.by === "stock 1.12" ? " (stock 1.12)" : "");
+  }
+
+  // -- the MTFW descriptor a build carries (spec/identity.md 3.4; layout 2 = layout 1 plus "YYYY-MM-DD" and two zero
+  //    bytes just before the CRC). The page finds it in the MAIN OS image as the kit does (conformance/mtkit/identity.py
+  //    find/parse: the magic, then a descriptor that parses and whose CRC checks), sends its offset as BEGIN2's desc_off
+  //    (protocol 6 with identity records) and runs the receiver's END checks on it first; the reason IDENT, 12 << 8 | k --
+  const MAGIC_FW = 0x4D544657;   // 'MTFW'
+  const IDENT = { MAGIC: 1, LAYOUT: 2, SIZE: 3, OUTSIDE: 4, CRC: 5, NUMBER: 6, REGISTRY: 7 };
+  const IDENT_SIZE = [76, 2140];  // the receiver's bounds on a descriptor's size (with its CRC)
+  /** the receiver's END checks on the descriptor at OFF in IMG (its first IMGLEN bytes) -> 0, or IDENT's k (the order the
+   *  rules were given: magic, layout 1 or 2, size 76..2140, inside the image, the CRC, number <= 0x3FFF, then for numbers
+   *  0..3 brand and name the registry's) */
+  function identReason(img, imgLen, off, registry = REGISTRY) {
+    if (off >= imgLen || imgLen - off < 8) return IDENT.OUTSIDE;
+    if (get32(img, off) !== MAGIC_FW) return IDENT.MAGIC;
+    const layout = (img[off + 4] << 8) | img[off + 5], size = (img[off + 6] << 8) | img[off + 7];
+    if (layout !== 1 && layout !== 2) return IDENT.LAYOUT;
+    if (size < IDENT_SIZE[0] || size > IDENT_SIZE[1]) return IDENT.SIZE;
+    if (size > imgLen - off) return IDENT.OUTSIDE;
+    if (crc32(img, off, off + size - 4) !== get32(img, off + size - 4)) return IDENT.CRC;
+    const number = (img[off + 8] << 8) | img[off + 9];
+    if (number > C.NUMBER_MAX) return IDENT.NUMBER;
+    const line = number <= 3 ? registry.firmwares.find((f) => f.number === number) : null;
+    if (number <= 3 && (!line || asciiAt(img, off + 16, 16) !== line.brand || asciiAt(img, off + 32, 16) !== line.name)) return IDENT.REGISTRY;
+    return 0;
+  }
+  /** the descriptor at OFF (its structure already checked) -> {layout, size, number, flags, version, brand, name, date,
+   *  countsOk}: countsOk is the kit's rule that its open list and ranges fill it exactly (it then counts as one) */
+  function descriptorAt(img, off) {
+    const u16 = (i) => (img[off + i] << 8) | img[off + i + 1];
+    const layout = u16(4), size = u16(6), nr = u16(50), no = u16(68);
+    const countsOk = no <= 16 && nr <= 64 && 72 + 48 * no + 20 * nr + (layout === 2 ? 12 : 0) + 4 === size;
+    return { layout, size, number: u16(8), flags: u16(10), version: get32(img, off + 12), brand: asciiAt(img, off + 16, 16),
+      name: asciiAt(img, off + 32, 16), date: layout === 2 ? dateAt(img, off + size - 16) : "", countsOk };
+  }
+  /** the MTFW descriptor of a MAIN OS image (its first IMGLEN bytes) -> {off (0xFFFFFFFF: none), desc, reason (0, or
+   *  IDENT << 8 | k for one whose number or registry line is wrong), text, found (descriptors that check), stray ('MTFW'
+   *  bytes that are not one)}. Two descriptors: text says so (the kit's member check wants exactly one). */
+  function findDescriptor(img, imgLen = img.length, registry = REGISTRY) {
+    const good = [];
+    let stray = 0;
+    for (let at = 0; at + 8 <= imgLen; at++) {
+      if (img[at] !== 0x4D || get32(img, at) !== MAGIC_FW) continue;
+      const k = identReason(img, imgLen, at, registry);
+      const d = k === 0 || k === IDENT.NUMBER || k === IDENT.REGISTRY ? descriptorAt(img, at) : null;
+      if (d && d.countsOk) good.push({ off: at, desc: d, k }); else stray++;
+    }
+    if (!good.length) return { off: 0xFFFFFFFF, desc: null, reason: 0, text: "", found: 0, stray };
+    if (good.length > 1) return { off: 0xFFFFFFFF, desc: null, reason: 0, found: good.length, stray, text: `the firmware carries ${good.length} identities (MTFW descriptors), one expected` };
+    const g = good[0];
+    return { off: g.off, desc: g.desc, reason: g.k ? REASON.IDENT << 8 | g.k : 0, text: g.k ? reasonText(REASON.IDENT << 8 | g.k) : "", found: 1, stray };
   }
   /** a slot (parseSlot) and its record (parseIdentity, or null) -> {number, by}: the record's number; else stock 1.12
    *  (number 0) by its image CRC; else null, not identified (2.5, 4.3 rule 1) */
@@ -983,8 +1066,13 @@
      *  else v1 (the container); the header is written last, by the DN2, only when every sector read back gives the
      *  CRC. Protocol 4 (CHECKS_MIN): format v2 only, and the install checks (installChecks) run here first: a firmware
      *  that fails one is never sent (MtError "checks", INFO alone sent); the DN2's reason words are read and said.
-     *  Below protocol 4: as before (no checks here; the receiver has none). -> {slot, format, len, crc, readBack} */
+     *  Below protocol 4: as before (no checks here; the receiver has none). Protocol 6 with identity records (INFO word
+     *  12 bit 2): the image's MTFW descriptor is found here (findDescriptor) and its offset sent as BEGIN2's desc_off
+     *  (0xFFFFFFFF: none, the slot is not identified); one the receiver would refuse (IDENT) is never sent. NAME is no
+     *  longer used (the User, 2026-11-28): zeros are sent in its place, a slot is named by its identity.
+     *  -> {slot, format, len, crc, readBack, descOff} */
     async function install(fw, n, name) {
+      void name;                                   // (kept in the signature; never sent)
       if (!fw || !fw.ok || !(fw.bytes instanceof Uint8Array)) throw new MtError("input", "no checked firmware");
       checkSlot(n, false);
       aborted = false;
@@ -1000,8 +1088,14 @@
         const k = installChecks(v2, { stockTable: o.stockTable || await stockTable() });
         if (!k.ok) throw untouched(Object.assign(new MtError("checks", `Not sent: ${k.text}.`), { reason: k.reason }));
       }
-      const b = v2 ? await request(CMD.BEGIN2, begin2Args(n, v2, name), o.WRITE_TIMEOUT_MS)
-        : await request(CMD.BEGIN, [...be32(n), ...be32(c.length), ...be32(crc), ...be32(o.BASE), ...nameBytes(name)], o.WRITE_TIMEOUT_MS);
+      let descOff = null;                          // (no trailing word: a receiver without identity records)
+      if (v2 && i.proto >= o.ERASE_MIN && i.caps !== null && (i.caps & o.CAP_IDENT)) {
+        const id = findDescriptor(v2.payload, v2.imgLen);
+        if (id.reason || id.text) throw untouched(Object.assign(new MtError("checks", `Not sent: ${id.text}.`), { reason: id.reason }));
+        descOff = id.off;
+      }
+      const b = v2 ? await request(CMD.BEGIN2, begin2Args(n, v2, "", descOff), o.WRITE_TIMEOUT_MS)
+        : await request(CMD.BEGIN, [...be32(n), ...be32(c.length), ...be32(crc), ...be32(o.BASE), ...nameBytes("")], o.WRITE_TIMEOUT_MS);
       const bWhy = checks && b.data.length >= 4 ? get32(b.data, 0) : 0;
       if (b.status === 1 && bWhy) throw untouched(refusedBy(v2 ? "BEGIN2" : "BEGIN", bWhy, "; nothing written."));
       device(b, v2 ? "BEGIN2" : "BEGIN");
@@ -1019,7 +1113,7 @@
       if (e.status !== 0) throw new MtError("device", `END: read back CRC ${hex8(got)}, sent ${hex8(crc)}, ${statusText(e.status)}; no header written`);
       if (got !== crc) throw new MtError("unknown", `END answered 0 but read back CRC ${hex8(got)}, sent ${hex8(crc)}: forget slot ${n}`);
       log(`END: the DN2 read slot ${n} back, CRC ${hex8(got)}, and wrote its header`);
-      return { slot: n, format: v2 ? 2 : 1, len: c.length, crc, readBack: got };
+      return { slot: n, format: v2 ? 2 : 1, len: c.length, crc, readBack: got, descOff };
     }
     /** SLOT 0: none (stage 1 goes on as itself, 1.12 + Multitone). The root's pending and tries are cleared. */
     async function pick(n) {
@@ -1231,7 +1325,6 @@
  <button type="button" data-r="choose">Choose…</button><small data-r="fname">not chosen</small><input type="file" accept=".syx" data-r="file"></label>
 <p class="note mtp-check" data-r="check"></p>
 <div class="row" style="margin-top:var(--sp-2, 8px); align-items:flex-end; flex-wrap:wrap"><label><b>Slot</b> <select data-r="slot"></select></label>
- <label><b>Name</b> <input type="text" maxlength="31" spellcheck="false" autocomplete="off" data-r="name"></label>
  <button type="button" class="primary" data-r="go" disabled>Install…</button>
  <button type="button" data-r="abort" disabled>Abort</button><span class="pill" data-r="istate"></span></div>
 <div class="mtp-bar" data-r="bar" hidden><b>stored</b><div class="mtp-track"><div class="mtp-fill" data-r="fill"></div></div><span class="mtp-fig" data-r="fig"></span></div>
@@ -1270,7 +1363,10 @@
     const spin = '<span class="mtp-spin"></span> ';
     const hex8 = (v) => (v >>> 0).toString(16).padStart(8, "0");
     const slotOf = (n) => S.slots.find((s) => s.slot === n) || null;
-    const label = (n) => { const s = slotOf(n); return `slot ${n}` + (s && s.used ? ` (${s.name || "no name"})` : ""); };
+    // a slot as the page names it (the User, 2026-11-28: its identity, never the header's free-text name): "Wishes
+    // 0.72.1 (slot 5)", "Slot 5 (stock 1.12)", "Slot 5"
+    const title = (n) => { const s = slotOf(n); return s && s.used && s.identity ? `${slotText(s)} (slot ${n})` : s && s.used ? slotText(s) : `Slot ${n}`; };
+    const label = (n) => title(n);
     const progress = (n, total) => {
       el("bar").hidden = false;
       el("fill").style.width = (100 * n / total).toFixed(1) + "%";
@@ -1311,7 +1407,7 @@
       // two rows that say different things (the User, 2026-11-28: "line 1 and 2 are a bit the same. line 3 is not
       // clear"): what runs now, and what starts at the next power-on (with the healthy-report wait only when there is one)
       const FLASH = "1.12 + Multitone (from the flash)";
-      const named = (n) => { const s = slotOf(n); return s && s.used ? `${esc(s.name || "no name")} (slot ${n})` : `slot ${n}`; };
+      const named = (n) => esc(title(n));
       const invalid = i.pick && S.slots.length === C.LAST && !(slotOf(i.pick) || {}).used;
       const now = i.bootedAsGuest ? (i.pick ? named(i.pick) : "a firmware from a slot") : FLASH;
       let next = !i.pick ? FLASH : invalid ? `slot ${i.pick} is empty: ${FLASH} starts` : (i.bootedAsGuest ? `the same, ${named(i.pick)}` : named(i.pick));
@@ -1327,7 +1423,7 @@
       const zero = `<tr class="${pick === 0 ? "mtp-picked" : ""}"><td>0 (flash)${pick === 0 ? ' <span class="pill ok">selected</span>' : ""}</td>`
         + `<td class="mtp-name">1.12 + Multitone</td><td></td><td></td><td><div class="row"><button type="button" data-none="1">Select…</button></div></td></tr>`;
       const rows = [zero].concat(S.slots.filter((s) => !s.empty).map((s) => {
-        const name = s.used ? esc(s.name || "(no name)") : (s.error ? `not read: ${esc(s.error)}` : "not valid (an unfinished install, or damaged)");
+        const name = s.used ? esc(slotText(s, { date: true })) : (s.error ? `not read: ${esc(s.error)}` : "not valid (an unfinished install, or damaged)");
         const pk = s.slot === pick ? ' <span class="pill ok">selected</span>' : "";
         const acts = `<div class="row">${s.used ? `<button type="button" data-pick="${s.slot}">Select…</button>` : ""}`
           + (s.error ? "" : `<button type="button" data-forget="${s.slot}">Delete…</button>`) + "</div>";
@@ -1348,7 +1444,7 @@
       for (let n = C.FIRST; n <= C.LAST; n++) {
         const s = slotOf(n), o = doc.createElement("option");
         o.value = n;
-        o.textContent = `${n} · ` + (!s ? "not read" : s.used ? `${s.name || "(no name)"} (replaced)` : s.empty ? "empty" : "not valid");
+        o.textContent = `${n} · ` + (!s ? "not read" : s.used ? `${slotText(s)} (replaced)` : s.empty ? "empty" : "not valid");
         sel.appendChild(o);
       }
       sel.value = String(S.chosen || firstEmpty || C.FIRST);
@@ -1362,7 +1458,7 @@
       el("refresh").disabled = !S.output || S.busy || pageBusy();
       el("go").disabled = !ok || !(S.fw && S.fw.ok);
       el("abort").disabled = !S.busy;
-      el("slot").disabled = el("name").disabled = S.busy;
+      el("slot").disabled = S.busy;
     }
     function draw() { drawInfo(); drawSlots(); }
     function fail(e, what) {
@@ -1387,7 +1483,8 @@
       const what = el("bar").querySelector("b");
       const count = (k) => { el("bar").hidden = false; el("fill").style.width = (100 * k / total).toFixed(1) + "%"; el("fig").textContent = `slot ${k} of ${total}`; };
       what.textContent = "read"; count(0);
-      try { await mgr.slots((s) => { S.slots = [...S.slots, s]; drawSlots(); count(S.slots.length); }); }
+      // each slot with its identity (SLOT part 1 where the receiver writes identity records): what the panel names it by
+      try { await mgr.identities((s) => { S.slots = [...S.slots, s]; drawSlots(); count(S.slots.length); }); }
       finally { el("bar").hidden = true; what.textContent = "stored"; }
       state("", "");                     // nothing said when it works (the User, 2026-11-28: errors only)
     }
@@ -1416,7 +1513,7 @@
     async function pickSlot(n) {
       const s = slotOf(n);
       if (!s || !s.used) return;
-      if (!ask(`Select slot ${n} (${s.name || "no name"}) for Multitone to boot?\n\nAt the next power-on with no key held, stage 1 boots this firmware. Pending and tries go back to 0.`)) return;
+      if (!ask(`Select ${title(n)} for Multitone to boot?\n\nAt the next power-on with no key held, stage 1 boots this firmware. Pending and tries go back to 0.`)) return;
       await run(async () => {
         try { S.info = await mgr.pick(n); msg("ok", `Slot ${n} is selected: stage 1 boots it at the next power-on.`); log(`PICK ${n}: done`); }
         catch (e) { msg("bad", "Not selected: " + fail(e, "PICK")); }
@@ -1431,7 +1528,7 @@
     }
     async function forgetSlot(n) {
       const s = slotOf(n), picked = S.info && S.info.pick === n;
-      if (!ask(`Delete slot ${n}${s && s.used ? ` (${s.name || "no name"})` : ""}?\n\nIts header is zeroed: Multitone no longer boots it, and the slot counts as empty.`
+      if (!ask(`Delete ${title(n)}?\n\nIts header is zeroed: Multitone no longer boots it, and the slot counts as empty.`
         + (picked ? " It is the selected slot: nothing is selected afterwards (1.12 + Multitone at the next power-on)." : ""))) return;
       await run(async () => {
         // which firmware the slot holds, and whether another slot holds the same one (by its registry number, the
@@ -1456,7 +1553,7 @@
           try {
             const plan = await mgr.erasePlan(ERASE_OP.DATA, mine.number);
             if (!plan.total) return;
-            if (!ask(`No other slot holds ${s && s.name ? s.name : "this firmware"}.\n\nErase its data too (${fmt(plan.total)} sectors of the +Drive)?`
+            if (!ask(`No other slot holds ${mine.identity ? slotText(mine) : "this firmware"}.\n\nErase its data too (${fmt(plan.total)} sectors of the +Drive)?`
               + "\n\nThe DN2 erases it at its next power-on, before anything starts; until then it can be cancelled (System).")) return;
             await mgr.erase(ERASE_OP.DATA, mine.number, { confirm: "DATA", plan });
             msg("ok", `Slot ${n} is deleted. Its firmware's data is erased at the DN2's next power-on (cancel in System until then).`);
@@ -1482,7 +1579,6 @@
       const sha = await sha256(raw);
       S.fw = r;
       S.known = sha === C.STOCK_112_SHA256 ? "Elektron's Digitone II OS 1.12" : known(sha);
-      el("name").value = cleanName(f.name.replace(/\.syx$/i, ""));
       el("check").className = "note mtp-check " + (S.known ? "ok" : "warn");
       el("check").innerHTML = `Container ${fmt(r.len)} B (OS ${esc(r.version)}, build ${esc(r.build)}), CRC-32 ${hex8(r.crc)}, ${fmt(Math.ceil(r.len / C.SECTOR))} sectors.`
         + (r.v2 ? ` Format v2 (sent to a receiver of protocol 2): the MAIN OS unpacked here, ${fmt(r.v2.imgLen)} B, ${fmt(r.v2.len)} B in all, ${fmt(Math.ceil(r.v2.len / C.SECTOR))} sectors; stage 1 unpacks nothing at power-on.`
@@ -1490,6 +1586,11 @@
         // the install checks (protocol 4, docs/protocol-7d03.md 2.8): run here before a byte is sent to such a receiver
         + (r.checks ? (r.checks.ok ? ` Install checks (sites, anchors, entry, header, RAM${r.checks.base ? ", built on stock 1.12" : ""}): passed.${r.checks.warning ? ` <b>Warning:</b> ${esc(r.checks.warning)}.` : ""}`
           : ` <b>Install checks fail:</b> ${esc(r.checks.text)}. A DN2 of protocol ${C.CHECKS_MIN} or later refuses it; this page does not send it there.`) : "")
+        // its identity (protocol 6 with identity records: the slot is named by it; without one the slot shows as "Slot n")
+        + (!r.identity ? "" : r.identity.desc
+          ? ` Identity: ${esc(r.identity.desc.brand)} . ${esc(r.identity.desc.name)} . ${esc(versionText(r.identity.desc.version))}${r.identity.desc.date ? `, built ${esc(r.identity.desc.date)}` : ""}, registry number ${r.identity.desc.number}.`
+            + (r.identity.reason ? ` <b>${esc(r.identity.text)}</b>: a DN2 with identity records refuses it.` : "")
+          : r.identity.text ? ` <b>Identity: ${esc(r.identity.text)}</b>.` : " No identity (no MTFW descriptor): its slot shows as \"Slot n\".")
         + (S.known ? ` Checked: ${esc(S.known)}.`
           : " <b>Unchecked file:</b> not one this page lists (a cleared Wishes build, Elektron's OS 1.12). It is stored as it is; nothing here checks what it does on the DN2.");
       redraw();
@@ -1499,10 +1600,12 @@
     el("slot").onchange = () => { S.chosen = +el("slot").value; };
     el("go").onclick = async () => {
       if (!free() || !(S.fw && S.fw.ok)) return;
-      const fw = S.fw, n = +el("slot").value, name = cleanName(el("name").value);
+      const fw = S.fw, n = +el("slot").value;
+      // the file named by its identity (its MTFW descriptor), as the slot will be: no free-text name (the User, 2026-11-28)
+      const fd = fw.identity && fw.identity.desc, name = fd ? `${fd.name || fd.brand} ${versionText(fd.version)}` : "this firmware";
       const s = slotOf(n), picked = S.info && S.info.pick === n;
-      if (!ask(`Store ${name || "(no name)"} (${fmt(fw.len)} B${S.known ? "" : ", UNCHECKED file"}) in slot ${n}?`
-        + (s && s.used ? `\n\nSlot ${n} holds ${s.name || "a firmware with no name"}: it is replaced once the sending starts (gone then, even if the install fails; a firmware the checks refuse is never sent and the slot stays as it is).` : "")
+      if (!ask(`Store ${name} (${fmt(fw.len)} B${S.known ? "" : ", UNCHECKED file"}) in slot ${n}?`
+        + (s && s.used ? `\n\n${title(n)} is replaced once the sending starts (gone then, even if the install fails; a firmware the checks refuse is never sent and the slot stays as it is).` : "")
         + (picked ? `\n\nSlot ${n} is the selected one: after the install stage 1 boots this new firmware at power-on.` : "")
         + "\n\nThe flash is not written.")) return;
       await run(async () => {
@@ -1515,7 +1618,7 @@
           const r = await mgr.install(fw, n, name);
           el("istate").className = "pill ok"; el("istate").textContent = "stored";
           S.chosen = 0;                                  // the next install defaults to an empty slot again
-          msg("ok", `Slot ${n} holds ${esc(name || "(no name)")}: ${fmt(r.len)} B, read back by the DN2 with CRC-32 ${hex8(r.readBack)} (sent ${hex8(r.crc)}), in ${((Date.now() - t0) / 1000).toFixed(0)} s.`
+          msg("ok", `Slot ${n} holds ${esc(name)}: ${fmt(r.len)} B, read back by the DN2 with CRC-32 ${hex8(r.readBack)} (sent ${hex8(r.crc)}), in ${((Date.now() - t0) / 1000).toFixed(0)} s.`
             + (picked ? " It is the selected slot." : " Select it to boot it."));
         } catch (e) {
           el("istate").className = "pill bad"; el("istate").textContent = e.code === "unknown" ? "not known" : "not stored";
@@ -1548,7 +1651,8 @@
     mainOs, depack, slotV2, begin2Args, STAGE1, SITES, ANCHORS, REASON, REASON_NAME, reasonText, receiverReason, storeWriters, stockBase, installChecks, platformArea, stage1FromImage, stage1Info, sectionBytes,
     parseInfo, parseSlot, statusText, createManager, MtError, mount, timers,
     ERASE_OP, ERASE_NAME, ERASE_CONFIRM, ERASE_REASON, ERASE_OUTCOME, ERASE_PHASE, ERASE_FAIL, REGISTRY_LINES, REGISTRY, parseRegistry,
-    ceiling, normSpans, cutSpans, planId, planErase, checkEraseTarget, eraseArgs, parseIdentity, slotIdentity, parseEraseStatus, keptFormats,
+    ceiling, normSpans, cutSpans, planId, planErase, checkEraseTarget, eraseArgs, parseIdentity, slotIdentity,
+    versionText, slotText, IDENT, identReason, descriptorAt, findDescriptor, parseEraseStatus, keptFormats,
     LOCK_KINDS, LOCK_STATUS, lockKind, checkLock, lockArgs, parseLock };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.MultitoneFw = api;

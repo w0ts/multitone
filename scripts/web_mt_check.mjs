@@ -12,7 +12,9 @@
  *       The framing (8-in-7 as guestrx.c packs it), the .syx decoding and its refusals on synthetic files, and
  *       every path of a session against the model: a clean install (header last), lost replies and lost requests
  *       (the short last sector's included), a sector that reads back wrong, Abort, PICK / PICK 0 / FORGET, ROUTE (and none sent below protocol 3), a
- *       firmware without the receiver, no +Drive.
+ *       firmware without the receiver, no +Drive. ERASE (protocol 6, Wishes docs/design/multitone/erase-split2.md): the
+ *       plans and their ids against spans worked out by hand, each op's bytes, the page's and the receiver's refusals,
+ *       nothing sent below protocol 6, the slots' identities, ERASE STATUS.
  *   node scripts/web_mt_check.mjs container FILE.syx
  *       The container the page sends for FILE (length, CRC-32, sha256, version), and a whole install of it into
  *       the model, byte for byte: format v1 into a receiver of protocol 1, format v2 into one of protocol 2 (the
@@ -24,6 +26,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
+import zlib from "node:zlib";
 
 const require = createRequire(import.meta.url);
 const M = require("../site/multitone-fw.js");
@@ -49,10 +52,114 @@ function cPack7(src) {
   return dst;
 }
 
+// -- ERASE in the receiver (Wishes docs/design/multitone/erase-split2.md 2.1, 2.3, 2.6.1 at 6580a277), written from the
+//    design, not from the page: the argument rules (OP; CANCEL's plan id 0), DATA of 0 or 1 (TARGET); CANCEL zeroes a
+//    pending request, else answers 0 and writes nothing (allowed while an install is open); then an open install
+//    (OPEN), a pending request (PENDING), SLOT n with a valid header (IN_USE). The request's serial: the last result's
+//    serial + 1 (1 when there is none) --
+const WORDS = ["STOP", "SMPL", "DATA", "SLOT", "EVRY"].map((w) => g32(Array.from(w, (c) => c.charCodeAt(0)), 0));
+function eraseReason(q, d, valid) {
+  if (q.length < 19) return 1;
+  const op = g32(q, 3), t = g32(q, 7), id = g32(q, 11), conf = g32(q, 15);
+  if (op > 4 || conf !== WORDS[op] || (op === 3 ? t < 1 || t > 62 : op === 2 ? t > 0x3FFF : t !== 0) || (op === 0 && id !== 0)) return 1;
+  if (op === 2 && t < 2) return 2;
+  if (op === 0) { if (d.mter) { d.mter = null; d.erWrites++; } return 0; }
+  if (d.on) return 3;
+  if (d.mter) return 4;
+  if (op === 3 && valid(t)) return 5;
+  d.mter = { op, target: t, planId: id, serial: (d.result ? d.result.serial : 0) + 1, confirm: conf };
+  d.erWrites++;
+  return 0;
+}
+// ERASE STATUS's 96 bytes, offset by offset from the design's table 2.6.4
+function statusBytes(d) {
+  const b = new Uint8Array(96);
+  const put = (at, v) => b.set(be(v >>> 0), at);
+  const put16 = (at, v) => { b[at] = (v >> 8) & 255; b[at + 1] = v & 255; };
+  if (d.mter) { b[0] = 1; b[1] = d.mter.op; put(4, d.mter.target); put(8, d.mter.planId); put(12, d.mter.serial); put(16, d.mter.confirm || 0); }
+  if (d.ckpt) { b[20] = 1; b[21] = d.ckpt.phase; b[22] = d.ckpt.tries; put(24, d.ckpt.serial); put(28, d.ckpt.done); put(32, d.ckpt.planned); put(36, d.ckpt.sequence); }
+  if (d.result) {
+    const r = d.result;
+    b[40] = 1; b[41] = r.outcome; b[42] = r.reason; b[43] = r.op; put(44, r.target); put(48, r.planId); put(52, r.serial);
+    put(56, r.erased); put(60, r.planned); put16(64, r.checks); put16(66, r.checksPlanned); put(68, r.failing); put(72, r.value);
+    put(76, r.cellsErased); put(80, r.cellsKept); put(84, r.formats);
+    let hi = 0, lo = 0;
+    for (const k of r.slots) { if (k <= 32) lo |= 1 << (k - 1); else hi |= 1 << (k - 33); }
+    put(88, hi); put(92, lo);
+  }
+  return Array.from(b);
+}
+
+// -- protocol 4's install checks, from the kit itself (conformance/mtkit/guest.py, fb31664): its SITES and ANCHORS
+//    (address, stock bytes) and reason codes are read from the file; kitReason is its receiver_reason, line for line --
+const GUEST = readFileSync(new URL("../conformance/mtkit/guest.py", import.meta.url), "utf8");
+const KIT_SPOTS = [...GUEST.slice(GUEST.indexOf("SITES = ("), GUEST.indexOf("FORMAT_FN, FACTORY_FN"))
+  .matchAll(/(0x[0-9A-Fa-f]{8}),\s*bytes\.fromhex\("([0-9A-Fa-f]+)"\)/g)].map((m) => ({ va: Number(m[1]), stock: Uint8Array.from(Buffer.from(m[2], "hex")) }));
+const KIT_SITES = KIT_SPOTS.slice(0, 3), KIT_ANCHORS = KIT_SPOTS.slice(3);
+const R = Object.fromEntries(/^(R_V1[^=]*)= range\(1, (\d+)\)/m.exec(GUEST)[1].split(",").map((s, i) => [s.trim().slice(2), i + 1]));
+const KIT_FN = /FORMAT_FN, FACTORY_FN = (0x[0-9A-Fa-f]+), (0x[0-9A-Fa-f]+)/.exec(GUEST).slice(1).map(Number);
+const KIT_CALLS = /STOCK_CALLS = \{FORMAT_FN: (\d+), FACTORY_FN: (\d+)\}/.exec(GUEST).slice(1).map(Number);
+const IMAGE = 0x40000400, STOCK_MAIN_LEN = 3196288;
+function kitReason(payload, imgLen, r0Len) {
+  const img = payload.subarray(0, imgLen), p0 = (imgLen + 511) & ~511;
+  const table = [...KIT_SITES.map((s, k) => [s.va, s.stock, R.SITE << 8 | (k + 1)]), ...KIT_ANCHORS.map((s, k) => [s.va, s.stock, R.ANCHOR << 8 | (k + 1)])];
+  for (const [va, stock, why] of table) if (va - IMAGE + stock.length > imgLen) return why;
+  const e = g32(img, 0);
+  if (e & 1 || e < IMAGE + 4 || e - IMAGE >= imgLen) return R.ENTRY << 8 | 1;
+  for (const [va, stock, why] of table) if (!same(img.subarray(va - IMAGE, va - IMAGE + stock.length), stock)) return why;
+  const h = payload.subarray(p0, p0 + 0x20), count = g32(h, 0x1C);
+  if (String.fromCharCode(...h.subarray(0, 4)) !== "ELE3" || count < 1 || count > 16 || 0x20 + 16 * count > r0Len) return R.HEADER << 8 | 1;
+  if (g32(h, 4) !== 52) return R.PRODUCT << 8 | 1;
+  if (!same(h.subarray(0x13, 0x1C), [0x20, 0x31, 0x2E, 0x31, 0x32, 0, 0, 0, 0])) return R.VERSION << 8 | 1;
+  if (imgLen > STOCK_MAIN_LEN) {
+    const a = img.subarray(STOCK_MAIN_LEN);
+    if (a.length < 12) return R.RAM << 8 | 0x81;
+    if (String.fromCharCode(...a.subarray(0, 4)) === "DNFW") {
+      const total = g32(a, 4), n = g32(a, 8);
+      if (n > 64 || 12 + 12 * n > a.length || total > a.length) return R.RAM << 8 | 0x82;
+      const codes = [];
+      for (let i = 0; i < n; i++) {
+        const cid = String.fromCharCode(...a.subarray(12 + 12 * i, 16 + 12 * i)), off = g32(a, 16 + 12 * i), ln = g32(a, 20 + 12 * i);
+        if (cid === "CODE") { if (codes.length >= 16 || off > a.length || 12 > a.length - off || ln < 12) return R.RAM << 8 | 0x83; codes.push(off); }
+      }
+      for (let j = 0; j < codes.length; j++) {
+        const load = g32(a, codes[j]), n2 = g32(a, codes[j] + 4), bss = g32(a, codes[j] + 8);
+        if (load < 0x47F10000 && (load >= 0x47800000 || n2 + bss > 0x47800000 - load)) return R.RAM << 8 | (j + 1);
+      }
+    }
+  }
+  return 0;
+}
+/** a synthetic v2 slot a protocol-4 receiver takes: an image with an entry inside it and stock 1.12's bytes at every site
+ *  and anchor (the kit's), range 0 a container header (ELE3, product 52, " 1.12", one section); EDIT(img, r0) breaks it */
+function goodFw({ imgLen = 0x140000, edit = () => {} } = {}) {
+  const img = new Uint8Array(imgLen);
+  img.set(be(IMAGE + 0x400), 0);
+  for (const s of KIT_SPOTS) if (s.va - IMAGE + s.stock.length <= imgLen) img.set(s.stock, s.va - IMAGE);
+  const r0 = new Uint8Array(0x40);
+  r0.set([0x45, 0x4C, 0x45, 0x33, ...be(52)], 0); r0.set([0x20, 0x31, 0x2E, 0x31, 0x32], 0x13); r0.set(be(1), 0x1C); r0.set(be(3), 0x20);
+  edit(img, r0);
+  const at = (imgLen + 511) & ~511, payload = new Uint8Array(at + ((r0.length + 3) & ~3));
+  payload.set(img, 0); payload.set(r0, at);
+  const v2 = { imgLen, imgCrc: M.crc32(img), ranges: [{ off: 0, len: r0.length, crc: M.crc32(r0) }], payload, len: payload.length, crc: M.crc32(payload) };
+  return { ok: true, bytes: r0, crc: M.crc32(r0), v2 };
+}
+/** a DNFW area after stock's MAIN OS: one CODE chunk loading at LOAD (len 16, bss 0) */
+function areaImage(load, edit = () => {}) {
+  return goodFw({ imgLen: STOCK_MAIN_LEN + 64, edit: (img, r0) => {
+    const a = new Uint8Array(64);
+    a.set([0x44, 0x4E, 0x46, 0x57, ...be(64), ...be(1), 0x43, 0x4F, 0x44, 0x45, ...be(24), ...be(28), ...be(load), ...be(16), ...be(0)], 0);
+    img.set(a, STOCK_MAIN_LEN); edit(img, r0);
+  } });
+}
+
 // -- a model of guestrx.c: the same refusals, the same order, the header last --
-function model({ drop = () => false, lose = () => false, corrupt = -1, channel = true, drive = true, proto = 1, oldResend = false } = {}) {
+function model({ drop = () => false, lose = () => false, corrupt = -1, channel = true, drive = true, proto = 1, oldResend = false,
+  sectors = 48340992, fwNumber = 3, caps = 7, beginReason = 0, endReason = 0 } = {}) {
   const d = { slots: new Map(), root: { pick: 0, pending: 0, tries: 0, flags: 0 }, on: 0, slot: 0, next: 0, len: 0, crc: 0, base: 0,
-    name: new Uint8Array(32), sent: 0, writes: 0, headerWrites: [], fmt: 1, v2: null };
+    name: new Uint8Array(32), sent: 0, writes: 0, headerWrites: [], fmt: 1, v2: null,
+    // protocol 6 (erase-split2.md): the slots' MTID records, the MTER request, the checkpoint and the result stage 1 left
+    mtid: new Map(), mter: null, ckpt: null, result: null, erWrites: 0, cmds: [] };
   const H = proto >= 2 ? 128 : 64;                 // SLOT's answer: guestrx.c SLOT_HDR
   const sl = (n) => { if (!d.slots.has(n)) d.slots.set(n, { hdr: new Uint8Array(H), data: new Uint8Array(proto >= 2 ? 0x800000 : 0x300000) }); return d.slots.get(n); };
   const header = (n, valid) => {
@@ -63,6 +170,7 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
       if (d.fmt === 2) { h.set(d.v2, 56); h.set(be(M.crc32(h, 0, 124)), 124); } else h.set(be(M.crc32(h, 0, 60)), 60);
     }
     sl(n).hdr = h; d.headerWrites.push([n, valid]);
+    if (!valid) d.mtid.delete(n);                  // (the whole header sector is zeroed: its MTID record too)
   };
   const valid = (n) => { const h = sl(n).hdr; return g32(h, 0) === 0x4D54534C && (g32(h, 4) === 1 ? M.crc32(h, 0, 60) === g32(h, 60) : g32(h, 4) === 2 && M.crc32(h, 0, 124) === g32(h, 124)); };
   // s1.h mt1_slot2_room over BEGIN2's fields (q: the request)
@@ -86,17 +194,23 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
     const q = M.unpack7(bytes.subarray(6, bytes.length - 1));
     if (lose(q[2], d)) return;
     const cmd = q[2], a = q.length >= 7 ? g32(q, 3) : 0xFFFFFFFF;
+    d.cmds.push(cmd);
     let st = 0, data = [];
     if (!drive) { d.on = 0; st = 4; }
-    else if (cmd === 1) data = [proto, d.on, d.slot, d.next, d.root.pick, d.root.pending, d.root.tries, 0, 63, ...(proto >= 2 ? [0, 0] : []), ...(proto >= 3 ? [d.root.flags] : [])].flatMap(be);
+    else if (cmd === 1) data = [proto, d.on, d.slot, d.next, d.root.pick, d.root.pending, d.root.tries, 0, 63, ...(proto >= 2 ? [0, 0] : []), ...(proto >= 3 ? [d.root.flags] : []),
+      ...(proto >= 6 ? [caps, fwNumber, sectors, d.mter ? d.mter.op : 0] : [])].flatMap(be);
     else if (cmd === 2 || (cmd === 8 && proto >= 2)) {
       d.on = 0; d.next = 0;
       const len = g32(q, 7), base = g32(q, 15), v2 = cmd === 8;
-      if (q.length < (v2 ? 111 : 51) || a === 0 || a >= 63 || base !== 0x0112 || (v2 ? !room2(q) : len < 0x20 || len > 0x300000 - 512)) st = 1;
+      // protocol 4 (2.8; the kit's fake_dn2 _begin): format v1 refused V1, then the reasons in the receiver's order
+      const why = beginReason || (proto >= 4 && !v2 ? R.V1 << 8 | 1 : q.length < (v2 ? 111 : 51) ? R.ROOM << 8 | 1 : a === 0 || a >= 63 ? R.SLOT << 8 | 1
+        : base !== 0x0112 ? R.BASE << 8 | 1 : v2 ? (room2(q) ? 0 : R.ROOM << 8 | 2) : len < 0x20 || len > 0x300000 - 512 ? R.ROOM << 8 | 3 : 0);
+      if (why) st = 1;
       else {
         d.slot = a; d.len = len; d.crc = g32(q, 11); d.base = base; d.name = q.slice(19, 51); d.fmt = v2 ? 2 : 1;
         d.v2 = v2 ? q.slice(51, 111) : null; header(a, false); d.on = 1;
       }
+      if (proto >= 4) data = be(why);
     } else if (cmd === 3) {
       const at = a, k = q.length >= 7 ? q.length - 7 : 0;
       const want = at < d.len ? Math.min(d.len - at, 512) : 0, again = oldResend ? d.next >= 512 && at === d.next - 512   // (an older receiver: full sectors only)
@@ -110,11 +224,13 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
       }
       data = be(d.next);
     } else if (cmd === 4) {
-      let c = 0;
+      let c = 0, why = 0;
       if (!d.on || d.next !== d.len) st = 1;
       else if ((c = M.crc32(sl(d.slot).data, 0, d.len)) !== d.crc) st = 3;
+      // protocol 4: the install checks in the read-back (the kit's receiver_reason), after the CRC; a failure: no header
+      else if (proto >= 4 && d.fmt === 2 && (why = endReason || kitReason(sl(d.slot).data.subarray(0, d.len), g32(d.v2, 0), g32(d.v2, 16)))) st = 1;
       else header(d.slot, true);
-      d.on = 0; data = be(c);
+      d.on = 0; data = [...be(c), ...(proto >= 4 ? be(why) : [])];
     } else if (cmd === 5 || cmd === 6) {
       if (a >= 63) st = 1;
       else if (cmd === 6) { if (a === 0) st = 1; else { header(a, false); if (d.root.pick === a) d.root = { pick: 0, pending: 0, tries: 0, flags: d.root.flags }; } }   // (the flags kept)
@@ -123,8 +239,14 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
     } else if (cmd === 9 && proto >= 3) {           // ROUTE: bit 0 into the root's flags, the rest kept
       if (q.length < 7) st = 1; else d.root = { ...d.root, flags: (d.root.flags & ~1) | (a & 1) };
     } else if (cmd === 7) {
-      if (a === 0 || a >= 63) st = 1; else data = Array.from(sl(a).hdr);
-    } else st = 2;
+      if (a === 0 || a >= 63) st = 1;
+      else if (proto >= 6 && q.length >= 11 && g32(q, 7) === 1) data = [...(d.mtid.get(a) || new Uint8Array(64)), ...new Uint8Array(64)];   // part 1: bytes 128..255
+      else data = Array.from(sl(a).hdr);
+    } else if (cmd === 12 && proto >= 6) {          // ERASE: the receiver's checks in the design's order (2.1), one write
+      const reason = eraseReason(q, d, valid);
+      st = reason ? 1 : 0; data = be(reason);
+    } else if (cmd === 13 && proto >= 6) data = statusBytes(d);
+    else st = 2;
     if (drop(cmd, d, a)) return;
     reply(Uint8Array.from([...M.HEADER, ...M.pack7([q[0], q[1], cmd | 0x80, st, ...data]), 0xF7]));
   };
@@ -286,8 +408,11 @@ async function synthetic() {
   d = model({ proto: 3 }); m = manager(d);
   i = await m.info();
   check("protocol 3: INFO's 12th word, the root's flags", i.proto === 3 && i.rootFlags === 0);
-  i = await m.route(true);
-  check("ROUTE 1: the route without the reset", i.rootFlags === 1 && d.root.flags === 1);
+  {                                  // the route without the reset wipes the +Drive (2026-11-27): never sent
+    const before = d.sent, e = await m.route(true).catch((x) => x);
+    check("ROUTE 1 (the route without the reset): refused, nothing sent", e.code === "refused" && d.sent === before && d.root.flags === 0, `${e.code} ${d.sent - before}`);
+  }
+  d.root.flags = 1;                  // (a DN2 that has the bit already: PICK and FORGET must keep it, ROUTE 0 clears it)
   await m.install(fwOf(img), 4, "four");
   await m.pick(4);
   i = await m.forget(4);
@@ -296,7 +421,7 @@ async function synthetic() {
   check("ROUTE 0: the reset route", i.rootFlags === 0 && d.root.flags === 0);
   for (const p of [1, 2]) {
     d = model({ proto: p }); m = manager(d);
-    const e = await m.route(true).catch((x) => x);
+    const e = await m.route(false).catch((x) => x);
     const sent = d.sent;
     check(`protocol ${p}: no ROUTE sent (INFO alone), rootFlags null`, e.code === "proto" && sent === 1 && (await m.info()).rootFlags === null, `${e.code} ${sent}`);
   }
@@ -308,7 +433,348 @@ async function synthetic() {
   const nd = await m.info().catch((e) => e);
   check("no +Drive: status 4, said", nd.code === "device" && nd.message.includes("no +Drive"), nd.message);
   check("parseSlot: garbage is neither used nor empty", (() => { const x = M.parseSlot(1, random(64, 5)); return !x.used && !x.empty; })());
+  await checksProto4();
+  await eraseChecks();
 }
+
+// -- protocol 4 (docs/protocol-7d03.md 2.8, the kit's guest.py at fb31664): format v2 only, the reason words, the install
+//    checks run by the page before it sends a byte; protocol 3 as before --
+async function checksProto4() {
+  const sitesSame = (a, b) => a.length === b.length && a.every((x, i) => x.va === b[i].va && same(x.stock, b[i].stock));
+  check("protocol 4: the page's SITES and ANCHORS are the kit's (guest.py), store writers the kit's",
+    sitesSame(M.SITES, KIT_SITES) && sitesSame(M.ANCHORS, KIT_ANCHORS) && KIT_ANCHORS.length === 6 && KIT_SITES.length === 3
+    && JSON.stringify(Object.entries(M.REASON)) === JSON.stringify(Object.entries(R)) && KIT_FN.join() === [0x4012F612, 0x4012F8E8].join() && KIT_CALLS.join() === "2,1");
+
+  // a firmware the checks pass: installed as format v2, BEGIN2 and END answer reason 0
+  let d = model({ proto: 4 }), m = manager(d);
+  const good = goodFw();
+  check("protocol 4: a good firmware passes the page's checks and the kit's", M.installChecks(good.v2).ok && kitReason(good.v2.payload, good.v2.imgLen, 0x40) === 0);
+  let r = await m.install(good, 3, "good");
+  let s = await m.slot(3);
+  check("protocol 4: a good firmware installed in format v2 (BEGIN2, never BEGIN)", r.format === 2 && s.used && s.format === 2 && d.cmds.includes(8) && !d.cmds.includes(2), `${d.cmds.slice(0, 4)}`);
+
+  // each failing case: the page and the kit give the same reason; nothing but INFO is sent
+  const bad = [
+    ["HEADER (range 0 not ELE3)", R.HEADER << 8 | 1, goodFw({ edit: (img, r0) => { r0[0] = 0x58; } })],
+    ["PRODUCT 43", R.PRODUCT << 8 | 1, goodFw({ edit: (img, r0) => { r0.set(be(43), 4); } })],
+    ["VERSION 1.11", R.VERSION << 8 | 1, goodFw({ edit: (img, r0) => { r0[0x17] = 0x31; } })],
+    ["ENTRY odd", R.ENTRY << 8 | 1, goodFw({ edit: (img) => { img.set(be(IMAGE + 0x401), 0); } })],
+    ["ENTRY outside the image", R.ENTRY << 8 | 1, goodFw({ edit: (img) => { img.set(be(0x47000000), 0); } })],
+    ...KIT_SITES.map((x, k) => [`SITE ${k + 1}`, R.SITE << 8 | (k + 1), goodFw({ edit: (img) => { img[x.va - IMAGE + x.stock.length - 1] ^= 1; } })]),
+    ...KIT_ANCHORS.map((x, k) => [`ANCHOR ${k + 1}`, R.ANCHOR << 8 | (k + 1), goodFw({ edit: (img) => { img[x.va - IMAGE] ^= 0x80; } })]),
+    ["a site past a short image", R.SITE << 8 | 1, goodFw({ imgLen: 0x100000 })],
+    ["RAM: a CODE chunk loading in Multitone's RAM", R.RAM << 8 | 1, areaImage(0x47900000)],
+    ["RAM: a CODE chunk running into it from below", R.RAM << 8 | 1, areaImage(0x477FFFF8)],
+    ["RAM: an area too short", R.RAM << 8 | 0x81, goodFw({ imgLen: STOCK_MAIN_LEN + 8 })],
+    ["RAM: a DNFW area past its end", R.RAM << 8 | 0x82, areaImage(0x41000000, (img) => { img.set(be(65), STOCK_MAIN_LEN + 8); })],
+  ];
+  for (const [name, why, fw] of bad) {
+    const k = M.installChecks(fw.v2), kit = kitReason(fw.v2.payload, fw.v2.imgLen, 0x40);
+    d = model({ proto: 4 }); m = manager(d);
+    const e = await m.install(fw, 5, "bad").catch((x) => x);
+    check(`protocol 4, ${name}: page reason ${hex4(k.reason)} = kit's ${hex4(kit)} = ${hex4(why)}; refused before sending (INFO alone), slot untouched`,
+      k.reason === why && kit === why && e.code === "checks" && e.untouched && e.reason === why && same(d.cmds, [1]) && e.message.includes(M.reasonText(why)), `${hex4(k.reason)} ${hex4(kit)} ${e.code} ${d.cmds} ${e.message}`);
+  }
+  const okArea = areaImage(0x41000000);
+  check("protocol 4: a CODE chunk outside Multitone's RAM passes", M.installChecks(okArea.v2).ok && kitReason(okArea.v2.payload, okArea.v2.imgLen, 0x40) === 0);
+  // store-writers: a WARNING only (the spec owner, 2026-11-28: a byte-pattern heuristic; the format guard's own table
+  // held call patterns as data): shown, and the install goes on (anchor 5 is itself one FORMAT call: two more make 3)
+  const writers = goodFw({ edit: (img) => { for (let i = 0; i < 2; i++) img.set([0x4E, 0xB9, ...be(0x4012F612)], 0x2000 + 8 * i); } });
+  const wk = M.installChecks(writers.v2);
+  d = model({ proto: 4 }); m = manager(d);
+  let e = await m.install(writers, 5, "writers").catch((x) => x);
+  check("protocol 4, store-writers: 3 calls of FORMAT (stock 2): a warning, not a refusal; the install goes through",
+    kitReason(writers.v2.payload, writers.v2.imgLen, 0x40) === 0 && !M.storeWriters(writers.v2.payload.subarray(0, writers.v2.imgLen)).ok
+      && wk.ok && /1 more FORMAT call pattern than stock/.test(wk.warning) && !(e instanceof Error), e && e.message || wk.warning);
+  // stock-base with a table (the kit's file is the table's form: 6,242 big-endian CRC-32s)
+  const kitTable = new Uint8Array(readFileSync(new URL("../conformance/mtkit/stock112_sectors.crc", import.meta.url)));
+  const base = goodFw({ imgLen: STOCK_MAIN_LEN });
+  const own = new Uint8Array(6242 * 4);
+  for (let i = 0; i < 6242; i++) own.set(be(M.crc32(base.v2.payload, 512 * i, 512 * i + 512)), 4 * i);
+  check("stock-base: the kit's table is 6,242 CRCs; a synthetic image shares under half of stock 1.12's sectors and is refused, the image's own table passes, no table: not run",
+    kitTable.length === 24968 && !M.stockBase(base.v2.payload.subarray(0, STOCK_MAIN_LEN), kitTable).ok && M.stockBase(base.v2.payload.subarray(0, STOCK_MAIN_LEN), own).same === 6242
+    && !M.installChecks(base.v2, { stockTable: kitTable }).ok && M.installChecks(base.v2).base === null && M.installChecks(base.v2).ok);
+  // a firmware with no v2 (format v1 only): never sent to protocol 4
+  d = model({ proto: 4 }); m = manager(d);
+  e = await m.install(fwOf(random(5000, 9)), 5, "v1").catch((x) => x);
+  check("protocol 4: a firmware with no format v2: not sent (V1), INFO alone", e.code === "checks" && e.untouched && same(d.cmds, [1]) && e.message.includes("format v2 only"), e.message);
+
+  // the receiver's reason words, read by the page
+  d = model({ proto: 4, endReason: R.ANCHOR << 8 | 4 }); m = manager(d);
+  e = await m.install(good, 6, "end refused").catch((x) => x);
+  s = await m.slot(6);
+  check("protocol 4: END refused with its reason (after the CRC): said in plain words, no header, slot empty",
+    e.code === "refused" && e.reason === (R.ANCHOR << 8 | 4) && e.message.includes("MmcFs's state routine") && !e.untouched && !s.used && s.empty, e.message);
+  d = model({ proto: 4, beginReason: R.ROOM << 8 | 2 }); m = manager(d);
+  e = await m.install(good, 6, "begin refused").catch((x) => x);
+  check("protocol 4: BEGIN2 refused with its reason: said, nothing written, the slot untouched", e.code === "refused" && e.reason === (R.ROOM << 8 | 2) && e.untouched && d.writes === 0, e.message);
+  // the model's own refusals, raw (a host without the page's checks)
+  const rawAsk = (dd, cmd, args) => new Promise((res) => dd.handle(M.message(7, cmd, args), (b) => res(M.parse(b))));
+  d = model({ proto: 4 });
+  const v1 = await rawAsk(d, 2, [...be(5), ...be(5000), ...be(0), ...be(0x0112), ...new Array(32).fill(0)]);
+  const slot0 = await rawAsk(d, 8, M.begin2Args(0, good.v2, "x")), base11 = await rawAsk(d, 8, [...M.begin2Args(5, good.v2, "x")].map((x, i) => i === 15 ? 0x11 : x));
+  const short = await rawAsk(d, 8, M.begin2Args(5, good.v2, "x").slice(0, 100));
+  check("the model at 4: BEGIN V1, BEGIN2 slot 0 SLOT, base 0x0111 BASE, a short BEGIN2 ROOM 1",
+    [v1, slot0, base11, short].every((x) => x.status === 1) && [v1, slot0, base11, short].map((x) => g32(x.data, 0)).join() === [R.V1 << 8 | 1, R.SLOT << 8 | 1, R.BASE << 8 | 1, R.ROOM << 8 | 1].join());
+  // a bad firmware sent raw (past the page): END reads it back, refuses SITE 3, writes no header
+  const site3 = bad.find(([n]) => n === "SITE 3")[2].v2;
+  d = model({ proto: 4 });
+  await rawAsk(d, 8, M.begin2Args(9, site3, "raw"));
+  for (let off = 0; off < site3.len; off += 512) await rawAsk(d, 3, [...be(off), ...site3.payload.subarray(off, Math.min(site3.len, off + 512))]);
+  const end = await rawAsk(d, 4, []);
+  check("the model at 4: a SITE 3 firmware sent raw: END status 1, the CRC then reason SITE 3, no header",
+    end.status === 1 && g32(end.data, 0) === site3.crc && g32(end.data, 4) === (R.SITE << 8 | 3) && !d.headerWrites.some(([, v]) => v), `${end.status} ${hex4(g32(end.data, 4))}`);
+
+  // protocol 3 (today's DN2): as before: no checks here, the same bad firmware is sent and stored; no reason words
+  d = model({ proto: 3 }); m = manager(d);
+  const bad3 = bad.find(([n]) => n === "SITE 3")[2];
+  r = await m.install(bad3, 4, "proto 3");
+  check("protocol 3: unchanged: no page checks, the firmware sent as format v2 and stored", r.format === 2 && (await m.slot(4)).used);
+  r = await m.install(fwOf(random(5000, 9)), 7, "v1 to 3");
+  check("protocol 3: a firmware with no v2 still goes as format v1", r.format === 1 && (await m.slot(7)).used);
+  d = model({ proto: 5 }); m = manager(d);
+  check("protocol 5 (LOCK, above this page's PROTO 4): refused at INFO, nothing else sent", (await code(m.install(good, 3, "x"))) === "device" && same(d.cmds, [1]));
+  check("reason texts: every code has its own plain sentence", Object.values(R).every((c) => M.reasonText(c << 8 | 1) && !/^reason/.test(M.reasonText(c << 8 | 1)))
+    && new Set(Object.values(R).map((c) => M.reasonText(c << 8 | 1))).size === Object.values(R).length);
+}
+const hex4 = (v) => "0x" + (v >>> 0).toString(16).padStart(4, "0");
+
+// -- ERASE (protocol 6, Wishes docs/design/multitone/erase-split2.md at 6580a277): the plan, its id, the bytes, the
+//    refusals, nothing sent below protocol 6, ERASE STATUS. The spans below are worked out by hand from the registry
+//    files and the design's rules (4.2-4.4, 2.6.2), not by the module; the sector counts are the design's 2.6.2 and
+//    3.4, and its worked ids (2.6.2) are checked one by one --
+const U = 48340992, U2 = 61120512;                 // the unit's +Drive, and the part before Elektron's reconfigure
+const sum = (spans) => spans.reduce((t, [a, b]) => t + b - a + 1, 0);
+const handId = (op, target, spans, cells) => zlib.crc32(Buffer.from([...be(op), ...be(target), ...spans.flatMap(([a, b]) => [...be(a), ...be(b)]), ...be(cells)]));
+function mtidRecord(number, brand, name, { layout = 1, version = 0x00450600 } = {}) {   // spec/identity.md 3.2
+  const r = new Uint8Array(64);
+  r.set(be(0x4D544944), 0); r[4] = layout >> 8; r[5] = layout & 255; r[7] = 64; r[8] = number >> 8; r[9] = number & 255;
+  r.set(be(version), 12); r.set(Array.from(brand, (c) => c.charCodeAt(0)), 16); r.set(Array.from(name, (c) => c.charCodeAt(0)), 32);
+  r.set(be(zlib.crc32(r.subarray(0, 60))), 60);
+  return r;
+}
+function v2Header(imgCrc) {                        // a valid format v2 header (docs/protocol-7d03.md 5.2) with this image CRC
+  const h = new Uint8Array(128);
+  h.set([...be(0x4D54534C), ...be(2), ...be(0x0112), ...be(4096), ...be(1), ...be(0)], 0);
+  h.set(Array.from("stock", (c) => c.charCodeAt(0)), 24); h.set([...be(0x100000), ...be(imgCrc), ...be(1)], 56);
+  h.set(be(zlib.crc32(h.subarray(0, 124))), 124);
+  return h;
+}
+async function eraseChecks() {
+  // the registry the module carries = the registry's files
+  const files = M.parseRegistry(readFileSync(new URL("../registry/firmwares.txt", import.meta.url), "utf8"),
+    readFileSync(new URL("../registry/formats.txt", import.meta.url), "utf8"));
+  check("erase: the module's registry lines are registry/firmwares.txt and formats.txt", JSON.stringify(files) === JSON.stringify(M.REGISTRY));
+  check("erase: CEIL 0x2C1A000 on the unit (design 1), 0x384A000 on the other size", M.ceiling(U) === 0x2C1A000 && M.ceiling(U2) === 0x384A000);
+
+  // the plans, by hand
+  const WISH_OWN = [[0x5EE800, 0x5FFBFF], [0x5FFC01, 0x5FFFFF]];                     // Wishes' line less DN2V
+  const DPAT_GAPS = [[0x6C8001, 0x6CFFFF], [0x6D0002, 0x6D00FF], [0x6E0300, 0x6E03FF], [0x6EEE00, 0x6EFFFF], [0x6F0701, 0x6F07FF], [0x6FF001, 0x6FF7FF], [0x6FF805, 0x6FFFFF]];
+  const cases = [
+    ["SAMPLES on the unit: DN2X, DN2F, DN2L to CEIL-1", 1, 0, U, [], [[0x6F0000, 0x6F0700], [0x6FF800, 0x6FF804], [0x700000, 0x2C19FFF]], 0, 38903808 + 1798],
+    ["SAMPLES on the other size", 1, 0, U2, [], [[0x6F0000, 0x6F0700], [0x6FF800, 0x6FF804], [0x700000, 0x3849FFF]], 0, null],
+    ["EVERYTHING on the unit: 0x4D8000..END less DN2V", 4, 0, U, [], [[0x4D8000, 0x5FFBFF], [0x5FFC01, U - 1]], 0, 43261951],
+    ["EVERYTHING on the other size", 4, 0, U2, [], [[0x4D8000, 0x5FFBFF], [0x5FFC01, U2 - 1]], 0, null],
+    ["SLOT 1", 3, 1, U, [], [[0x4DC000, 0x4DFFFF]], 0, 16384],
+    ["SLOT 5", 3, 5, U, [], [[0x4EC000, 0x4EFFFF]], 0, 16384],
+    ["SLOT 62 (part 63, 0x5D4000.., is never a slot)", 3, 62, U, [], [[0x5D0000, 0x5D3FFF]], 0, 16384],
+    ["DATA(3), a dn2mk2 slot identified: Wishes' own range, DPAT's formats kept", 2, 3, U, [{ slot: 4, number: 2 }], WISH_OWN, 1, 71679],
+    ["DATA(2), a Wishes slot identified: DPAT's gaps only", 2, 2, U, [{ slot: 7, number: 3 }], DPAT_GAPS, 1, 42230],
+    ["DATA(2), no slot identified: 0x600000..0x6FFFFF less DN2X, DN2F", 2, 2, U, [], [[0x600000, 0x6EFFFF], [0x6F0701, 0x6FF7FF], [0x6FF805, 0x6FFFFF]], 1, 1046778],
+    // 4.2 rule 4: Wishes' line + the ranges of the formats its line implements (not DPAT's gaps, which are DPAT's alone)
+    ["DATA(3), no slot identified: Wishes' range + the DPAT formats it implements (4.2 rule 4)", 2, 3, U, [],
+      [[0x5EE800, 0x5FFBFF], [0x5FFC01, 0x6C8000], [0x6D0000, 0x6D0001], [0x6D0100, 0x6E02FF], [0x6E0400, 0x6EEDFF], [0x6F0800, 0x6FF000]], 1, 1076227],
+    ["DATA(3), unidentified slots and a stock slot share nothing", 2, 3, U, [{ slot: 1, number: null }, { slot: 2, number: 0 }, { slot: 3 }],
+      [[0x5EE800, 0x5FFBFF], [0x5FFC01, 0x6C8000], [0x6D0000, 0x6D0001], [0x6D0100, 0x6E02FF], [0x6E0400, 0x6EEDFF], [0x6F0800, 0x6FF000]], 1, 1076227],
+  ];
+  for (const [name, op, target, sectors, slots, want, cells, count] of cases) {
+    const p = M.planErase(op, target, { sectors, slots });
+    check(`erase plan ${name}: the spans by hand`, JSON.stringify(p.spans) === JSON.stringify(want) && p.cells === cells, JSON.stringify(p.spans.map(([a, b]) => [a.toString(16), b.toString(16)])));
+    check(`erase plan ${name}: ${sum(want)} sectors${count !== null ? " (the design's)" : ""}`, p.total === sum(want) && (count === null || p.total === count), `${p.total}`);
+    check(`erase plan ${name}: plan id = CRC-32 of the bytes by hand`, p.id === handId(op, target, want, cells), `${p.id.toString(16)} vs ${handId(op, target, want, cells).toString(16)}`);
+    check(`erase plan ${name}: inside the guard (>= 0x4D8000, <= END, never DN2V; SAMPLES/DATA never the kernel's)`,
+      p.spans.every(([a, b]) => a >= 0x4D8000 && b <= sectors - 1 && !(a <= 0x5FFC00 && b >= 0x5FFC00) && (op === 3 || op === 4 || a > 0x5EE7FF)));
+  }
+  // the design's worked examples (2.6.2: 48,340,992 sectors, the registry of 2026-11-28), each id and sector count
+  const worked = [
+    ["SAMPLES", 1, 0, [], 38905606, 0x629D6310],
+    ["DATA(3), no other slot identified", 2, 3, [], 1076227, 0x02326120],
+    ["DATA(3), a dn2mk2 slot identified", 2, 3, [{ slot: 4, number: 2 }], 71679, 0x4462CA43],
+    ["DATA(2), a Wishes slot identified", 2, 2, [{ slot: 7, number: 3 }], 42230, 0x3CE9955D],
+    ["DATA(2), no other slot identified", 2, 2, [], 1046778, 0xDC1B88DE],
+    ["SLOT 5", 3, 5, [], 16384, 0x87752D36],
+    ["EVERYTHING", 4, 0, [], 43261951, 0x59B5F3B5],
+  ];
+  for (const [name, op, target, slots, count, wantId] of worked) {
+    const p = M.planErase(op, target, { sectors: U, slots });
+    check(`erase worked id (2.6.2) ${name}: ${wantId.toString(16).padStart(8, "0")}, ${count} sectors`, p.id === wantId && p.total === count, `${p.id.toString(16)} ${p.total}`);
+  }
+  check("erase: an identified slot with a number the registry does not know keeps nothing (2.6.2)",
+    M.planErase(2, 3, { sectors: U, slots: [{ slot: 8, number: 77 }] }).id === 0x02326120);
+  const kp = M.planErase(2, 3, { sectors: U, slots: [{ slot: 4, number: 2 }, { slot: 9, number: 2 }] });
+  check("erase plan DATA(3): what is kept and by which slot", kp.kept.map((k) => k.format).join() === "DN2Q,DN2J,DN2K,DN2T,DN2P,DN2B,DN2S" && kp.kept.every((k) => k.owner === 2 && k.slots.join() === "4,9"), JSON.stringify(kp.kept));
+  const held = M.planErase(2, 3, { sectors: U, slots: [{ slot: 4, number: 2 }, { slot: 9, number: 3 }] });
+  check("erase plan DATA(3) with a Wishes slot: held by it, no spans, no id", held.held.join() === "9" && !held.spans.length && held.id === null);
+  const err = (f) => { try { f(); return "none"; } catch (e) { return e.code || e.message; } };
+  check("erase plan refusals: DATA 0, DATA 1, an unknown number, SLOT 0 and 63, a target for SAMPLES, op 5, CANCEL, a tiny device",
+    ["input"].every((c) => [() => M.planErase(2, 0, { sectors: U }), () => M.planErase(2, 1, { sectors: U }), () => M.planErase(2, 99, { sectors: U }),
+      () => M.planErase(3, 0, { sectors: U }), () => M.planErase(3, 63, { sectors: U }), () => M.planErase(1, 1, { sectors: U }), () => M.planErase(5, 0, { sectors: U }),
+      () => M.planErase(0, 0, { sectors: U }), () => M.planErase(1, 0, { sectors: 0x800000 })].every((f) => err(f) === c)));
+
+  // ERASE's 16 bytes per op, and one frame
+  const hx = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  check("erase args: op, target, plan id, confirm, big-endian, 16 B each",
+    hx(M.eraseArgs(0, 0, 0)) === "000000000000000000000000" + "53544f50"
+    && hx(M.eraseArgs(1, 0, 0x629D6310)) === "0000000100000000629d6310534d504c"
+    && hx(M.eraseArgs(2, 3, 0x02326120)) === "000000020000000302326120" + "44415441"
+    && hx(M.eraseArgs(3, 5, 0x87752D36)) === "000000030000000587752d36534c4f54"
+    && hx(M.eraseArgs(4, 0, 0x59B5F3B5)) === "000000040000000059b5f3b5" + "45565259");
+  check("erase frame: ERASE SAMPLES seq 0x0001 is 7D 03 of the 8-in-7 body", same(M.message(1, 12, M.eraseArgs(1, 0, 0x629D6310)),
+    [0xF0, 0, 0x20, 0x3C, 0x7D, 3, ...cPack7([0, 1, 12, ...M.eraseArgs(1, 0, 0x629D6310)]), 0xF7]) && M.CMD.ERASE === 12 && M.CMD.ERASE_STATUS === 13);
+
+  // the identity record, the slot's identity
+  const rec = mtidRecord(3, "w0ts", "Wishes");
+  const id = M.parseIdentity(rec);
+  check("identity: an MTID record read (number, brand, name, version)", id && id.number === 3 && id.brand === "w0ts" && id.name === "Wishes" && id.version === 0x00450600, JSON.stringify(id));
+  const badCrc = rec.slice(); badCrc[20] ^= 1;
+  check("identity: a bad CRC, layout 2, another magic: no record", !M.parseIdentity(badCrc) && !M.parseIdentity(mtidRecord(3, "w0ts", "Wishes", { layout: 2 })) && !M.parseIdentity(new Uint8Array(64)));
+  const stock = M.parseSlot(2, v2Header(0x16E8F3F1)), other = M.parseSlot(2, v2Header(0x12345678));
+  check("identity: MTID first; else stock 1.12 by its image CRC (0); else not identified; an empty slot none",
+    M.slotIdentity(stock, id).number === 3 && M.slotIdentity(stock, null).number === 0 && M.slotIdentity(other, null).number === null
+    && M.slotIdentity({ used: false }, id).number === null);
+
+  // INFO words 12..15 (protocol 6)
+  const w16 = (p) => Uint8Array.from([p, 0, 0, 0, 0, 0, 0, 0, 63, 0, 0, 0, 7, 3, U, 1].flatMap(be));
+  const i6 = M.parseInfo(w16(6)), i5 = M.parseInfo(w16(5)), i6s = M.parseInfo(w16(6).subarray(0, 48));
+  check("INFO protocol 6: capabilities, firmware number, sectors, pending op; null below 6 or when short",
+    i6.caps === 7 && i6.fwNumber === 3 && i6.sectors === U && i6.eraseOp === 1 && i5.caps === null && i5.sectors === null && i6s.caps === null, JSON.stringify(i6));
+
+  // ERASE STATUS parsed (the design's 2.6.4, packed by the model's own code; every field a different value)
+  const raw96 = Uint8Array.from(statusBytes({ mter: { op: 2, target: 3, planId: 0xDEADBEEF, serial: 7, confirm: WORDS[2] },
+    ckpt: { phase: 2, tries: 1, serial: 7, done: 123456, planned: 1076227, sequence: 9 },
+    result: { outcome: 5, reason: 2, op: 2, target: 3, planId: 0xCAFEF00D, serial: 6, erased: 1000, planned: 2048, checks: 300, checksPlanned: 450,
+      failing: 0x700800, value: 0x12345678, cellsErased: 92000, cellsKept: 160, formats: 0x7800, slots: [1, 32, 33, 62] } }));
+  const st = M.parseEraseStatus(raw96);
+  check("ERASE STATUS's bytes at 2.6.4's offsets: present bytes 0, 20, 40; outcome 41; the slot u64 at 88",
+    raw96[0] === 1 && raw96[1] === 2 && raw96[20] === 1 && raw96[21] === 2 && raw96[40] === 1 && raw96[41] === 5 && raw96[43] === 2
+    && g32(raw96, 88) === 0x20000001 && g32(raw96, 92) === 0x80000001);
+  check("ERASE STATUS parsed: request, checkpoint, result, the slot mask both words",
+    st.request.present && st.request.op === 2 && st.request.target === 3 && st.request.planId === 0xDEADBEEF && st.request.serial === 7 && st.request.confirm === WORDS[2]
+    && st.checkpoint.present && st.checkpoint.phaseName === "bulk" && st.checkpoint.tries === 1 && st.checkpoint.serial === 7 && st.checkpoint.done === 123456
+    && st.checkpoint.planned === 1076227 && st.checkpoint.sequence === 9
+    && st.result.present && st.result.outcomeName === "FAILED" && st.result.reasonName === "TRIM" && st.result.op === 2 && st.result.target === 3
+    && st.result.planId === 0xCAFEF00D && st.result.serial === 6 && st.result.sectorsErased === 1000 && st.result.sectorsPlanned === 2048
+    && st.result.checksDone === 300 && st.result.checksPlanned === 450 && st.result.failingSector === 0x700800 && st.result.failValue === 0x12345678
+    && st.result.cellsErased === 92000 && st.result.cellsKept === 160 && st.result.slots.join() === "1,32,33,62"
+    && M.keptFormats(st.result.formatsKept).join() === "DN2Q,DN2J,DN2K,DN2T", JSON.stringify(st));
+  check("ERASE STATUS: nothing pending, no result; 95 bytes: null; outcome 7 REFUSED, reason 5 IN_USE named",
+    (() => { const e = M.parseEraseStatus(Uint8Array.from(statusBytes({}))); return !e.request.present && !e.checkpoint.present && !e.result.present && e.result.outcomeName === "none"; })()
+    && M.parseEraseStatus(new Uint8Array(95)) === null && M.ERASE_OUTCOME[7] === "REFUSED" && M.ERASE_REASON[5] === "IN_USE");
+
+  // sessions against the model. The page's C.PROTO is 4 (LOCK, 5, is not spoken yet): a protocol-6 receiver is refused
+  // at INFO by the page as it is, and the sessions below raise PROTO to 6.
+  const P6 = { PROTO: 6 };
+  let d = model({ proto: 6 }), m = manager(d);
+  let e = await m.erase(1, 0, { confirm: "SMPL" }).catch((x) => x);
+  check("the page as it is (PROTO 4) and a protocol-6 receiver: refused at INFO, only INFO sent", e.code === "device" && same(d.cmds, [1]), `${e.code} ${d.cmds}`);
+  for (const p of [3, 4, 5]) {
+    d = model({ proto: p }); m = manager(d, P6);
+    const codes = [await code(m.erase(1, 0, { confirm: "SMPL" })), await code(m.erase(0, 0, { confirm: "STOP" })), await code(m.eraseStatus()), await code(m.erasePlan(4, 0))];
+    check(`protocol ${p}: no ERASE, no ERASE STATUS sent (INFO alone), "proto"`, codes.every((c) => c === "proto") && d.cmds.every((c) => c === 1), `${codes} ${d.cmds}`);
+  }
+  d = model({ proto: 6, caps: 1 }); m = manager(d, P6);
+  check("protocol 6 without the ERASE capability bit: nothing sent", (await code(m.erase(4, 0, { confirm: "EVRY" }))) === "proto" && d.cmds.every((c) => c === 1));
+
+  d = model({ proto: 6 }); m = manager(d, P6);
+  const refusedHere = [[1, 0, "STOP"], [1, 0, undefined], [2, 0, "DATA"], [2, 1, "DATA"], [3, 63, "SLOT"], [3, 0, "SLOT"], [1, 1, "SMPL"], [5, 0, "STOP"], [0, 2, "STOP"]];
+  const rc = [];
+  for (const [op, t, c] of refusedHere) rc.push(await code(m.erase(op, t, { confirm: c })));
+  check("refused by the page before sending: a wrong or no confirm word, DATA 0 and 1, SLOT 0 and 63, a target for SAMPLES or CANCEL, op 5",
+    rc.every((c) => c === "input") && d.sent === 0, `${rc} sent ${d.sent}`);
+
+  // SAMPLES scheduled, then PENDING, CANCEL, CANCEL again
+  let r = await m.erase(1, 0, { confirm: "SMPL" });
+  check("ERASE SAMPLES: scheduled, the request holds the plan's id (CEIL from INFO's sectors), INFO's pending op 1",
+    d.mter && d.mter.op === 1 && d.mter.planId === M.planErase(1, 0, { sectors: U }).id && r.planId === d.mter.planId && r.info.eraseOp === 1 && d.erWrites === 1, JSON.stringify(d.mter));
+  e = await m.erase(4, 0, { confirm: "EVRY" }).catch((x) => x);
+  check("a second request while one is pending: refused PENDING (4), the first kept", e.code === "refused" && e.reason === 4 && d.mter.op === 1 && d.erWrites === 1, e.message);
+  let s = await m.eraseStatus();
+  check("ERASE STATUS: the pending request read back", s.request.present && s.request.op === 1 && s.request.planId === d.mter.planId && s.request.serial === 1);
+  r = await m.erase(0, 0, { confirm: "STOP" });
+  check("CANCEL: the request withdrawn, plan id 0 sent, INFO's pending op 0", d.mter === null && r.info.eraseOp === 0 && r.planId === 0 && d.erWrites === 2);
+  r = await m.erase(0, 0, { confirm: "STOP" });
+  check("CANCEL with nothing pending: 0, nothing written", d.erWrites === 2 && r.info.eraseOp === 0);
+
+  // the receiver's own refusals (a raw request, as a host without the page's checks would send it)
+  const raw = async (args) => { const x = await new Promise((res) => d.handle(M.message(0x42, 12, args), (b) => res(M.parse(b)))); return [x.status, g32(x.data, 0)]; };
+  const rr = [await raw(M.eraseArgs(1, 0, 0).slice(0, 12)), await raw([...be(1), ...be(0), ...be(0), ...be(0x53544F50)]), await raw([...be(2), ...be(1), ...be(0), ...be(0x44415441)]),
+    await raw([...be(9), ...be(0), ...be(0), ...be(0)]), await raw(M.eraseArgs(0, 0, 5)), await raw(M.eraseArgs(3, 63, 0)), await raw(M.eraseArgs(1, 1, 0))];
+  check("the model's refusals: a short request OP, a wrong confirm OP, DATA 1 TARGET, op 9 OP, CANCEL with a plan id OP, SLOT 63 OP, SAMPLES target 1 OP",
+    JSON.stringify(rr) === "[[1,1],[1,1],[1,2],[1,1],[1,1],[1,1],[1,1]]" && !d.mter, JSON.stringify(rr));
+  d.on = 1;                                       // an install open (BEGIN/BEGIN2 to END)
+  e = await m.erase(4, 0, { confirm: "EVRY" }).catch((x) => x);
+  check("an install open: refused OPEN (3), nothing written", e.code === "refused" && e.reason === 3 && !d.mter && d.erWrites === 2, e.message);
+  d.on = 0;
+
+  // DATA: the slots' identities, HELD, the plan shown and sent, a +Drive that changed meanwhile
+  const img = goodFw();                           // (protocol 6 runs the install checks: a v2 firmware that passes them)
+  await m.install(img, 4, "dn2mk2"); d.mtid.set(4, mtidRecord(2, "De-Pattern", "dn2mk2"));
+  await m.install(img, 5, "Wishes"); d.mtid.set(5, mtidRecord(3, "w0ts", "Wishes"));
+  await m.install(img, 6, "no record");
+  sl6(d, 7, v2Header(0x16E8F3F1));
+  const ids = await m.identities();
+  check("identities: MTID records, a slot without one, stock 1.12 by its image CRC, the empty ones",
+    ids.length === 62 && ids[3].number === 2 && ids[4].number === 3 && ids[4].by === "MTID" && ids[5].number === null && ids[6].number === 0 && ids[6].by === "stock 1.12"
+    && ids[7].number === null && !ids[7].used, JSON.stringify(ids.slice(3, 8).map((x) => [x.slot, x.number, x.by])));
+  let before = d.cmds.filter((c) => c === 12).length;
+  e = await m.erase(2, 3, { confirm: "DATA" }).catch((x) => x);
+  check("DATA(3) with a Wishes slot identified: HELD, no ERASE sent", e.code === "held" && /slot 5/.test(e.message) && d.cmds.filter((c) => c === 12).length === before, e.message);
+  await m.forget(5);
+  const plan = await m.erasePlan(2, 3);
+  check("DATA(3) after FORGET of the Wishes slot: the plan keeps DPAT's formats for slot 4", JSON.stringify(plan.spans) === JSON.stringify(WISH_OWN) && plan.kept.length === 7 && plan.kept.every((k) => k.slots.join() === "4"));
+  r = await m.erase(2, 3, { confirm: "DATA", plan });
+  check("DATA(3) scheduled with the plan shown: the request holds its id", d.mter && d.mter.op === 2 && d.mter.target === 3 && d.mter.planId === plan.id && r.planId === plan.id);
+  await m.erase(0, 0, { confirm: "STOP" });
+  await m.forget(4);                               // the dn2mk2 slot goes: DATA(3) would now erase DPAT's formats too
+  before = d.cmds.filter((c) => c === 12).length;
+  e = await m.erase(2, 3, { confirm: "DATA", plan }).catch((x) => x);
+  check("the +Drive changed since the plan was shown: \"changed\", no ERASE sent", e.code === "changed" && d.cmds.filter((c) => c === 12).length === before && !d.mter, e.message);
+
+  // SLOT: FORGET first
+  e = await m.erase(3, 6, { confirm: "SLOT" }).catch((x) => x);
+  check("ERASE SLOT 6 while it holds a firmware: refused here (FORGET first)", e.code === "input" && /FORGET/.test(e.message) && !d.mter);
+  const inUse = await raw(M.eraseArgs(3, 6, M.planErase(3, 6, { sectors: U }).id));
+  check("the receiver: SLOT 6 while it holds a valid header, refused IN_USE (5)", JSON.stringify(inUse) === "[1,5]" && !d.mter, JSON.stringify(inUse));
+  await m.forget(6);
+  r = await m.erase(3, 6, { confirm: "SLOT" });
+  check("ERASE SLOT 6 after FORGET: scheduled, its 16,384 sectors", d.mter.op === 3 && d.mter.target === 6 && r.plan.total === 16384 && r.plan.spans[0][0] === 0x4F0000 && d.mter.planId === handId(3, 6, [[0x4F0000, 0x4F3FFF]], 0));
+  await m.erase(0, 0, { confirm: "STOP" });
+
+  // EVERYTHING on the other device size: END and the plan from INFO word 14
+  d = model({ proto: 6, sectors: U2 }); m = manager(d, P6);
+  r = await m.erase(4, 0, { confirm: "EVRY" });
+  check("EVERYTHING on a 61,120,512-sector device: the plan to its END", d.mter.planId === handId(4, 0, [[0x4D8000, 0x5FFBFF], [0x5FFC01, U2 - 1]], 0) && r.plan.total === U2 - 0x4D8000 - 1);
+
+  // a lost reply: ERASE is not sent again; ERASE STATUS shows the request, so it is scheduled. A lost request: "unknown"
+  d = model({ proto: 6, drop: (cmd, dd) => cmd === 12 && !dd.dropped && (dd.dropped = 1) }); m = manager(d, P6);
+  r = await m.erase(1, 0, { confirm: "SMPL" }).catch((x) => x);
+  check("ERASE's reply lost: sent once, ERASE STATUS shows it pending, taken as scheduled", r.planId === d.mter.planId && d.cmds.filter((c) => c === 12).length === 1 && m.logs.some((t) => /reply was lost/.test(t)), m.logs.join(" | "));
+  d = model({ proto: 6, lose: (cmd, dd) => cmd === 12 && !dd.lost && (dd.lost = 1) }); m = manager(d, P6);
+  e = await m.erase(1, 0, { confirm: "SMPL" }).catch((x) => x);
+  check("ERASE's request lost: not sent again, \"unknown\", nothing pending", e.code === "unknown" && !d.mter && d.cmds.filter((c) => c === 12).length === 0, e.message);
+
+  // ERASE STATUS after a power-on (the result stage 1 left)
+  d = model({ proto: 6 }); m = manager(d, P6);
+  d.result = { outcome: 1, reason: 0, op: 1, target: 0, planId: 0x629D6310, serial: 1, checks: 450, checksPlanned: 450, erased: 38905606, planned: 38905606,
+    failing: 0, value: 0, cellsErased: 0, cellsKept: 0, formats: 0, slots: [] };
+  s = await m.eraseStatus();
+  check("ERASE STATUS after the power-on: DONE, erased = planned, nothing pending", !s.request.present && s.result.present && s.result.outcomeName === "DONE"
+    && s.result.sectorsErased === 38905606 && s.result.checksDone === 450 && s.result.planId === 0x629D6310);
+  r = await m.erase(4, 0, { confirm: "EVRY" });
+  s = await m.eraseStatus();
+  check("the next request's serial = the last result's + 1 (how the manager tells its own result)", s.request.serial === 2 && d.mter.serial === 2);
+}
+function sl6(d, n, hdr) { d.slots.set(n, { hdr, data: new Uint8Array(0) }); }   // a slot written by another tool (its header only)
 
 async function container(path) {
   const raw = new Uint8Array(readFileSync(path));
@@ -364,7 +830,11 @@ const num = (s) => Number(s.replace(/ \(.*$/, "").replace(/^(\d+) .*$/, "$1"));
 function doc() {
   const src = readFileSync(DOC, "utf8");
   const cmds = docTable(src, "commands");
-  check("doc: commands 1..9, the module's numbers", cmds.length === 9 && cmds.every(([n, name]) => M.CMD[name] === Number(n)), JSON.stringify(cmds.map((r) => r.slice(0, 2))));
+  check("doc: commands 1..10, the module's numbers", cmds.length === 10 && cmds.every(([n, name]) => M.CMD[name] === Number(n)), JSON.stringify(cmds.map((r) => r.slice(0, 2))));
+  // the install checks' reasons (2.8): each code's name, the module's
+  const reasons = docTable(src, "reasons");
+  check("doc: the reason codes 1..11 (2.8), the module's", reasons.length === 11 && reasons.every(([n, name]) => M.REASON[name] === Number(n))
+    && Object.keys(M.REASON).length === 11, JSON.stringify(reasons.map((r) => r.slice(0, 2))));
   const sts = docTable(src, "status");
   check("doc: statuses 0..4, the module's", sts.length === 5 && sts.every(([n]) => n in M.STATUS) && Object.keys(M.STATUS).length === 5);
   const consts = docTable(src, "constants");

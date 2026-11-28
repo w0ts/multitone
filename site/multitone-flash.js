@@ -203,8 +203,9 @@
    *  Feed every incoming MIDI message to receive(). */
   function createFlasher(opts) {
     const o = Object.assign({}, C, opts);
-    const setT = o.setTimeout || ((f, ms) => setTimeout(f, ms));
-    const clearT = o.clearTimeout || ((t) => clearTimeout(t));
+    const tm = root.MultitoneFw && root.MultitoneFw.timers ? root.MultitoneFw.timers() : null;   // a hidden tab keeps pace
+    const setT = o.setTimeout || (tm ? tm.setTimeout : (f, ms) => setTimeout(f, ms));
+    const clearT = o.clearTimeout || (tm ? tm.clearTimeout : (t) => clearTimeout(t));
     const log = o.log || (() => {});
     const progress = o.progress || (() => {});
     let counter = (Math.random() * 0xFFFF) | 0;      // ids from a random start: pages on one DN2 never share them
@@ -612,7 +613,11 @@
     }
     async function connectOnce() {
       if (S.busy || fwBusy()) return;
-      msg("", ""); S.dev = null; S.mt = null; r("mt").textContent = ""; dev("", "connecting");
+      // after a flash the DN2 asks UPGRADE OS NOW? and answers nothing until it has restarted: the flash's outcome stays
+      // on screen, and a probe that gets no answer then says so in the tags only (the User, 2026-11-27)
+      const after = S.waitRestart;
+      if (!after) msg("", "");
+      S.dev = null; S.mt = null; r("mt").textContent = ""; dev("", "connecting");
       let a;
       try { a = await access(); } catch (e) { dev("err", "no MIDI access"); msg("err", "The browser refused MIDI access with SysEx: " + esc(e && e.message || e) + ". Allow it for this site and try again."); draw(); return; }
       const why = ports(a);
@@ -626,10 +631,11 @@
         S.dev = d;
         const what = `${d.ping.name || "?"} · OS ${d.version.version || "?"} (build ${d.version.build || "?"})`;
         dev(d.ok ? "accent" : "err", what);
+        if (after) { S.waitRestart = false; log("the DN2 answers again: " + what); msg("ok", "The DN2 answers again: " + esc(what) + "."); }
         if (!d.ok) msg("err", "Not flashed from here: " + esc(d.errors.join("; ")) + ".");
       } catch (e) {
-        dev("err", "no answer");
-        msg("err", "No answer: " + esc(e.message));
+        if (after) dev("", "waiting for the DN2 to restart");
+        else { dev("err", "no answer"); msg("err", "No answer: " + esc(e.message)); }
       }
       const mt = await multitone();
       S.mt = mt ? { present: true, guest: mt.guest } : { present: false };
@@ -656,13 +662,14 @@
       const head = p.confirm === "stage1" ? TEXT.stage1 + "\n\n" : p.confirm === "replace" ? TEXT.replace + "\n\n" : "";
       if (!ask(`${head}Flash ${S.name} (${S.label}, ${fmt(bytes.length)} bytes) to the Digitone II now?\n\n`
         + "When all of it is sent, the DN2 asks UPGRADE OS NOW? on its own screen: YES installs it, NO keeps the current OS. Do not switch it off or unplug it while it installs.")) return;
-      S.busy = true; msg("", ""); r("log").textContent = ""; progress(0, bytes.length);
+      S.busy = true; S.waitRestart = false; msg("", ""); r("log").textContent = ""; progress(0, bytes.length);
       r("state").className = "tag"; r("state").textContent = "sending";
       draw();
       let wake = null;
       try { wake = win.navigator.wakeLock ? await win.navigator.wakeLock.request("screen") : null; } catch (_) { wake = null; }
       try {
         await S.flasher.flash(bytes);
+        S.waitRestart = true;
         r("state").className = "tag accent"; r("state").textContent = "answer on the DN2";
         msg("ok", `All ${fmt(bytes.length)} bytes sent and accepted. <b>The Digitone II now asks UPGRADE OS NOW? on its own screen.</b> YES installs it; NO keeps the current OS. After YES, do not switch it off or unplug it: it writes the OS and restarts by itself (its USB port disappears then; that is expected).`);
       } catch (e) {

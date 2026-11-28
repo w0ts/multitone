@@ -26,7 +26,7 @@
 "use strict";
 (function (root) {
   const TABS = [["firmware", "Firmwares"], ["projects", "Projects"], ["presets", "Presets"], ["kits", "Kits"],
-    ["samples", "Samples"], ["backup", "Backup"]];
+    ["samples", "Samples"], ["backup", "Backup"], ["system", "System"]];
   const DNX_TABS = ["projects", "presets", "kits", "backup"];
   const here = root.document && root.document.currentScript ? new URL(".", root.document.currentScript.src).href : "";
   const CSS = `
@@ -42,7 +42,13 @@
 /* the two-pane browser (manager/twopanes.js): common.css's .panes > .pane (.pane-head, .pane-body), .mid between;
    here the DN2 side gets more room and both lists fill the window's height */
 .mgr .panes { grid-template-columns: minmax(14em, 2fr) max-content minmax(0, 3fr); height: max(420px, calc(100vh - 280px)); }
+/* Samples' two parts as sub-tabs */
+.mgr .poolhead { align-items: flex-end; margin: 0 0 var(--sp-2); } .mgr .poolhead .note { margin: 0; }
+.mgr .subtabs { display: flex; gap: 6px 14px; margin: 0 0 var(--sp-2); font-size: 14px; }
+.mgr .subtabs a { cursor: pointer; text-decoration: none; color: var(--accent-text); }
+.mgr .subtabs a[aria-selected="true"] { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
 .mgr .pane-body { flex: 1 1 0; height: auto; min-height: 0; }
+.mgr .panes.half { grid-template-columns: minmax(0, 1fr) max-content minmax(0, 1fr); }
 .mgr .pane-body table { margin: 0; }
 .mgr .pane-body thead th { position: sticky; top: 0; z-index: 1; background: var(--panel); box-shadow: inset 0 -1px 0 var(--line); }
 .mgr .pane .fname { font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 16em; }
@@ -50,8 +56,38 @@
 .mgr .pane tr[draggable="true"] { cursor: grab; }
 .mgr .mid.arrows { width: auto; }   /* (the Samples part sets .mid { width: 120px } for its own panes) */
 .mgr .arrows .arrow { font-size: 18px; min-width: 2.6em; }
+/* trees (Samples, the User 2026-11-27): ▸ opens a folder (▾ open); on the DN2 side, the folder Send goes to */
+.mgr .pane .tw { display: inline-block; width: 1.2em; color: var(--accent-text); font-size: 1.2em; line-height: 1; cursor: pointer; user-select: none; }
+.mgr .pane tr.folder td { cursor: pointer; }
+.mgr .pane tr.folder.here td { background: var(--accent-soft); }
+.mgr .pane .lname:hover { text-decoration: underline; }
+.mgr .pane .crumb { font-family: var(--font-mono); font-size: 13px; color: var(--dim); }
+/* one line a header and a row (the User, 2026-11-27): icons, the search shrinks, long names cut with "…" */
+.mgr .pane-head.oneline { flex-wrap: nowrap; overflow: hidden; }
+.mgr .pane-head.oneline input[type=text] { flex: 1 1 5em; min-width: 3em; width: auto; }
+.mgr .pane-head.oneline .where { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mgr .pane-head.oneline .bankbtn { min-width: 2em; padding-left: 6px; padding-right: 6px; }
+.mgr table.oneline td { white-space: nowrap; }
+.mgr table.oneline td:nth-child(3), .mgr table.oneline td:nth-child(5) { max-width: 12em; overflow: hidden; text-overflow: ellipsis; }
+.mgr td.acts { white-space: nowrap; }
+/* the computer's list fits its pane, one line a row (the User, 2026-11-27: "trashbin icon is cut"): fixed columns for
+   the tick, the size and the trash; the name takes the rest, cut with "…" (its title holds the whole name) */
+.mgr .mstatus { margin: 0 0 var(--sp-2); } .mgr .mstatus .note { margin: 0; }
+.mgr .taggrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(9em, 1fr)); gap: 2px var(--sp-2); max-height: 50vh; overflow: auto; }
+.mgr-dlg-wide, #mgrDlg { max-width: min(640px, calc(100vw - 32px)); }
+.mgr dl.sysinfo { display: grid; grid-template-columns: max-content 1fr; gap: 6px var(--sp-4); margin: 0; font-size: 14px; }
+.mgr dl.sysinfo dt { color: var(--dim); margin: 0; } .mgr dl.sysinfo dd { margin: 0; font-family: var(--font-mono); }
+.mgr .lockmark { display: inline-block; margin-right: 4px; color: var(--dim); vertical-align: -1px; }
+.mgr .mprog { display: block; width: 100%; height: 6px; margin-top: 4px; }
+.mgr .mprog:not([value]) { accent-color: var(--accent); }
+.mgr table.fit { table-layout: fixed; width: 100%; }
+.mgr table.fit td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mgr table.fit td:first-child { width: 28px; padding-right: 0; }
+.mgr table.fit td:nth-child(3) { width: 6.2em; text-align: right; }
+.mgr table.fit td:nth-child(4) { width: 40px; padding-left: 2px; padding-right: 4px; overflow: visible; }
+.mgr table.fit td[colspan] { white-space: normal; }
 @media (max-width: 860px) {
-  .mgr .panes { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .mgr .panes, .mgr .panes.half { grid-template-columns: minmax(0, 1fr); height: auto !important; }
   .mgr .pane-body { flex: none; height: max(240px, 40vh); }
   .mgr .arrows { justify-content: center; }
   .mgr .arrows .arrow { transform: rotate(90deg); }
@@ -66,7 +102,8 @@
     const base = opts.base ? new URL(opts.base, win.location.href).href : here;
     const flags = Object.assign({ firmware: true }, opts.flags || {});
     const key = opts.storageKey || "multitone.manager.tab";
-    const tabs = TABS.filter(([n]) => (n !== "firmware" || flags.firmware) && (n !== "samples" || opts.samples));
+    // System: the host's memory, diagnostics and ERASE MOD DATA (Wishes' sample part), so only with it
+    const tabs = TABS.filter(([n]) => (n !== "firmware" || flags.firmware) && ((n !== "samples" && n !== "system") || opts.samples));
     if (!doc.getElementById("multitone-manager-css")) {
       const st = doc.createElement("style");
       st.id = "multitone-manager-css"; st.textContent = CSS;

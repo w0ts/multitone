@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later
  * multitone-fw.js: the firmware manager for Multitone, one self-contained module (Wishes' tools/web/wishes-multitone.js,
  * renamed, with the protocol-2 patch). It stores a firmware's OS container in one of Multitone's slots on the +Drive,
- * for stage 1 to boot, picks the slot stage 1 boots, forgets a slot, and lists them. It speaks protocol 1, 2 and 3.
+ * for stage 1 to boot, picks the slot stage 1 boots, forgets a slot, and lists them. It speaks protocol 1 to 4 (4: the
+ * install checks, docs/protocol-7d03.md 2.8: format v2 only, the reason words, the same checks run here before sending).
  *
  * THE PROTOCOL IS docs/protocol-7d03.md (frames, commands 1-9, replies, slot formats v1 and v2); this summary only
  * points there. The DN2's side is csrc/multitone/guestrx.c in the Wishes repository (github.com/w0ts/dn2-wishes), in
@@ -20,6 +21,9 @@
  *             (struct mt1_slot2: the MAIN OS stored unpacked, then the container's other bytes)
  *   9 ROUTE   (protocol 3) u32 flags: bit 0 into the root's flags (1 the route without the reset, 0 the reset route);
  *             never sent to a receiver below protocol 3
+ *  12 ERASE   (protocol 6) u32 op, u32 target, u32 plan id, u32 confirm -> u32 reason: SCHEDULES an erase (a request
+ *             record); stage 1 runs it at the next power-on. 13 ERASE STATUS -> 96 B. SLOT gains u32 part (1: the
+ *             slot's MTID identity record). INFO words 12..15. Never sent below protocol 6 (the ERASE section below).
  * Status: 0 ok, 1 refused, 2 unknown command, 3 a +Drive error, 4 no +Drive, ERASE MOD DATA running, or stage 1 held.
  *
  * The container is the .syx decoded (Elektron's 126-byte packets, 8-in-7), from its ELE3 magic to the end of the
@@ -33,10 +37,11 @@
 "use strict";
 (function (root) {
   const HEADER = [0xF0, 0x00, 0x20, 0x3C, 0x7D, 0x03];
-  const CMD = { INFO: 1, BEGIN: 2, WRITE: 3, END: 4, PICK: 5, FORGET: 6, SLOT: 7, BEGIN2: 8, ROUTE: 9 };
+  const CMD = { INFO: 1, BEGIN: 2, WRITE: 3, END: 4, PICK: 5, FORGET: 6, SLOT: 7, BEGIN2: 8, ROUTE: 9, RESTART: 10, ERASE: 12, ERASE_STATUS: 13 };
   const STATUS = { 0: "ok", 1: "refused", 2: "unknown command", 3: "a +Drive error", 4: "no +Drive, or ERASE MOD DATA running" };
   const C = {
-    PROTO: 3,                  // guestrx.c PROTO: 2 takes BEGIN2 (format v2; protocol 1 gets v1), 3 takes ROUTE
+    PROTO: 4,                  // guestrx.c PROTO: 2 takes BEGIN2 (format v2; protocol 1 gets v1), 3 takes ROUTE, 4 the install checks
+    CHECKS_MIN: 4,             // the first protocol with the install checks: BEGIN refused (V1), the reason words (2.8)
     PROTO_MIN: 1,
     ROUTE_MIN: 3,              // the first protocol with ROUTE and INFO's 12th word (the root's flags)
     ROOT_NOBS: 1,              // s1.h MT1_ROOT_NOBS: the root's flags, bit 0
@@ -59,6 +64,18 @@
     NOR_SPAN: 0x00380000,      // mt.h MT_CONT_HI - MT_CONT_LO
     RANGES: 4,                 // mt.h MT_RANGES
     TRIES_MAX: 2,              // s1.h MT1_TRIES_MAX
+    // ERASE (Wishes docs/design/multitone/erase-split2.md, 6580a277): protocol 6 (LOCK took 5, the install checks 4)
+    ERASE_MIN: 6,              // the first protocol with ERASE 12, ERASE STATUS 13, SLOT part 1 and INFO words 12..15
+    CAP_ERASE: 2,              // INFO word 12 (capabilities), bit 1: ERASE scheduling (bit 0 LOCK, bit 2 identity records)
+    CAP_IDENT: 4,
+    PART: 0x4000,              // sectors in one part of Multitone's range (8 MiB): part 0 the root, part n slot n
+    DRIVE_LO: 0x4D8000,        // the root's sector: no erase ever names a sector below it (stock's store, sector 0)
+    TOP_RESERVE: 0x200000,     // the top 1 GiB above the library ceiling (registry: CEIL)
+    CEIL_ALIGN: 0x800,         // the ceiling is rounded down to 1 MiB
+    NUMBER_MAX: 0x3FFF,        // the largest registry number
+    MAGIC_ID: 0x4D544944,      // 'MTID', the identity record (spec/identity.md 3.2) at bytes 128..191 of a slot's header sector
+    STOCK_IMG_CRC: 0x16E8F3F1, // stock 1.12's MAIN OS image CRC: a v2 slot with it and no MTID record is STOK (number 0)
+    ERASE_STATUS_BYTES: 96,
     STOCK_112_SHA256: "7e5b8a733d4ab1fdf7e5d22757f7d8eddaa3cbf71d0858874a791844c02ceb35",   // Elektron's .syx (src/dnfw/safety.py)
     INFO_TIMEOUT_MS: 2000,
     WRITE_TIMEOUT_MS: 3000,    // one +Drive sector write
@@ -196,6 +213,8 @@
     res.ok = !errors.length;
     if (res.ok) {                // format v2 (a receiver of protocol 2 takes it); its failure leaves v1
       try { res.v2 = slotV2(c); } catch (e) { res.v2 = null; res.v2error = e.message; }
+      // the install checks (protocol 4): shown with the file; install() refuses to send a failing one to protocol 4
+      if (res.v2) res.checks = installChecks(res.v2);
     }
     return res;
   }
@@ -355,6 +374,148 @@
     return null;
   }
 
+  // -- the install checks (protocol 4, docs/protocol-7d03.md 2.8; Wishes docs/design/multitone/format-guard.md 9). The
+  //    rules are the kit's (conformance/mtkit/guest.py at fb31664: SITES, ANCHORS, receiver_reason, store-writers),
+  //    ported line for line: the page runs them on the v2 slot before it sends a byte, so a firmware the receiver would
+  //    refuse at END is never sent. The constants are Wishes' csrc/multitone/fgsites.h. --
+  const hexBytes = (s) => Uint8Array.from(s.match(/../g).map((x) => parseInt(x, 16)));
+  // the sites the kernel patches in a guest (kernel.c vers[]): R1 the SPI NOR read routine's entry, U OsUpgradeStart's
+  // job call, FG the boot task's +Drive state call with its whole format decision (the format guard)
+  const SITES = [
+    { k: 1, id: "R1", what: "the SPI NOR read routine's entry", va: 0x401353AE, stock: hexBytes("4FEFFFF448D7040C") },
+    { k: 2, id: "U", what: "OsUpgradeStart's job call", va: 0x4012681C, stock: hexBytes("4EB940129C56") },
+    { k: 3, id: "FG", what: "the boot task's +Drive state call and its format decision", va: 0x4002ED56,
+      stock: hexBytes("4EB94018E0A82F004EB94012D484588F7201B280670E2A3940287A600805000467000E6878017A01") },
+  ];
+  // the stock code the format guard relies on (fgsites.h ANCHOR 1..6)
+  const ANCHORS = [
+    { k: 1, what: "the start-up's store of the bootstrap's flags word", va: 0x400004E8, stock: hexBytes("41EF000423D040287A60") },
+    { k: 2, what: "the eMMC init's store of MT_READY", va: 0x4012C3AE, stock: hexBytes("4461C6B0720123C14461C68C") },
+    { k: 3, what: "the test of MT_READY before the mount", va: 0x4012C48C, stock: hexBytes("4AB94461C68C56C071004480") },
+    { k: 4, what: "MmcFs's state routine", va: 0x4012D484, stock: hexBytes("4FEFFFEC48D7040C207C0001E030246F") },
+    { k: 5, what: "the boot job's FORMAT call", va: 0x4002EB40, stock: hexBytes("4EB94012F612") },
+    { k: 6, what: "the boot job's factory content call", va: 0x4002EBB2, stock: hexBytes("4EB94012F8E8") },
+  ];
+  const STORE_WRITERS = [{ fn: 0x4012F612, what: "FORMAT", stock: 2 }, { fn: 0x4012F8E8, what: "the factory content", stock: 1 }];
+  const VERSION_TEXT = hexBytes("20312E313200000000");   // the container header's 0x13..0x1C: " 1.12" and four NULs
+  const MT_RAM = [0x47800000, 0x47F10000];               // mt.h: the window, then the kernel
+  // the reason word: code << 8 | index (2.8)
+  const REASON = { V1: 1, HEADER: 2, PRODUCT: 3, VERSION: 4, ENTRY: 5, SITE: 6, ANCHOR: 7, RAM: 8, SLOT: 9, BASE: 10, ROOM: 11 };
+  const REASON_NAME = Object.fromEntries(Object.entries(REASON).map(([k, v]) => [v, k]));
+  /** a reason word -> one plain sentence for the user ("" for 0) */
+  function reasonText(why) {
+    if (!why) return "";
+    const code = why >>> 8, i = why & 0xFF;
+    const site = SITES.find((s) => s.k === i), anchor = ANCHORS.find((a) => a.k === i);
+    switch (code) {
+      case REASON.V1: return "this DN2 takes firmwares in format v2 only, and this file could not be made into format v2";
+      case REASON.HEADER: return "the file's container header is not one Multitone takes (ELE3, 1 to 16 sections)";
+      case REASON.PRODUCT: return "this is not a Digitone II firmware";
+      case REASON.VERSION: return "this firmware is not built on OS 1.12, the only base Multitone boots";
+      case REASON.ENTRY: return "the firmware's start address lies outside its own code (a damaged or wrong file)";
+      case REASON.SITE: return `stock 1.12's code that Multitone patches is changed here (${site ? `${site.id}: ${site.what}` : `site ${i}`}): Multitone cannot boot this firmware safely`;
+      case REASON.ANCHOR: return `stock 1.12's code the +Drive guard relies on is changed here (anchor ${i}${anchor ? `: ${anchor.what}` : ""}): Multitone could not protect the +Drive from it`;
+      case REASON.RAM: return i >= 0x81 ? "the firmware's added code area cannot be read (it runs past the image)"
+        : `the firmware's code chunk ${i} loads into Multitone's own memory (0x47800000..0x47F10000)`;
+      case REASON.SLOT: return "the slot number is not 1 to 62";
+      case REASON.BASE: return "the slot's base version is not 1.12";
+      case REASON.ROOM: return i === 1 ? "the install request was too short" : i === 2 ? "the firmware does not fit a slot's bounds" : "the firmware's length is outside a slot's bounds";
+      default: return `reason ${hex8(why)}`;
+    }
+  }
+  /** the receiver's install checks at END (guestrx.c, protocol 4; the kit's receiver_reason) on a v2 payload: 0 when
+   *  they pass, else the reason word of the first failure in its order: the sites past the image, the entry, the sites
+   *  and anchors, the container's header (magic and count, product, version), then the RAM */
+  function receiverReason(payload, imgLen, r0Len) {
+    const img = payload.subarray(0, imgLen), p0 = (imgLen + 511) & ~511;
+    const table = [...SITES.map((s) => ({ va: s.va, stock: s.stock, why: REASON.SITE << 8 | s.k })),
+      ...ANCHORS.map((a) => ({ va: a.va, stock: a.stock, why: REASON.ANCHOR << 8 | a.k }))];
+    for (const t of table) if (t.va - C.IMAGE + t.stock.length > imgLen) return t.why;
+    const e = get32(img, 0);
+    if (e & 1 || e < C.IMAGE + 4 || e - C.IMAGE >= imgLen) return REASON.ENTRY << 8 | 1;
+    for (const t of table) {
+      const at = t.va - C.IMAGE;
+      for (let i = 0; i < t.stock.length; i++) if (img[at + i] !== t.stock[i]) return t.why;
+    }
+    if (payload.length < p0 + 0x20) return REASON.HEADER << 8 | 1;
+    const h = payload.subarray(p0, p0 + 0x20), count = get32(h, 0x1C);
+    if (get32(h, 0) !== 0x454C4533 || count < 1 || count > 16 || 0x20 + 16 * count > r0Len) return REASON.HEADER << 8 | 1;
+    if (get32(h, 4) !== C.PRODUCT_DN2) return REASON.PRODUCT << 8 | 1;
+    for (let i = 0; i < VERSION_TEXT.length; i++) if (h[0x13 + i] !== VERSION_TEXT[i]) return REASON.VERSION << 8 | 1;
+    if (imgLen > STAGE1.STOCK_MAIN_LEN) {
+      const a = img.subarray(STAGE1.STOCK_MAIN_LEN);
+      if (a.length < 12) return REASON.RAM << 8 | 0x81;
+      if (get32(a, 0) === STAGE1.AREA_MAGIC) {
+        const total = get32(a, 4), n = get32(a, 8);
+        if (n > 64 || 12 + 12 * n > a.length || total > a.length) return REASON.RAM << 8 | 0x82;
+        const codes = [];
+        for (let i = 0; i < n; i++) {
+          const id = get32(a, 12 + 12 * i), off = get32(a, 16 + 12 * i), ln = get32(a, 20 + 12 * i);
+          if (id !== STAGE1.CODE) continue;
+          if (codes.length >= 16 || off > a.length || 12 > a.length - off || ln < 12) return REASON.RAM << 8 | 0x83;
+          codes.push(off);
+        }
+        const [lo, hi] = MT_RAM;
+        for (let j = 0; j < codes.length; j++) {
+          const load = get32(a, codes[j]), len = get32(a, codes[j] + 4), bss = get32(a, codes[j] + 8);
+          if (load < hi && (load >= lo || len + bss > lo - load)) return REASON.RAM << 8 | (j + 1);
+        }
+      }
+    }
+    return 0;
+  }
+  /** store-writers (2.8, the page and the kit only): absolute calls (jsr 0x4EB9) of stock's FORMAT and factory content,
+   *  no more than stock 1.12's 2 and 1 -> {ok, counts: [{what, got, stock}]} */
+  function storeWriters(img) {
+    const counts = STORE_WRITERS.map((w) => {
+      const pat = [0x4E, 0xB9, ...be32(w.fn)];
+      let got = 0;
+      for (let i = 0; i + 6 <= img.length; i++) {
+        if (img[i] !== 0x4E || img[i + 1] !== 0xB9) continue;
+        let k = 2;
+        while (k < 6 && img[i + k] === pat[k]) k++;
+        if (k === 6) got++;
+      }
+      return { what: w.what, got, stock: w.stock };
+    });
+    return { ok: counts.every((c) => c.got <= c.stock), counts };
+  }
+  /** stock-base (2.8, the page and the kit only): at least half of stock 1.12's 6,242 MAIN OS sectors unchanged, by
+   *  TABLE (the CRC-32 of each sector, conformance/mtkit/stock112_sectors.crc: 6,242 big-endian u32) -> {ok, same}, or
+   *  null without a table (the page does not carry it yet) */
+  // stock 1.12's sector CRCs (conformance/mtkit/stock112_sectors.crc, served beside this script): the stock-base check
+  // (found from the page's own script list when an install runs: the library never reaches into the page by itself)
+  let stockTableP = null;
+  function stockTable() {
+    const d = root && root.document, me = d && [...d.scripts].find((x) => /multitone-fw\.js(\?|$)/.test(x.src));
+    if (!me || typeof fetch !== "function") return Promise.resolve(null);
+    stockTableP = stockTableP || fetch(new URL("stock112_sectors.crc", me.src)).then((r) => (r.ok ? r.arrayBuffer() : null))
+      .then((b) => (b ? new Uint8Array(b) : null)).catch(() => null);
+    return stockTableP;
+  }
+  function stockBase(img, table) {
+    if (!table || table.length !== 6242 * 4) return null;
+    let same = 0;
+    for (let i = 0; i < 6242; i++) if (crc32(img, 512 * i, Math.min(img.length, 512 * i + 512)) === get32(table, 4 * i)) same++;
+    return { ok: same >= 0.5 * 6242, same };
+  }
+  /** every install check the page runs on a v2 slot (V2: slotV2's result) -> {ok, reason, text, writers, base}; base is
+   *  null unless OPTS.stockTable is given */
+  function installChecks(v2, opts = {}) {
+    const reason = receiverReason(v2.payload, v2.imgLen, v2.ranges[0] ? v2.ranges[0].len : 0);
+    const writers = storeWriters(v2.payload.subarray(0, v2.imgLen));
+    const base = stockBase(v2.payload.subarray(0, v2.imgLen), opts.stockTable);
+    const text = reason ? reasonText(reason)
+      : base && !base.ok ? `only ${base.same} of stock 1.12's 6,242 code sectors are unchanged (at least half needed): not a firmware built on stock 1.12`
+        : "";
+    // store writers: a WARNING, never a refusal (the spec owner, 2026-11-28: a byte-pattern heuristic cannot tell code
+    // from data; the format guard's own table held one FORMAT and one factory call pattern as data; the receiver does not
+    // enforce it, and the kit's check_store_writers warns too)
+    const extra = writers.counts.filter((c) => c.got > c.stock);
+    const warning = extra.length ? `${extra.map((c) => `${c.got - c.stock} more ${c.what.replace(/^the /, "")} call pattern${c.got - c.stock === 1 ? "" : "s"}`).join(" and ")} than stock: check this firmware` : "";
+    return { ok: !text, reason, text, warning, writers, base };
+  }
+
   /** BEGIN2's arguments */
   function begin2Args(n, v2, name) {
     const rr = v2.ranges.concat(Array(C.RANGES - v2.ranges.length).fill({ off: 0, len: 0, crc: 0 }));
@@ -372,7 +533,14 @@
     const healthState = d.length >= 44 ? get32(d, 36) : null, healthCalls = d.length >= 44 ? get32(d, 40) : null;
     // word 12 (protocol 3): the root's flags (bit 0, C.ROOT_NOBS: the route without the reset); null before
     const rootFlags = proto >= C.ROUTE_MIN && d.length >= 48 ? get32(d, 44) : null;
-    return { proto, receiving, rxSlot, next, pick, pending, tries, bootedAsGuest, slots, healthState, healthCalls, rootFlags };
+    // words 12..15 (protocol 6, erase-split2.md 2.1): the capabilities (bit 1 ERASE), the answering firmware's registry
+    // number (0 stage 1's stock 1.12, 3 Wishes), the device's sectors (the plan's CEIL and END), the pending erase's op
+    // (0 none); null before protocol 6 or when the reply is shorter
+    const ext = proto >= C.ERASE_MIN && d.length >= 64;
+    const caps = ext ? get32(d, 48) : null, fwNumber = ext ? get32(d, 52) : null;
+    const sectors = ext ? get32(d, 56) : null, eraseOp = ext ? get32(d, 60) : null;
+    return { proto, receiving, rxSlot, next, pick, pending, tries, bootedAsGuest, slots, healthState, healthCalls, rootFlags,
+      caps, fwNumber, sectors, eraseOp };
   }
   /** a slot's header (v1: 64 B; v2: 128 B) -> {slot, used, empty, format, name, len, crc, base, flags} */
   function parseSlot(n, d) {
@@ -383,19 +551,290 @@
     if (!ok) return { slot: n, used: false, empty: d.subarray(0, Math.min(d.length, 128)).every(b => b === 0) };
     let name = "";
     for (let i = 24; i < 56 && d[i]; i++) name += String.fromCharCode(d[i]);
-    return { slot: n, used: true, empty: false, format: version, name, base: get32(d, 8), len: get32(d, 12), crc: get32(d, 16), flags: get32(d, 20) };
+    // (v2: the image's length and CRC too; the CRC names a stock 1.12 slot that has no identity record, erase-split2.md 2.5)
+    const v2 = version === C.VERSION2;
+    return { slot: n, used: true, empty: false, format: version, name, base: get32(d, 8), len: get32(d, 12), crc: get32(d, 16), flags: get32(d, 20),
+      imgLen: v2 ? get32(d, 56) : null, imgCrc: v2 ? get32(d, 60) : null };
   }
 
   class MtError extends Error {
     constructor(code, message) { super(message); this.code = code; }
   }
 
+  // -- ERASE (protocol 6): the manager only SCHEDULES; stage 1 erases at the next power-on, before stock starts --
+  //    The design: Wishes' docs/design/multitone/erase-split2.md (branch claude/erase-split, 6580a277), sections 2
+  //    (the wire; 2.6 byte for byte: the argument rules, the plan's id and its worked examples, the records, ERASE
+  //    STATUS), 4 (the safety rules, the plan) and 2.5 (the slot's identity). Not built on the DN2 yet.
+  const ERASE_OP = { CANCEL: 0, SAMPLES: 1, DATA: 2, SLOT: 3, EVERYTHING: 4 };
+  const ERASE_NAME = ["CANCEL", "SAMPLES", "DATA", "SLOT", "EVERYTHING"];
+  const ERASE_CONFIRM = ["STOP", "SMPL", "DATA", "SLOT", "EVRY"];          // each op's confirm word (2.1)
+  const ERASE_REASON = { 0: "scheduled", 1: "OP", 2: "TARGET", 3: "OPEN", 4: "PENDING", 5: "IN_USE" };   // the receiver's refusal (2.3)
+  const ERASE_OUTCOME = { 0: "none", 1: "DONE", 2: "CHANGED", 3: "HELD", 4: "UNKNOWN_NUMBER", 5: "FAILED", 6: "GAVE_UP", 7: "REFUSED" };
+  const ERASE_PHASE = { 0: "extents", 1: "headers", 2: "bulk", 3: "cells", 4: "read-back" };
+  const ERASE_FAIL = { 1: "GUARD", 2: "TRIM", 3: "READ", 4: "NOT_ERASED", 5: "DRIVE", 6: "CARD_BUSY" };   // FAILED's reason (erase.c)
+  const SAMPLE_FORMATS = ["DN2L", "DN2X", "DN2F"];   // the shared library: only SAMPLES erases it (4.2 rule 7)
+  const KEEP_FORMATS = ["DN2V"];                     // Wishes' move record: never erased by any op (4.1 rule 5)
+  const KERNEL = 1;                                   // the kernel's line (MTRO, MTWS, MTER, MTSP, MTSL, DN2W): never DATA's
+  const word4 = (s) => get32(Array.from(s, (c) => c.charCodeAt(0)), 0);
+
+  // the registry's lines the plan reads (registry/firmwares.txt, registry/formats.txt without its "what" column);
+  // scripts/web_mt_check.mjs checks they are the files' lines. A new member needs a new line here (and a stage-1 update:
+  // until then stage 1 answers UNKNOWN_NUMBER, 4.3 rule 4).
+  const REGISTRY_LINES = {
+    firmwares: [
+      "0 | STOK | Elektron   | DN2       | 0..4   | 0x000000..0x4D7FFF                     | 0x40000000..0x466B84D0 | MTRO, MTSL, MTWS, DN2W",
+      "1 | MBK1 | w0ts       | Multitone | -      | 0x4D8000..0x5D7FFF, 0x5D8000..0x5EE7FF | 0x47800000..0x47F10000 | -",
+      "2 | DPAT | De-Pattern | dn2mk2    | 5..49  | 0x600000..0x6FFFFF, 0x700000..CEIL-1   | -                      | -",
+      "3 | WISH | w0ts       | Wishes    | 50..62 | 0x5EE800..0x5FFFFF                     | 0x4670C000..0x47800000 | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2P, DN2B, DN2X, DN2S, DN2F, DN2L",
+    ],
+    formats: [
+      "MTRO | 1 | 0x4D8000..0x4D8000", "MTWS | 1 | 0x4D8001..0x4D8082", "MTSL | 1 | 0x4DC000..0x5D7FFF", "DN2W | 1 | 0x5D8000..0x5EE7FF",
+      "DN7S | 3 | 0x5EE800..0x5EF000", "DN2I | 3 | 0x5FF000..0x5FF101", "DN2M | 3 | 0x5FF102..0x5FF102", "DN7C | 3 | 0x5FF200..0x5FFA00",
+      "DN2B-SM | 3 | 0x5FFB00..0x5FFB00", "DN2V | 3 | 0x5FFC00..0x5FFC00", "WSET | 3 | 0x5FFD00..0x5FFD00",
+      "DN2Q | 2 | 0x600000..0x6C8000", "DN2J | 2 | 0x6D0000..0x6D0001", "DN2K | 2 | 0x6D0100..0x6E02FF", "DN2T | 2 | 0x6E0400..0x6E04FF",
+      "DN2P | 2 | 0x6E0500..0x6E05FF", "DN2B | 2 | 0x6E0600..0x6EEDFF, 0x6F0800..0x6FEFFF", "DN2X | 2 | 0x6F0000..0x6F0700",
+      "DN2S | 2 | 0x6FF000..0x6FF000", "DN2F | 2 | 0x6FF800..0x6FF804", "DN2L | 2 | 0x700000..CEIL-1",
+    ],
+  };
+  /** a sector value of the registry: hex, or END / CEIL with an optional +/- offset -> {base, off} (conformance/mtkit/registry.py _value) */
+  function registryValue(t) {
+    const m = /^(?:(END|CEIL)\s*(?:([+-])\s*(0x[0-9A-Fa-f]+|[0-9]+))?|(0x[0-9A-Fa-f]+))$/.exec(String(t).trim());
+    if (!m) throw new Error(`registry: ${t} is not a hex number, or END / CEIL with an offset`);
+    if (m[4]) return { base: "", off: parseInt(m[4], 16) };
+    const off = m[3] ? Number(m[3]) : 0;
+    return { base: m[1], off: m[2] === "-" ? -off : off };
+  }
+  function registryRanges(t) {
+    const s = String(t).trim();
+    if (s === "-") return [];
+    return s.split(",").map((part) => {
+      const [lo, hi] = part.split("..");
+      if (hi === undefined) throw new Error(`registry: ${part.trim()} is not a range LO..HI`);
+      return [registryValue(lo), registryValue(hi)];
+    });
+  }
+  const dataLines = (x) => (Array.isArray(x) ? x : String(x).split("\n")).filter((l) => l.trim() && !l.trim().startsWith("#"));
+  /** the registry's two files (their text, or arrays of lines) -> {firmwares: [{number, id, brand, name, drive, formats}],
+   *  formats: [{id, owner, drive}]}; drive: [[lo, hi]] of {base, off}, both ends included */
+  function parseRegistry(firmwares = REGISTRY_LINES.firmwares, formats = REGISTRY_LINES.formats) {
+    const fw = dataLines(firmwares).map((l) => {
+      const f = l.split("|").map((x) => x.trim());
+      if (f.length !== 8) throw new Error(`registry: ${f.length} fields in a firmware line, 8 expected`);
+      return { number: Number(f[0]), id: f[1], brand: f[2], name: f[3], drive: registryRanges(f[5]),
+        formats: f[7] === "-" ? [] : f[7].split(",").map((x) => x.trim()) };
+    });
+    const fm = dataLines(formats).map((l) => {
+      const f = l.split("|").map((x) => x.trim());
+      if (f.length < 3) throw new Error("registry: a format line needs its id, owner and ranges");
+      return { id: f[0], owner: Number(f[1]), drive: registryRanges(f[2]) };
+    });
+    return { firmwares: fw, formats: fm };
+  }
+  const REGISTRY = parseRegistry();
+  /** the library ceiling on a device of SECTORS sectors (spec/data-rule.md 2): the first sector the library never takes */
+  function ceiling(sectors) { return Math.floor((sectors - C.TOP_RESERVE) / C.CEIL_ALIGN) * C.CEIL_ALIGN; }
+  function sectorAt(v, sectors) { return v.base === "END" ? sectors - 1 + v.off : v.base === "CEIL" ? ceiling(sectors) + v.off : v.off; }
+  const spansAt = (drive, sectors) => drive.map(([lo, hi]) => [sectorAt(lo, sectors), sectorAt(hi, sectors)]);
+
+  /** spans [[first, last]] (both included) -> sorted by first sector, overlapping and touching ones (next first <= this
+   *  last + 1) merged, across format boundaries: the one form the plan id hashes (2.6.2) */
+  function normSpans(spans) {
+    const s = spans.filter(([a, b]) => a <= b).map(([a, b]) => [a, b]).sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+    const out = [];
+    for (const [a, b] of s) {
+      const last = out[out.length - 1];
+      if (last && a <= last[1] + 1) out[out.length - 1] = [last[0], Math.max(last[1], b)];
+      else out.push([a, b]);
+    }
+    return out;
+  }
+  /** SPANS less every span of CUTS */
+  function cutSpans(spans, cuts) {
+    let out = normSpans(spans);
+    for (const [ca, cb] of normSpans(cuts)) {
+      out = out.flatMap(([a, b]) => (cb < a || ca > b) ? [[a, b]] : [...(a < ca ? [[a, ca - 1]] : []), ...(b > cb ? [[cb + 1, b]] : [])]);
+    }
+    return out;
+  }
+  const overlaps = (spans, cuts) => spans.some(([a, b]) => cuts.some(([c, d]) => a <= d && c <= b));
+
+  /** the plan's id (2.6.2): zlib's CRC-32 of big-endian u32 op, u32 target, then u32 first and u32 last (both included)
+   *  of each span (normSpans), then u32 cells (1 for DATA, 0 for every other op); no span count. CANCEL's id is 0
+   *  (nothing hashed; erase() sends 0). The worked ids of 2.6.2 are checks in scripts/web_mt_check.mjs. */
+  function planId(op, target, spans, cells) {
+    const b = [...be32(op), ...be32(target)];
+    for (const [a, z] of spans) b.push(...be32(a), ...be32(z));
+    b.push(...be32(cells ? 1 : 0));
+    return crc32(Uint8Array.from(b));
+  }
+
+  /** the op and its target, by 2.6.1's rules (the receiver's: an op above 4, SLOT outside 1..62, a target other than 0
+   *  for CANCEL, SAMPLES and EVERYTHING, DATA above 0x3FFF: OP; DATA 0 or 1: TARGET), checked here before anything is
+   *  sent; throws MtError "input" */
+  function checkEraseTarget(op, target) {
+    if (!Number.isInteger(op) || op < 0 || op > 4) throw new MtError("input", `erase op ${op}: 0 CANCEL, 1 SAMPLES, 2 DATA, 3 SLOT, 4 EVERYTHING`);
+    const t = target;
+    if (op === ERASE_OP.SLOT) { if (!Number.isInteger(t) || t < C.FIRST || t > C.LAST) throw new MtError("input", `ERASE SLOT ${t}: slot ${C.FIRST}..${C.LAST}`); return; }
+    if (op === ERASE_OP.DATA) {
+      if (!Number.isInteger(t) || t < 0 || t > C.NUMBER_MAX) throw new MtError("input", `ERASE DATA ${t}: a registry number 2..${C.NUMBER_MAX}`);
+      if (t === 0 || t === KERNEL) throw new MtError("input", `ERASE DATA ${t}: ${t ? "the kernel's" : "stock's"} data is never erased (reason TARGET)`);
+      return;
+    }
+    if (t !== 0) throw new MtError("input", `ERASE ${ERASE_NAME[op]}: its target is 0, not ${t}`);
+  }
+
+  /** What an erase would erase on this device (4.2-4.4), worked out from the registry, the device's size (INFO word 14)
+   *  and each slot's identity; stage 1 works out the same at the power-on and erases only when its id is the same.
+   *  slots: [{slot, number}] (number: the slot's registry number, null when not identified: it shares nothing).
+   *  -> {op, target, sectors, spans, total, cells, kept: [{format, owner, slots}], held: [slot], id}. DATA of a number a
+   *  slot holds: held lists those slots, spans [] and id null (stage 1 would answer HELD: nothing is sent). Throws
+   *  MtError "input" for a target out of range or a number the registry does not know (stage 1: UNKNOWN_NUMBER). */
+  function planErase(op, target, { sectors, slots = [], registry = REGISTRY } = {}) {
+    checkEraseTarget(op, target);
+    if (op === ERASE_OP.CANCEL) throw new MtError("input", "CANCEL has no plan");
+    if (!Number.isInteger(sectors) || sectors > 0xFFFFFFFF || ceiling(sectors) <= 0x700000) throw new MtError("input", `the device's size ${sectors} (INFO word 14) is not one a plan can use`);
+    const END = sectors - 1;
+    const fw = (n) => registry.firmwares.find((f) => f.number === n) || null;
+    const fmt = (id) => registry.formats.find((f) => f.id === id) || null;
+    const fmtSpans = (ids) => ids.flatMap((id) => (fmt(id) ? spansAt(fmt(id).drive, sectors) : []));
+    const kernel = spansAt((fw(KERNEL) || { drive: [] }).drive, sectors);
+    const samples = fmtSpans(SAMPLE_FORMATS), keep = fmtSpans(KEEP_FORMATS);
+    let spans = [], cells = 0, held = [];
+    const kept = [];
+    if (op === ERASE_OP.SAMPLES) spans = samples;                                   // the library, its index extension, its folders
+    else if (op === ERASE_OP.SLOT) spans = [[C.DRIVE_LO + target * C.PART, C.DRIVE_LO + target * C.PART + C.PART - 1]];
+    else if (op === ERASE_OP.EVERYTHING) spans = cutSpans([[C.DRIVE_LO, END]], keep);   // MTER included: erased last (4.4)
+    else {                                                                          // DATA(n): only THAT firmware's (4.2)
+      const me = fw(target);
+      if (!me) throw new MtError("input", `ERASE DATA ${target}: a number this page's registry does not know (stage 1: UNKNOWN_NUMBER)`);
+      held = slots.filter((s) => s && s.number === target).map((s) => s.slot);
+      if (held.length) return { op, target, sectors, spans: [], total: 0, cells: 0, kept: [], held, id: null };
+      const others = slots.filter((s) => s && s.number !== null && s.number !== undefined && s.number !== target);
+      // its formats: those it owns and those its line implements, never the kernel's, the samples or DN2V
+      const mine = registry.formats.filter((f) => (f.owner === target || me.formats.includes(f.id))
+        && f.owner !== KERNEL && !SAMPLE_FORMATS.includes(f.id) && !KEEP_FORMATS.includes(f.id));
+      // a format stays while another identified slot's firmware owns or implements it
+      const keptBy = (f) => others.filter((s) => s.number === f.owner || ((fw(s.number) || { formats: [] }).formats.includes(f.id))).map((s) => s.slot);
+      const gone = [];
+      for (const f of mine) {
+        const by = keptBy(f);
+        if (by.length) kept.push({ format: f.id, owner: f.owner, slots: by });
+        else if (f.owner !== target) gone.push(f);                                  // (its own formats are inside its line)
+      }
+      const keptSpans = kept.flatMap((k) => spansAt(fmt(k.format).drive, sectors));
+      spans = cutSpans([...spansAt(me.drive, sectors), ...gone.flatMap((f) => spansAt(f.drive, sectors))], [...keptSpans, ...kernel, ...samples]);
+      cells = 1;
+    }
+    spans = cutSpans(spans, [...keep, [0, C.DRIVE_LO - 1]]);
+    // the guard (4.1): nothing below the root or past the device's end; SAMPLES and DATA never a kernel range; never DN2V
+    if (spans.some(([a, b]) => a < C.DRIVE_LO || b > END) || overlaps(spans, keep)
+      || ((op === ERASE_OP.SAMPLES || op === ERASE_OP.DATA) && overlaps(spans, kernel))) throw new Error("erase plan: a span outside the guard");
+    const total = spans.reduce((t, [a, b]) => t + b - a + 1, 0);
+    return { op, target, sectors, spans, total, cells, kept, held, id: planId(op, target, spans, cells) };
+  }
+
+  /** ERASE's 16 bytes of arguments: u32 op, u32 target, u32 plan id, u32 confirm (the op's word) */
+  function eraseArgs(op, target, id) {
+    return [...be32(op), ...be32(target), ...be32(id >>> 0), ...be32(word4(ERASE_CONFIRM[op]))];
+  }
+
+  /** the identity record (spec/identity.md 3.2, 64 B: 'MTID', layout 1, size 64, the identity body, CRC over 0..59)
+   *  -> {number, flags, version, brand, name}, or null */
+  function parseIdentity(d) {
+    if (!d || d.length < 64 || get32(d, 0) !== C.MAGIC_ID) return null;
+    const u16 = (i) => (d[i] << 8) | d[i + 1];
+    if (u16(4) !== 1 || u16(6) !== 64 || crc32(d, 0, 60) !== get32(d, 60)) return null;
+    const str = (a, n) => { let s = ""; for (let i = a; i < a + n && d[i]; i++) s += String.fromCharCode(d[i]); return s; };
+    return { number: u16(8), flags: u16(10), version: get32(d, 12), brand: str(16, 16), name: str(32, 16) };
+  }
+  /** a slot (parseSlot) and its record (parseIdentity, or null) -> {number, by}: the record's number; else stock 1.12
+   *  (number 0) by its image CRC; else null, not identified (2.5, 4.3 rule 1) */
+  function slotIdentity(s, rec) {
+    if (!s || !s.used) return { number: null, by: "" };
+    if (rec) return { number: rec.number, by: "MTID", identity: rec };
+    if (s.format === C.VERSION2 && s.imgCrc === C.STOCK_IMG_CRC) return { number: 0, by: "stock 1.12" };
+    return { number: null, by: "" };
+  }
+
+  /** ERASE STATUS's 96 bytes (2.6.4, big-endian) -> {request, checkpoint, result}, or null when short. Each part's
+   *  fields are zeros when its present byte is 0.
+   *    0 request: u8 present, u8 op, u16 0, u32 target, plan id, serial, confirm
+   *   20 checkpoint: u8 present, u8 phase, u8 tries, u8 0, u32 serial, sectors erased, sectors in the plan, sequence
+   *   40 result: u8 present, u8 outcome, u8 reason (the driver's, FAILED and GAVE_UP), u8 op, u32 target, plan id
+   *      (stage 1's), serial, sectors erased, sectors in the plan, u16 checks done, u16 checks in the plan, u32 the
+   *      failing sector, the driver's return or the sector's first word, cells erased, cells kept, formats kept, u64
+   *      slots at 88 (bit k - 1 = slot k). The result is this request's when its serial is the request's. */
+  function parseEraseStatus(d) {
+    if (!d || d.length < C.ERASE_STATUS_BYTES) return null;
+    const u16 = (i) => (d[i] << 8) | d[i + 1];
+    const hi = get32(d, 88), lo = get32(d, 92);
+    const slots = [];
+    for (let k = C.FIRST; k <= C.LAST; k++) if (k <= 32 ? (lo >>> (k - 1)) & 1 : (hi >>> (k - 33)) & 1) slots.push(k);
+    const outcome = d[41], phase = d[21];
+    return {
+      request: { present: d[0] === 1, op: d[1], target: get32(d, 4), planId: get32(d, 8), serial: get32(d, 12), confirm: get32(d, 16) },
+      checkpoint: { present: d[20] === 1, phase, phaseName: ERASE_PHASE[phase] || "?", tries: d[22], serial: get32(d, 24),
+        done: get32(d, 28), planned: get32(d, 32), sequence: get32(d, 36) },
+      result: { present: d[40] === 1, outcome, outcomeName: ERASE_OUTCOME[outcome] || "?", reason: d[42],
+        reasonName: outcome === 5 || outcome === 6 ? ERASE_FAIL[d[42]] || "?" : "", op: d[43], target: get32(d, 44), planId: get32(d, 48),
+        serial: get32(d, 52), sectorsErased: get32(d, 56), sectorsPlanned: get32(d, 60), checksDone: u16(64), checksPlanned: u16(66),
+        failingSector: get32(d, 68), failValue: get32(d, 72), cellsErased: get32(d, 76), cellsKept: get32(d, 80), formatsKept: get32(d, 84), slots },
+    };
+  }
+  /** formats kept's bits -> the format ids: bit i (bit 0 the least significant) = the i-th format line of formats.txt,
+   *  0-based, comments skipped (2.6.3). REGISTRY_LINES.formats must keep the file's order (the check compares them). */
+  function keptFormats(mask, registry = REGISTRY) { return registry.formats.filter((_, i) => i < 32 && (mask >>> i) & 1).map((f) => f.id); }
+
+  /** The page's timers for a transfer, run in a dedicated Worker: Chrome holds a hidden tab's own timers to about one
+   *  wake-up a second (the pace between packets then stalls a transfer when the user switches tabs); a worker's
+   *  timers are not held that way. -> {setTimeout(f, ms) -> id, clearTimeout(id)}; the plain timers outside a page
+   *  (Node, tests) or when no worker can start. If the worker fails later, its waiting timers move to the plain ones. */
+  let bgTimers = null;
+  function timers() {
+    if (bgTimers) return bgTimers;
+    const g = root;
+    const plain = { setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (t) => clearTimeout(t) };
+    if (!g || typeof g.Worker !== "function" || typeof g.Blob !== "function" || !g.URL || typeof g.document === "undefined") return (bgTimers = plain);
+    const src = "const T=new Map();onmessage=(e)=>{const[id,ms]=e.data;if(ms<0){clearTimeout(T.get(id));T.delete(id);return}"
+      + "T.set(id,setTimeout(()=>{T.delete(id);postMessage(id)},ms))}";
+    const waiting = new Map();                     // id -> {f, due, plainId}
+    let worker = null, n = 0, failed = false;
+    const fail = () => {                           // the worker stopped: every waiting timer goes to the plain timers
+      if (failed) return;
+      failed = true;
+      const now = Date.now();
+      for (const [id, w] of waiting) w.plainId = setTimeout(() => { waiting.delete(id); w.f(); }, Math.max(0, w.due - now));
+    };
+    try {
+      worker = new g.Worker(g.URL.createObjectURL(new g.Blob([src], { type: "text/javascript" })));
+      worker.onmessage = (e) => { const w = waiting.get(e.data); if (!w) return; waiting.delete(e.data); w.f(); };
+      worker.onerror = fail;
+    } catch (_) { return (bgTimers = plain); }
+    bgTimers = {
+      setTimeout(f, ms) {
+        const id = ++n, d = Math.max(0, Number(ms) || 0), w = { f, due: Date.now() + d, plainId: null };
+        waiting.set(id, w);
+        if (failed) w.plainId = setTimeout(() => { waiting.delete(id); f(); }, d);
+        else { try { worker.postMessage([id, d]); } catch (_) { fail(); } }
+        return id;
+      },
+      clearTimeout(id) {
+        const w = waiting.get(id);
+        if (!w) return;
+        waiting.delete(id);
+        if (w.plainId !== null) clearTimeout(w.plainId);
+        else if (!failed) { try { worker.postMessage([id, -1]); } catch (_) { /* gone: its message is dropped anyway */ } }
+      },
+    };
+    return bgTimers;
+  }
+
   /** The session. opts: send(bytes), log(text), progress(done, total), setTimeout/clearTimeout and C's values.
    *  Feed every incoming 7D 03 message to receive(). One request at a time. */
   function createManager(opts) {
     const o = Object.assign({}, C, opts);
-    const setT = o.setTimeout || ((f, ms) => setTimeout(f, ms));
-    const clearT = o.clearTimeout || ((t) => clearTimeout(t));
+    const setT = o.setTimeout || timers().setTimeout;
+    const clearT = o.clearTimeout || timers().clearTimeout;
     const log = o.log || (() => {});
     const progress = o.progress || (() => {});
     let seq = (Math.random() * 0xFFFF) | 0, pending = null, aborted = false;   // ids from a random start (pages on one DN2)
@@ -481,20 +920,37 @@
         throw new MtError("device", `WRITE at ${off}: ${statusText(w.status)}, next ${next}`);
       }
     }
+    /** a refusal of BEGIN / BEGIN2 / END with its reason word (protocol 4, 2.8) -> MtError "refused" with .reason */
+    function refusedBy(what, why, tail) {
+      const e = new MtError("refused", `${what}: the DN2 refused the firmware: ${reasonText(why)} (reason ${REASON_NAME[why >>> 8] || "?"} ${why & 0xFF})${tail}`);
+      e.reason = why;
+      return e;
+    }
     /** stores FW (checkFirmware's result, ok) in SLOT under NAME: format v2 (fw.v2) to a receiver of protocol 2,
      *  else v1 (the container); the header is written last, by the DN2, only when every sector read back gives the
-     *  CRC. -> {slot, format, len, crc, readBack} */
+     *  CRC. Protocol 4 (CHECKS_MIN): format v2 only, and the install checks (installChecks) run here first: a firmware
+     *  that fails one is never sent (MtError "checks", INFO alone sent); the DN2's reason words are read and said.
+     *  Below protocol 4: as before (no checks here; the receiver has none). -> {slot, format, len, crc, readBack} */
     async function install(fw, n, name) {
       if (!fw || !fw.ok || !(fw.bytes instanceof Uint8Array)) throw new MtError("input", "no checked firmware");
       checkSlot(n, false);
       aborted = false;
       if (crc32(fw.bytes) !== fw.crc) throw new MtError("input", "the container changed since it was checked");
       const i = await readInfo(o.TRIES);
+      const checks = i.proto >= o.CHECKS_MIN;
       const v2 = i.proto >= 2 && fw.v2 ? fw.v2 : null;
+      const untouched = (e) => Object.assign(e, { untouched: true });   // nothing reached the slot
+      if (checks && !v2) throw untouched(new MtError("checks", `Not sent: ${reasonText(REASON.V1 << 8 | 1)}${fw.v2error ? ` (${fw.v2error})` : ""}.`));
       const c = v2 ? v2.payload : fw.bytes, crc = crc32(c);
       if (v2 && crc !== v2.crc) throw new MtError("input", "the v2 payload changed since it was made");
+      if (checks) {
+        const k = installChecks(v2, { stockTable: o.stockTable || await stockTable() });
+        if (!k.ok) throw untouched(Object.assign(new MtError("checks", `Not sent: ${k.text}.`), { reason: k.reason }));
+      }
       const b = v2 ? await request(CMD.BEGIN2, begin2Args(n, v2, name), o.WRITE_TIMEOUT_MS)
         : await request(CMD.BEGIN, [...be32(n), ...be32(c.length), ...be32(crc), ...be32(o.BASE), ...nameBytes(name)], o.WRITE_TIMEOUT_MS);
+      const bWhy = checks && b.data.length >= 4 ? get32(b.data, 0) : 0;
+      if (b.status === 1 && bWhy) throw untouched(refusedBy(v2 ? "BEGIN2" : "BEGIN", bWhy, "; nothing written."));
       device(b, v2 ? "BEGIN2" : "BEGIN");
       log(`BEGIN${v2 ? "2" : ""} slot ${n}: format v${v2 ? 2 : 1}, ${c.length} B, CRC ${hex8(crc)}, ${Math.ceil(c.length / o.SECTOR)} sectors; the slot's header is now zero`);
       progress(0, c.length);
@@ -505,6 +961,8 @@
         throw err;
       }
       const got = e.data.length >= 4 ? get32(e.data, 0) : 0;
+      const eWhy = checks && e.data.length >= 8 ? get32(e.data, 4) : 0;   // protocol 4: the reason word after the CRC
+      if (e.status === 1 && eWhy) throw refusedBy("END", eWhy, "; no header written");
       if (e.status !== 0) throw new MtError("device", `END: read back CRC ${hex8(got)}, sent ${hex8(crc)}, ${statusText(e.status)}; no header written`);
       if (got !== crc) throw new MtError("unknown", `END answered 0 but read back CRC ${hex8(got)}, sent ${hex8(crc)}: forget slot ${n}`);
       log(`END: the DN2 read slot ${n} back, CRC ${hex8(got)}, and wrote its header`);
@@ -524,18 +982,117 @@
       device(await request(CMD.FORGET, be32(n), o.WRITE_TIMEOUT_MS), `FORGET ${n}`);
       return readInfo(o.TRIES);
     }
-    /** ROUTE (protocol 3): NOBS true sets the root's flag for the route without the reset, false the reset route.
+    /** ROUTE (protocol 3): false sets the reset route. NOBS true (the route without the reset) is REFUSED here, before
+     *  anything is sent: proven on the DN2 to wipe the +Drive (2026-11-27, Wishes claude/drive-wipe e92a7709: the
+     *  guest's +Drive start-up fails, the next stock boot reformats it). The pages never offer it.
      *  INFO first: a receiver below protocol 3 gets nothing (MtError "proto"). -> readInfo() after it */
     async function route(nobs) {
+      if (nobs) throw new MtError("refused", "the route without the reset wipes the +Drive: this page never sends it");
       aborted = false;
       const i = await readInfo(o.TRIES);
       if (i.proto < o.ROUTE_MIN) throw new MtError("proto", `the receiver speaks protocol ${i.proto}: no ROUTE (protocol ${o.ROUTE_MIN} and later)`);
       device(await request(CMD.ROUTE, be32(nobs ? o.ROOT_NOBS : 0), o.WRITE_TIMEOUT_MS), "ROUTE");
       return readInfo(o.TRIES);
     }
+
+    // -- ERASE (protocol 6, the block above createManager): INFO first, every time; a receiver below protocol 6, or one
+    //    whose capabilities lack ERASE, gets nothing but INFO (MtError "proto") --
+    function eraseReady(i) {
+      if (i.proto < o.ERASE_MIN) throw new MtError("proto", `the receiver speaks protocol ${i.proto}: no ERASE (protocol ${o.ERASE_MIN} and later)`);
+      if (i.caps === null || !(i.caps & o.CAP_ERASE)) throw new MtError("proto", "the receiver's capabilities (INFO word 12) do not include ERASE");
+    }
+    /** every slot's header and identity (SLOT part 1, protocol 6) -> [parseSlot() + {number, by}]; each() sees each one */
+    async function readIdentities(proto, each = () => {}) {
+      const out = [];
+      for (let n = o.FIRST; n <= o.LAST; n++) {
+        const s = await readSlot(n);
+        let rec = null;
+        if (s.used && proto >= o.ERASE_MIN) {
+          const r = await request(CMD.SLOT, [...be32(n), ...be32(1)], o.INFO_TIMEOUT_MS);
+          rec = r.status === 0 ? parseIdentity(r.data) : null;
+        }
+        const x = Object.assign({}, s, slotIdentity(s, rec));
+        out.push(x); each(x);
+      }
+      return out;
+    }
+    /** the slots with their identities (a receiver below protocol 6: only stock 1.12 slots are identified) */
+    async function identities(each) { aborted = false; const i = await readInfo(o.TRIES); return readIdentities(i.proto, each); }
+    async function freshPlan(op, target, i, each) {
+      const slots = op === ERASE_OP.DATA ? await readIdentities(i.proto, each) : [];
+      return planErase(op, target, { sectors: i.sectors, slots });
+    }
+    /** what ERASE op TARGET would erase on this DN2 now (planErase), to show before asking; DATA reads every slot */
+    async function erasePlan(op, target, each) {
+      checkEraseTarget(op, target);
+      aborted = false;
+      const i = await readInfo(o.TRIES);
+      eraseReady(i);
+      return freshPlan(op, target, i, each);
+    }
+    async function readEraseStatus() {
+      const r = device(await request(CMD.ERASE_STATUS, [], o.INFO_TIMEOUT_MS), "ERASE STATUS");
+      const st = parseEraseStatus(r.data);
+      if (!st) throw new MtError("device", `ERASE STATUS answered ${r.data.length} B, ${o.ERASE_STATUS_BYTES} expected`);
+      return st;
+    }
+    /** ERASE STATUS: the pending request, the newest checkpoint, the last result (parseEraseStatus) */
+    async function eraseStatus() {
+      aborted = false;
+      eraseReady(await readInfo(o.TRIES));
+      return readEraseStatus();
+    }
+    /** SCHEDULES an erase (ERASE 12); stage 1 runs it at the next power-on, the DN2 is never restarted from here.
+     *  opts.confirm must be the op's word ("STOP", "SMPL", "DATA", "SLOT", "EVRY"): the caller says what it asks for.
+     *  opts.plan: the plan shown to the user (erasePlan); the plan is worked out again here and a different id stops it
+     *  (MtError "changed": the +Drive changed since). DATA held by a slot: MtError "held", nothing sent. SLOT n: the slot
+     *  must be FORGOTTEN first (4.4). CANCEL (op 0, target 0): the pending request withdrawn, plan id 0.
+     *  Refusals: MtError "refused" with .reason (1 OP, 2 TARGET, 3 OPEN, 4 PENDING, 5 IN_USE); "proto" for a receiver below
+     *  protocol 6 (only INFO sent) or status 2. -> {op, target, planId, plan, info (INFO after it: eraseOp)} */
+    async function erase(op, target, opts = {}) {
+      checkEraseTarget(op, target);
+      if (opts.confirm !== ERASE_CONFIRM[op]) throw new MtError("input", `ERASE ${ERASE_NAME[op]} needs the confirm word ${ERASE_CONFIRM[op]}`);
+      aborted = false;
+      const i = await readInfo(o.TRIES);
+      eraseReady(i);
+      let plan = null;
+      if (op === ERASE_OP.SLOT) {
+        const s = await readSlot(target);
+        if (s.used || s.error) throw new MtError("input", `ERASE SLOT ${target}: ${s.error ? "the slot was not read" : "the slot still holds a firmware: FORGET it first"}`);
+      }
+      if (op !== ERASE_OP.CANCEL) {
+        plan = await freshPlan(op, target, i);
+        if (plan.held.length) throw new MtError("held", `ERASE DATA ${target}: slot ${plan.held.join(", ")} holds the same firmware: delete it first`);
+        if (opts.plan && opts.plan.id !== plan.id) throw new MtError("changed", "the +Drive changed since the plan was shown: look at it again");
+      }
+      const id = plan ? plan.id : 0;
+      let r;
+      try { r = await request(CMD.ERASE, eraseArgs(op, target, id), o.WRITE_TIMEOUT_MS, op === ERASE_OP.CANCEL ? o.TRIES : 1); } catch (e) {
+        // ERASE is not sent twice (a second copy would be refused PENDING): ERASE STATUS says whether the lost reply's
+        // request was written
+        if (e.code !== "timeout") throw e;
+        const st = await readEraseStatus();
+        const q = st.request;
+        if (!(q.present && q.op === op && q.target === target && q.planId === id)) throw new MtError("unknown", `no answer to ERASE ${ERASE_NAME[op]}, and no such request pending`);
+        log(`ERASE ${ERASE_NAME[op]}: the reply was lost; ERASE STATUS shows the request pending`);
+        r = { status: 0, data: Uint8Array.from(be32(0)) };
+      }
+      const reason = r.data.length >= 4 ? get32(r.data, 0) : null;
+      if (r.status === 1) {
+        const e = new MtError("refused", `ERASE ${ERASE_NAME[op]}: refused, reason ${reason} (${ERASE_REASON[reason] || "?"})`
+          + (reason === 4 ? ": a request is already pending, CANCEL it first" : reason === 3 ? ": an install is open"
+            : reason === 5 ? `: slot ${target} holds a firmware again, FORGET it first` : ""));
+        e.reason = reason;
+        throw e;
+      }
+      if (r.status === 2) throw new MtError("proto", `ERASE: ${statusText(2)} (a build before protocol ${o.ERASE_MIN})`);
+      device(r, `ERASE ${ERASE_NAME[op]}`);
+      log(`ERASE ${ERASE_NAME[op]}${op ? ` ${target}` : ""}: ${op ? `scheduled, plan ${hex8(id)}, ${plan.total} sectors; the DN2 erases at its next power-on` : "the pending request withdrawn"}`);
+      return { op, target, planId: id, plan, info: await readInfo(o.TRIES) };
+    }
     function abort() { aborted = true; settle(false, new MtError("aborted", "stopped")); }
     function portLost() { aborted = true; settle(false, new MtError("lost", "the MIDI port disconnected")); }
-    return { info, slot, slots, install, pick, forget, route, abort, portLost, receive };
+    return { info, slot, slots, install, pick, forget, route, identities, erasePlan, erase, eraseStatus, abort, portLost, receive };
   }
 
   // -- the panel: mount(panelEl, midi, opts) builds its own DOM in panelEl and talks over MIDI (a MIDIAccess with
@@ -608,7 +1165,10 @@
     }
     panelEl.classList.add("mtp");
     panelEl.innerHTML = HTML;
-    const el = (r) => panelEl.querySelector(`[data-r="${r}"]`);
+    // its parts, found once: a host may move one elsewhere (the manager shows the status block in its System tab, the
+    // User 2026-11-28) and it is still the one drawn
+    const parts = new Map([...panelEl.querySelectorAll("[data-r]")].map((n) => [n.dataset.r, n]));
+    const el = (r) => parts.get(r) || panelEl.querySelector(`[data-r="${r}"]`);
     const S = { info: null, slots: [], fw: null, known: "", chosen: 0, busy: false, input: null, output: null };
 
     const log = (t) => { const l = el("log"); l.textContent += new Date().toISOString().slice(11, 23) + " " + t + "\n"; l.scrollTop = l.scrollHeight; };
@@ -655,11 +1215,17 @@
       const i = S.info;
       if (!i) { el("info").innerHTML = ""; return; }
       const row = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
+      // two rows that say different things (the User, 2026-11-28: "line 1 and 2 are a bit the same. line 3 is not
+      // clear"): what runs now, and what starts at the next power-on (with the healthy-report wait only when there is one)
+      const FLASH = "1.12 + Multitone (from the flash)";
+      const named = (n) => { const s = slotOf(n); return s && s.used ? `${esc(s.name || "no name")} (slot ${n})` : `slot ${n}`; };
+      const invalid = i.pick && S.slots.length === C.LAST && !(slotOf(i.pick) || {}).used;
+      const now = i.bootedAsGuest ? (i.pick ? named(i.pick) : "a firmware from a slot") : FLASH;
+      let next = !i.pick ? FLASH : invalid ? `slot ${i.pick} is empty: ${FLASH} starts` : (i.bootedAsGuest ? `the same, ${named(i.pick)}` : named(i.pick));
+      if (i.pick && !invalid && i.pending) next += ` · not confirmed healthy yet: try ${i.tries} of ${C.TRIES_MAX}; after ${C.TRIES_MAX} failed starts, ${FLASH} starts instead`;
       el("info").innerHTML =
-        row("selected", !i.pick ? "0 (flash): 1.12 + Multitone"
-          : esc(label(i.pick)) + (S.slots.length === C.LAST && !(slotOf(i.pick) || {}).used ? ": not valid, 1.12 + Multitone starts" : ""))
-        + row("last boots", (i.pending ? "booted by stage 1, no healthy report yet" : "none waiting for a healthy report") + `; ${i.tries} of ${C.TRIES_MAX} tries`)
-        + row("this firmware", i.bootedAsGuest ? "booted by Multitone from a slot" : "started from the flash")
+        row("Running now", now)
+        + row("At power-on", next)
         + (i.receiving ? row("receiver", `an install into slot ${i.rxSlot} is open (${fmt(i.next)} B received)`) : "");
     }
     function drawSlots() {
@@ -723,8 +1289,14 @@
       S.slots = [];
       draw();
       state("", spin + "reading the slots");
-      await mgr.slots((s) => { S.slots = [...S.slots, s]; drawSlots(); });
-      state("ok", "receiver answers");
+      // the slots counted as they are read (the User, 2026-11-27: a progress bar on every screen that reads the +Drive)
+      const total = C.LAST - C.FIRST + 1;
+      const what = el("bar").querySelector("b");
+      const count = (k) => { el("bar").hidden = false; el("fill").style.width = (100 * k / total).toFixed(1) + "%"; el("fig").textContent = `slot ${k} of ${total}`; };
+      what.textContent = "read"; count(0);
+      try { await mgr.slots((s) => { S.slots = [...S.slots, s]; drawSlots(); count(S.slots.length); }); }
+      finally { el("bar").hidden = true; what.textContent = "stored"; }
+      state("", "");                     // nothing said when it works (the User, 2026-11-28: errors only)
     }
     /** asks INFO once; the panel fills when the firmware answers. -> true when it does */
     async function detect() {
@@ -738,7 +1310,6 @@
           return;
         }
         ok = true; msg("", "");
-        plog("Multitone's receiver (7D 03) answers");
         log(`INFO: protocol ${S.info.proto}, ${S.info.slots} slots, pick ${S.info.pick}`);
         onReceiver(true);
         try { await load(); } catch (e) { msg("bad", "Reading the slots stopped: " + fail(e, "SLOT")); }
@@ -770,12 +1341,34 @@
       if (!ask(`Delete slot ${n}${s && s.used ? ` (${s.name || "no name"})` : ""}?\n\nIts header is zeroed: Multitone no longer boots it, and the slot counts as empty.`
         + (picked ? " It is the selected slot: nothing is selected afterwards (1.12 + Multitone at the next power-on)." : ""))) return;
       await run(async () => {
+        // which firmware the slot holds, and whether another slot holds the same one (by its registry number, the
+        // version left out): read before the slot is gone (protocol 6 and later; below, nothing more is asked)
+        let mine = null, others = [];
+        if (S.info && S.info.proto >= C.ERASE_MIN) {
+          try {
+            const ids = await mgr.identities();
+            mine = ids.find((x) => x.slot === n) || null;
+            others = mine && mine.number != null ? ids.filter((x) => x.slot !== n && x.used && x.number === mine.number) : [];
+          } catch (e) { log("identities: " + fail(e, "SLOT")); }
+        }
         try {
           S.info = await mgr.forget(n);
           const fresh = await mgr.slot(n);
           S.slots = S.slots.map((x) => x.slot === n ? fresh : x);
           msg("ok", `Slot ${n} is deleted.`); log(`FORGET ${n}: done`);
-        } catch (e) { msg("bad", "Not deleted: " + fail(e, "FORGET")); }
+        } catch (e) { msg("bad", "Not deleted: " + fail(e, "FORGET")); return; }
+        // the last slot of that firmware gone: its data too? (the User, 2026-11-28). Scheduled, never run from here:
+        // stage 1 erases at the next power-on, before stock starts (erase-split2)
+        if (mine && mine.number > 1 && !others.length) {
+          try {
+            const plan = await mgr.erasePlan(ERASE_OP.DATA, mine.number);
+            if (!plan.total) return;
+            if (!ask(`No other slot holds ${s && s.name ? s.name : "this firmware"}.\n\nErase its data too (${fmt(plan.total)} sectors of the +Drive)?`
+              + "\n\nThe DN2 erases it at its next power-on, before anything starts; until then it can be cancelled (System).")) return;
+            await mgr.erase(ERASE_OP.DATA, mine.number, { confirm: "DATA", plan });
+            msg("ok", `Slot ${n} is deleted. Its firmware's data is erased at the DN2's next power-on (cancel in System until then).`);
+          } catch (e) { msg("bad", `Slot ${n} is deleted; its data was not scheduled: ` + fail(e, "ERASE")); }
+        }
       });
     }
 
@@ -800,7 +1393,10 @@
       el("check").className = "note mtp-check " + (S.known ? "ok" : "warn");
       el("check").innerHTML = `Container ${fmt(r.len)} B (OS ${esc(r.version)}, build ${esc(r.build)}), CRC-32 ${hex8(r.crc)}, ${fmt(Math.ceil(r.len / C.SECTOR))} sectors.`
         + (r.v2 ? ` Format v2 (sent to a receiver of protocol 2): the MAIN OS unpacked here, ${fmt(r.v2.imgLen)} B, ${fmt(r.v2.len)} B in all, ${fmt(Math.ceil(r.v2.len / C.SECTOR))} sectors; stage 1 unpacks nothing at power-on.`
-          : ` Format v2 not possible (${esc(r.v2error || "?")}): sent as v1.`)
+          : ` Format v2 not possible (${esc(r.v2error || "?")}): sent as v1 to a receiver below protocol ${C.CHECKS_MIN}; one of protocol ${C.CHECKS_MIN} refuses it.`)
+        // the install checks (protocol 4, docs/protocol-7d03.md 2.8): run here before a byte is sent to such a receiver
+        + (r.checks ? (r.checks.ok ? ` Install checks (sites, anchors, entry, header, RAM${r.checks.base ? ", built on stock 1.12" : ""}): passed.${r.checks.warning ? ` <b>Warning:</b> ${esc(r.checks.warning)}.` : ""}`
+          : ` <b>Install checks fail:</b> ${esc(r.checks.text)}. A DN2 of protocol ${C.CHECKS_MIN} or later refuses it; this page does not send it there.`) : "")
         + (S.known ? ` Checked: ${esc(S.known)}.`
           : " <b>Unchecked file:</b> not one this page lists (a cleared Wishes build, Elektron's OS 1.12). It is stored as it is; nothing here checks what it does on the DN2.");
       redraw();
@@ -813,7 +1409,7 @@
       const fw = S.fw, n = +el("slot").value, name = cleanName(el("name").value);
       const s = slotOf(n), picked = S.info && S.info.pick === n;
       if (!ask(`Store ${name || "(no name)"} (${fmt(fw.len)} B${S.known ? "" : ", UNCHECKED file"}) in slot ${n}?`
-        + (s && s.used ? `\n\nSlot ${n} holds ${s.name || "a firmware with no name"}: it is replaced (gone even if the install fails).` : "")
+        + (s && s.used ? `\n\nSlot ${n} holds ${s.name || "a firmware with no name"}: it is replaced once the sending starts (gone then, even if the install fails; a firmware the checks refuse is never sent and the slot stays as it is).` : "")
         + (picked ? `\n\nSlot ${n} is the selected one: after the install stage 1 boots this new firmware at power-on.` : "")
         + "\n\nThe flash is not written.")) return;
       await run(async () => {
@@ -830,7 +1426,8 @@
             + (picked ? " It is the selected slot." : " Select it to boot it."));
         } catch (e) {
           el("istate").className = "pill bad"; el("istate").textContent = e.code === "unknown" ? "not known" : "not stored";
-          msg("bad", e.code === "unknown" ? esc(e.message)
+          // (a firmware the checks refuse, here or at BEGIN, never reached the slot: it is as it was)
+          msg("bad", e.code === "unknown" ? esc(e.message) : e.untouched ? `${esc(e.message)} Slot ${n} is unchanged.`
             : `${e.code === "aborted" ? "Stopped by Abort" : e.code === "lost" ? "The USB port disappeared" : esc(e.message)}. Slot ${n} stays empty (no header).`);
           log("install: " + e.message);
         } finally {
@@ -855,8 +1452,10 @@
   }
 
   const api = { C, CMD, STATUS, HEADER, pack7, unpack7, crc32, message, parse, nameBytes, cleanName, decodeSyx, checkFirmware,
-    mainOs, depack, slotV2, begin2Args, STAGE1, platformArea, stage1FromImage, stage1Info, sectionBytes,
-    parseInfo, parseSlot, statusText, createManager, MtError, mount };
+    mainOs, depack, slotV2, begin2Args, STAGE1, SITES, ANCHORS, REASON, REASON_NAME, reasonText, receiverReason, storeWriters, stockBase, installChecks, platformArea, stage1FromImage, stage1Info, sectionBytes,
+    parseInfo, parseSlot, statusText, createManager, MtError, mount, timers,
+    ERASE_OP, ERASE_NAME, ERASE_CONFIRM, ERASE_REASON, ERASE_OUTCOME, ERASE_PHASE, ERASE_FAIL, REGISTRY_LINES, REGISTRY, parseRegistry,
+    ceiling, normSpans, cutSpans, planId, planErase, checkEraseTarget, eraseArgs, parseIdentity, slotIdentity, parseEraseStatus, keptFormats };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.MultitoneFw = api;
 })(typeof self !== "undefined" ? self : this);

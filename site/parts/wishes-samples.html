@@ -1,4 +1,4 @@
-<!-- Wishes' Sample import page (github.com/w0ts/dn2-wishes tools/web/index.html), commit 895a6f36: its style
+<!-- Wishes' Sample import page (github.com/w0ts/dn2-wishes tools/web/index.html), commit 9761e99c: its style
      and its marked parts, taken by scripts/vendor_samples.py. Do not edit here: change Wishes, then take it again. -->
 <style>
 /* shared:style (scripts/make_multitone.py takes this block into multitone.html) */
@@ -1183,6 +1183,33 @@ if (typeof module !== "undefined") module.exports = DN2;
     get dev() { return dev; },
     get midi() { return midi; },
     get inName() { return inp ? inp.name : $("inSel").selectedOptions[0]?.textContent || ""; },
+  };
+  /* the project pool for a host's own view (Multitone's manager, Samples → Project pool, 2026-11-28): this page's
+   * list, slot rules and send, unchanged; the host gives the files and the first slot, this page does the rest */
+  window.WishesPool = {
+    /** FILES (File objects, each may carry .folder): read into the list, which they replace; FROM (0-based, the
+     *  choose/add modes): the first slot they go to, in order; -> the list after reading */
+    async load(files, from = null) {
+      if (busy) throw new Error("busy");
+      items = []; refresh();
+      await addFiles(files);
+      if (from != null && mode !== "fill") items.forEach((it, i) => { it.slot = from + i; });
+      refresh();
+      return this.list();
+    },
+    list: () => items.map(it => ({ long: it.long, name: it.name, slot: it.slot, frames: it.w.frames.length, rate: it.w.rate, folder: it.folder })),
+    /** "" when Send can go; else why not (the page's own checks: slots, room, the add mode's keep) */
+    why() {
+      if (!$("sendBtn").disabled) return "";
+      return [$("listNote"), $("memNote"), $("modeNote")].map(n => n && n.className.includes("bad") || n && n.className.includes("warn") ? n.textContent : "").find(Boolean) || "not ready";
+    },
+    /** this page's own send (no question asked here: the host asks first) */
+    send: () => send(),
+    clear() { if (busy) return false; items = []; refresh(); return true; },
+    get busy() { return busy; },
+    get mode() { return mode; },
+    /** the send's progress, 0..1, and its state line */
+    state: () => ({ done: $("prog").value, text: $("sendState").textContent, bad: $("sendState").className.includes("err") }),
   };
   /* v0.36: the diagnostics (link commands 24 DIAG, 25 SCAN, 27 ENTRY; tools/dn2diag.py does the same) */
   const DIAG_KEYS = ["wipes", "info", "where", "mask", "since", "load", "loadPeak", "skipped", "periods", "frames",

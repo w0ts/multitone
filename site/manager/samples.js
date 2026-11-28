@@ -1,0 +1,343 @@
+// The Samples tab as a two-pane browser (the User, 2026-11-27: "the manager for samples to show directories, and be
+// able to drag a directory or multiple directories and copy their content"): a sample folder of this computer on the
+// left, the DN2's +Drive library on the right, each a tree (▸ opens a folder, ▾ open). Folders keep their name: a
+// whole folder dragged or sent goes in with its own name and its folders inside it (six levels at most on the
+// instrument), into the +Drive folder it is dropped on.
+//
+// The +Drive library is Wishes' (its sample link, the host's WishesLink: call(cmd, payload, timeout, tries), dev);
+// its commands and replies: Wishes' site/index.html (C.LIB, libList, libTree, readLib), csrc/sampler/lib.c.
+// STAGE 1 (shown to the User first): both trees and the drag; sending lands in stage 2.
+import { el, statusLine, bytesText, errorText, multiSelect, ask } from "./ui.js";
+import { localPane } from "./localdir.js";
+import { twoPanes } from "./twopanes.js";
+
+const AUDIO = [".wav", ".wave", ".aif", ".aiff", ".aifc", ".flac", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".caf"];
+const DRAG = { local: "application/x-multitone-sample", device: "application/x-multitone-libentry" };
+// Wishes' sample link 5+ (v0.31): the +Drive library, little-endian; 7 (v0.40): folders inside folders
+const LIB = { INFO: 16, FOLDER: 17, BEGIN: 18, WRITE: 19, END: 20, LIST: 21, DELETE: 22, FOLDERS: 23, DROP: 26, FOLDER_IN: 30, TREE: 31 };
+const DSP_RATE = 48000, LONG_MAX = 35, FOLDER_MAX = 31;
+// Wishes' sample code (the host's page: its classic script's global DN2, site/index.html): WAV/AIFF reading, the
+// library's sample bytes and BEGIN payload, folder levels, adler-32. Used as it is, never copied (one proven path)
+const dn2 = () => (typeof DN2 !== "undefined" ? DN2 : null);   // eslint: DN2 is the host page's global
+const LIB_DEPTH = 6;
+const pad = (d) => `calc(${d} * 1.3em + var(--sp-2))`;
+
+const cstr = (p, at, max) => { let s = ""; for (let c = 0; c < max; c++) { const b = p[at + c]; if (!b) break; s += String.fromCharCode(b); } return s; };
+
+/** the +Drive library through LINK -> {rows: [{k, frames, folder, name}], folders: [name], parents: [parent | -1], cap, nf, room, used};
+ *  PROGRESS(done, total) after each request (the total is known once the first LIST answers) */
+export async function readLibrary(link, progress = () => {}) {
+  const call = async (cmd, payload) => (await link.call(cmd, payload)).payload;
+  const ip = await call(LIB.INFO, []);
+  const iw = (o) => (ip[o] | ip[o + 1] << 8 | ip[o + 2] << 16 | ip[o + 3] << 24) >>> 0;
+  const nf = ip.length >= 24 && iw(20) > 64 && iw(20) <= 255 ? iw(20) : 64;          // v0.43: 128 folders
+  const cap = ip.length >= 8 && iw(4) >= 2048 && iw(4) <= 65536 ? iw(4) : 2048;       // v0.45: 16,384 samples
+  const folders = [];
+  let asked = 0, count = Infinity;
+  const steps = () => nf / 4 + Math.ceil(Math.min(cap, Number.isFinite(count) ? count : cap) / 4);
+  for (let f0 = 0; f0 < nf; f0 += 4) {
+    progress(asked++, steps());
+    const p = await call(LIB.FOLDERS, [f0]);
+    for (let j = 0; j < 4; j++) folders.push(cstr(p, 24 * j, 24));
+  }
+  const rows = [];
+  for (let k0 = 0; k0 < cap && rows.length < count; k0 += 4) {
+    progress(asked++, steps());
+    const p = await call(LIB.LIST, [k0 & 255, k0 >> 8]), dv = new DataView(p.buffer, p.byteOffset, p.length);
+    count = dv.getUint32(0, true);
+    for (let j = 0; j < 4; j++) {
+      const o = 4 + 31 * j, frames = dv.getUint32(o + 2, true);
+      if (frames) rows.push({ k: dv.getUint16(o, true), frames, folder: p[o + 6], name: cstr(p, o + 7, 24) });
+    }
+  }
+  let parents = folders.map(() => -1);                                                // before v0.40: all at the top
+  if ((link.dev?.proto ?? 0) >= 7) {
+    const all = [];
+    for (let f0 = 0; f0 < nf; f0 += 64) all.push(...[...(await call(LIB.TREE, f0 ? [f0] : [])).subarray(1, 65)].map((b) => (b === 0xFF ? -1 : b)));
+    parents = all.slice(0, nf);
+  }
+  const sectors = iw(12), first = iw(16);
+  return { rows, folders, parents, cap, nf, room: sectors > first ? (sectors - first) * 512 : null,
+    used: rows.reduce((a, e) => a + Math.ceil(2 * e.frames / 512) * 512, 0) };
+}
+
+export function mountSamples(panel, ctx) {
+  const st = statusLine();
+  let lib = null;                      // the library as last read
+  const opened = new Set();            // the +Drive folders open (their indexes)
+  let target = null;                   // the +Drive folder picked (Send goes there), null: the top
+  let here = -1;                       // the +Drive folder the list shows (double-click goes in, ↑ up): -1 the top
+  let panes = null;                    // the two panes, once built (the local pane calls back while it is made)
+  const local = localPane({ key: "samples", ext: AUDIO, dragType: DRAG.local, tree: true, depth: 8,
+    onChange: () => panes?.sync(), say: (t, k) => st.set(t, k) });
+
+  // ---- the +Drive side: a tree ----
+  const tbody = el("tbody");
+  const crumb = el("span", { class: "crumb" });
+  // the +Drive side's ticks: sample entries (their numbers) and whole folders ("f<N>"); the trash deletes them
+  let shownIds = [];
+  const dsel = multiSelect("Delete the ticked ones from the +Drive", (ids) => delLib(ids));
+  dsel.bind(() => shownIds, () => render());
+  dsel.onchange = () => panes?.sync();
+  const again = el("button", { class: "quiet", title: "Read the +Drive library again", "aria-label": "Read the +Drive library again", onclick: () => read() }, "↻");
+  const upBtn = el("button", { class: "quiet", title: "One level up", "aria-label": "One level up", disabled: true, onclick: () => go(parentOf(here)) }, "↑");
+  /** show folder F (-1 the top); the folder shown is where Send goes */
+  function go(f) { here = f; target = f < 0 ? null : f; render(); panes?.sync(); }
+  const libName = (f) => (lib && lib.folders[f]) || `FOLDER ${f + 1}`;
+  const parentOf = (f) => (lib && lib.parents[f] != null ? lib.parents[f] : -1);
+  const chain = (f) => { const out = []; for (let g = f, n = 0; g >= 0 && n < 16; g = parentOf(g), n++) out.unshift(g); return out; };
+  const under = (g, f) => chain(g).includes(f);
+  const pathOf = (f) => chain(f).map(libName).join("/");
+
+  function pickTarget(f) {
+    target = f;
+    if (f != null) chain(f).forEach((g) => opened.add(g));
+    render(); panes?.sync();
+  }
+  /** why the +Drive library cannot be read now, or "" (the ⏏ connection, then Wishes' sample link over it) */
+  function linkWhy() {
+    const link = ctx.link();
+    if (link?.dev) return (link.dev.proto ?? 0) < 5 ? "The +Drive library needs Wishes v0.31 or later on the DN2." : "";
+    // the page's one connection (⏏) decides "connected"; the sample link's own state (Wishes' hidden row) says why
+    // it does not answer over it
+    if (ctx.connection ? !ctx.connection.connected : !link?.midi) return "Not connected: connect the DN2 (⏏ above).";
+    const info = document.getElementById("devInfo")?.textContent || "";
+    return `The DN2 is connected, but Wishes' sample link does not answer${info ? `: ${info}` : ""}. The +Drive library needs Wishes running on the DN2 (as its OS or as a Multitone guest).`;
+  }
+  function drawCrumb() {
+    upBtn.disabled = here < 0;
+    const top = el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); go(-1); } }, "+DRIVE");
+    crumb.replaceChildren(here < 0 ? el("b", {}, "+DRIVE") : top,
+      ...(here < 0 ? [] : chain(here).flatMap((g) => [" / ", g === here ? el("b", {}, libName(g)) : el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); go(g); } }, libName(g))])),
+      target !== (here < 0 ? null : here) ? ` · Send → ${target == null ? "+DRIVE" : libName(target)}` : "");
+  }
+  function render() {
+    if (lib && here >= 0 && !lib.folders[here] && !lib.rows.some((e) => under(e.folder, here))) here = -1;   // gone: the top
+    drawCrumb();
+    if (!lib) { shownIds = []; tbody.replaceChildren(el("tr", {}, el("td", {}), el("td", { class: "note", colspan: "2" }, linkWhy() || "Reading the +Drive library…"))); return; }
+    const count = new Map(); lib.rows.forEach((e) => count.set(e.folder, (count.get(e.folder) || 0) + 1));
+    const known = [...new Set([...lib.folders.map((n, f) => (n ? f : -1)).filter((f) => f >= 0), ...count.keys()])];
+    const kids = (p) => known.filter((f) => parentOf(f) === p)
+      .sort((a, b) => (a < 2 || b < 2 ? a - b : libName(a).localeCompare(libName(b), undefined, { numeric: true })));
+    const rows = [], ids = [];
+    // a sample's row: its tick, a click selects it (the same selection as everywhere: the User, 2026-11-27)
+    const sampleRow = (e, f, depth) => {
+      ids.push(e.k);
+      return el("tr", { "data-slot": `f${f}`, class: dsel.chosen.has(e.k) ? "sel" : null, onclick: (ev) => dsel.rowClick(ev, e.k) },
+        el("td", {}, dsel.box(e.k)),
+        el("td", { style: `padding-left:${pad(depth)}`, title: `entry ${e.k}` }, e.name),
+        el("td", { class: "num note" }, bytesText(2 * e.frames)));
+    };
+    const samplesIn = (f) => lib.rows.filter((e) => e.folder === f).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    const walk = (p, depth) => {
+      for (const f of kids(p)) {
+        const held = lib.rows.filter((e) => under(e.folder, f)), open = opened.has(f);
+        const subs = known.filter((g) => g !== f && under(g, f)).length;
+        const what = [held.length ? `${held.length}` : "", subs ? `${subs} folder${subs > 1 ? "s" : ""}` : ""].filter(Boolean).join(", ") || "empty";
+        const key = `f${f}`, can = held.length || (f >= 2 && (ctx.link()?.dev?.proto ?? 0) >= 6);   // (folders 0-1: the instrument's own)
+        if (can) ids.push(key);
+        // ▸ opens it, its name picks where Send goes, a click elsewhere selects it (all it holds), a double-click goes in
+        rows.push(el("tr", { class: "folder" + (f === target ? " here" : "") + (dsel.chosen.has(key) ? " sel" : ""), "data-slot": key, title: "Double-click to go in",
+          onclick: (ev) => {
+            if (ev.detail > 1) return;
+            if (ev.target.closest(".lname")) { pickTarget(f); return; }
+            if (ev.target.closest(".tw")) { if (open) opened.delete(f); else opened.add(f); render(); return; }
+            if (can) dsel.rowClick(ev, key);
+          },
+          ondblclick: (ev) => { if (!ev.target.closest("input")) go(f); } },
+          el("td", {}, can && dsel.box(key)),
+          el("td", { style: `padding-left:${pad(depth)}`, title: pathOf(f) }, el("span", { class: "tw" }, open ? "▾" : "▸"),
+            el("b", { class: "lname", title: "Send goes here" }, libName(f)), el("span", { class: "note" }, ` ${what}`)),
+          el("td", { class: "num note" }, held.length ? bytesText(held.reduce((a, e) => a + 2 * e.frames, 0)) : "")));
+        if (open) {
+          walk(f, depth + 1);
+          samplesIn(f).forEach((e) => rows.push(sampleRow(e, f, depth + 1)));
+        }
+      }
+    };
+    walk(here, 0);
+    if (here >= 0) samplesIn(here).forEach((e) => rows.push(sampleRow(e, here, 0)));
+    if (!known.length) rows.push(el("tr", {}, el("td", {}), el("td", { class: "note", colspan: "2" }, "The +Drive library is empty.")));
+    shownIds = ids;
+    dsel.sync();                                       // the head's all / some / none follows the rows shown
+    tbody.replaceChildren(...rows);
+  }
+  /** delete the ticked IDS (entry numbers, "f<N>" folders with all they hold), after one confirmation; folders go
+   *  once empty, the deepest first (the instrument refuses a folder that still holds one: lib.c smp_lib_folder_drop;
+   *  v0.35+ for folders). As Wishes' sample page did */
+  async function delLib(ids) {
+    const link = ctx.link();
+    if (!lib || linkWhy()) return;
+    const want = new Set(ids), picked = ids.filter((x) => typeof x === "string").map((x) => +x.slice(1));
+    const rows = lib.rows.filter((e) => want.has(e.k) || picked.some((f) => under(e.folder, f)));
+    const proto = link.dev.proto ?? 0;
+    const folders = proto >= 6 ? [...new Set(picked.flatMap((f) => lib.folders.map((_, g) => g).filter((g) => g >= 2 && under(g, f))))]
+      .sort((a, b) => chain(b).length - chain(a).length) : [];
+    if (!rows.length && !folders.length) return;
+    const what = [rows.length ? `${rows.length} sample${rows.length > 1 ? "s" : ""}` : "", folders.length ? `${folders.length} folder${folders.length > 1 ? "s" : ""}` : ""].filter(Boolean).join(" and ");
+    if (!(await ask([`Delete ${what} from the +Drive library?`, "This cannot be undone. Project slots already loaded from them keep their copies."]))) return;
+    let gone = 0;
+    await ctx.job(`Deleting ${what} from the +Drive`, async () => {
+      for (const e of rows) { st.set(`Deleting ${gone + 1} of ${rows.length}: ${e.name}`); await link.call(LIB.DELETE, [e.k & 255, e.k >> 8], 10000); gone++; }
+      for (const f of folders) await link.call(LIB.DROP, [f], 10000, 1).catch(() => null);
+    });
+    dsel.clear();
+    await read();
+    st.set(`${gone} of ${rows.length} sample${rows.length === 1 ? "" : "s"} deleted${folders.length ? ", their folders removed" : ""}.`, gone === rows.length ? "ok" : "warn");
+  }
+  async function read() {
+    const link = ctx.link(), why = linkWhy();
+    if (why) { st.set(why, "warn"); lib = null; render(); return; }
+    await ctx.job("Reading the +Drive library", async () => {
+      ctx.progress(0, 0);
+      lib = await readLibrary(link, (d, n) => ctx.progress(d, n));
+      const free = lib.room != null ? ` · ${bytesText(Math.max(0, lib.room - lib.used))} free` : "";
+      st.set(`${lib.rows.length} of ${lib.cap.toLocaleString()} samples in ${lib.folders.filter(Boolean).length} folders${free}.`, "ok");
+    }).catch((e) => st.set(errorText(e), "bad")).finally(() => ctx.progress(null));
+    render(); panes?.sync();
+  }
+
+  const right = el("div", { class: "pane device" },
+    el("div", { class: "pane-head oneline" }, dsel.head, upBtn, el("span", { class: "where" }, crumb), again, dsel.btn),
+    el("div", { class: "pane-body" }, el("table", {}, tbody)));
+
+  // ---- sending (stage 2): each sample read, then BEGIN / WRITE / END into its folder; folders made level by level
+  //      (FOLDER_IN) under the folder Send goes to; a whole folder keeps its own name (the User: "keeping at least
+  //      the top level directory"); six levels at most on the instrument (deeper files go into the sixth) ----
+  let sending = false, stopWanted = false;
+  const stopBtn = el("button", { class: "quiet", hidden: true, onclick: () => { stopWanted = true; stopBtn.disabled = true; } }, "Stop");
+  async function readAudio(buf) {
+    const D = dn2(), m = String.fromCharCode(...new Uint8Array(buf, 0, Math.min(12, buf.byteLength)));
+    if (m.startsWith("RIFF") && m.slice(8) === "WAVE") return D.readWav(buf);
+    if (m.startsWith("FORM") && /AIF[FC]/.test(m.slice(8))) return D.readAiff(buf);
+    const ac = new OfflineAudioContext(1, 1, DSP_RATE);
+    let ab;
+    try { ab = await ac.decodeAudioData(buf); } catch (_) { throw new Error("this browser cannot decode it"); }
+    const n = ab.length, out = new Float32Array(n);
+    for (let c = 0; c < ab.numberOfChannels; c++) { const x = ab.getChannelData(c); for (let i = 0; i < n; i++) out[i] += x[i] / ab.numberOfChannels; }
+    return { frames: out, rate: ab.sampleRate, cues: [] };
+  }
+  const folderBytes = (s) => [...String(s).toUpperCase()].map((ch) => ch.charCodeAt(0)).filter((c) => c >= 32 && c < 127).slice(0, FOLDER_MAX);
+  /** JOBS [{rel: "Drums/808/kick.wav" (the path kept under the folder Send goes to), bytes: () => Promise<ArrayBuffer>}] */
+  async function send(jobs) {
+    const link = ctx.link(), why = linkWhy(), D = dn2();
+    if (why) { st.set(why, "warn"); return; }
+    if (!D) { st.set("Wishes' sample code is not on this page: nothing sent.", "bad"); return; }
+    if (!lib) { st.set("Read the +Drive library first (↻).", "warn"); return; }
+    if (!jobs.length) { st.set("No audio files in what was dropped.", "warn"); return; }
+    const into = target;                                   // fixed for this send
+    const nested = (link.dev.proto ?? 0) >= 7;
+    const call = (cmd, payload, timeout, tries) => link.call(cmd, payload, timeout, tries);
+    const made = new Map();                                // "parent/level" -> folder index
+    let swept = false;
+    async function dropEmptyFolders() {                    // the library full of folders: empty ones go, deepest first
+      let freed = 0, again = true;
+      while (again) {
+        again = false;
+        for (let f = (lib.nf || 64) - 1; f >= 2; f--) if (await call(LIB.DROP, [f], 10000, 1).catch(() => null)) { freed++; again = true; }
+      }
+      return freed;
+    }
+    async function folderFor(levels) {
+      let at = into == null ? -1 : into, key = String(at);
+      for (const lv of levels) {
+        key += "/" + lv;
+        if (!made.has(key)) {
+          const make = () => call(LIB.FOLDER_IN, [at < 0 ? 0xFF : at, ...folderBytes(lv)], 10000);
+          const p = (await make().catch(async (e) => {
+            if (/refused/.test(e.message) && !swept) { swept = true; if (await dropEmptyFolders()) return make(); }
+            throw new Error(/refused/.test(e.message) ? `folder ${lv}: the +Drive library has no room for another folder (${lib.nf || 64} at most, every level counts)` : e.message);
+          })).payload;
+          if (p[0] === 0xFF) throw new Error(`folder ${lv}: refused (${lib.nf || 64} folders at most)`);
+          made.set(key, p[0]);
+        }
+        at = made.get(key);
+      }
+      return at < 0 ? (await call(LIB.FOLDER, folderBytes("INCOMING"))).payload[0] : at;
+    }
+    sending = true; stopWanted = false; stopBtn.hidden = false; stopBtn.disabled = false; panes?.sync();
+    let ok = 0, bad = 0;
+    const total = jobs.length;
+    try {
+      await ctx.job(`Sending ${total} sample${total === 1 ? "" : "s"} to the +Drive`, async () => {
+        for (const [n, j] of jobs.entries()) {
+          if (stopWanted) break;
+          const parts = j.rel.split("/"), file = parts.pop();
+          const long = file.replace(/\.[^.]*$/, "").slice(0, LONG_MAX);
+          st.set(`Sending ${n + 1} of ${total}: ${j.rel}`);
+          ctx.progress(n, total);
+          try {
+            const w = await readAudio(await j.bytes());
+            if (!w.frames.length) throw new Error("no audio in it");
+            const levels = D.folderLevels(parts.join("/"));
+            const f = nested ? await folderFor(levels)
+              : (await call(LIB.FOLDER, folderBytes(levels.join("/") || (into != null ? libName(into) : "INCOMING")))).payload[0];
+            if (f === 0xFF) throw new Error("the folder was refused");
+            const data = D.libSample({ frames: w.frames });
+            await call(LIB.BEGIN, D.libBegin(w.frames.length, f, w.rate, long), 10000);
+            for (let o = 0; o < data.length; o += 512) {
+              await call(LIB.WRITE, [...D.le32(o), ...data.subarray(o, Math.min(o + 512, data.length))], 5000, 1);
+              if ((o & 0xFFFF) === 0) { st.set(`Sending ${n + 1} of ${total}: ${j.rel} (${Math.floor(100 * o / data.length)} %)`); ctx.progress(n + o / data.length, total); }
+            }
+            await call(LIB.END, D.le32(D.adler(data)), 20000, 1);
+            ok++;
+          } catch (e) {
+            bad++;
+            st.set(`${j.rel}: ${errorText(e)}`, "bad");
+            if (/library has no room|no answer/.test(errorText(e))) throw e;   // nothing after it would land either
+          }
+        }
+      });
+    } finally {
+      sending = false; stopBtn.hidden = true; ctx.progress(null);
+      await read();
+      if (into != null) chain(into).forEach((g) => opened.add(g));
+      render(); panes?.sync();
+      st.set(`${ok} of ${total} sent${bad ? `, ${bad} failed (named above in the log of this line)` : ""}${stopWanted ? ", stopped" : ""}.`, bad ? "warn" : "ok");
+    }
+  }
+  /** the left pane's NAMES -> jobs, each kept below its base (a whole folder keeps its name) */
+  const localJobs = (names) => local.units(names).map(({ name, base }) => ({ rel: base ? name.slice(base.length + 1) : name, bytes: async () => (await local.read(name)).buffer }));
+  /** a desktop drop's ENTRIES -> jobs (a dropped folder keeps its name and its tree) */
+  async function entryJobs(entries) {
+    const out = [];
+    const take = (n) => AUDIO.some((x) => n.toLowerCase().endsWith(x)) && !n.startsWith(".");
+    async function walk(entry, path) {
+      if (entry.isFile) {
+        if (take(entry.name)) out.push({ rel: path ? `${path}/${entry.name}` : entry.name, bytes: async () => (await new Promise((res, rej) => entry.file(res, rej))).arrayBuffer() });
+      } else if (entry.isDirectory) {
+        const rd = entry.createReader(), sub = path ? `${path}/${entry.name}` : entry.name;
+        for (;;) { const batch = await new Promise((res, rej) => rd.readEntries(res, rej)); if (!batch.length) break; for (const e of batch) await walk(e, sub); }
+      }
+    }
+    for (const e of entries) await walk(e, "");
+    return out.sort((a, b) => a.rel.localeCompare(b.rel, undefined, { numeric: true }));
+  }
+  panes = twoPanes({
+    left: { node: local.node, dragType: DRAG.local },
+    right: { node: right, dragType: DRAG.device },
+    toRight: {
+      ready: () => (sending ? "Sending…" : !local.chosenFiles().length ? "Tick samples or folders on the left" : linkWhy() || (!lib ? "Read the +Drive library first (↻)" : "")),
+      run: () => send(localJobs(local.chosenFiles().map((f) => f.name))),
+      drop: async ({ items, entries, row }) => {
+        if (sending) return;
+        if (row?.dataset.slot?.startsWith("f")) pickTarget(+row.dataset.slot.slice(1));
+        if (Array.isArray(items) && items.length) send(localJobs(items));
+        else if (entries?.length) send(await entryJobs(entries));
+      },
+    },
+    toLeft: { ready: () => "Samples come back from the DN2 through Backup", run: () => {}, drop: () => {} },
+  });
+  render();
+  panes.node.classList.add("half");                   // the computer | the DN2, half each (the User, 2026-11-27)
+  panel.append(el("section", {}, el("div", { class: "row" }, st.node, stopBtn), panes.node));   // (the sub-tab names it)
+  // the sample link connects by itself when the DN2 does (the page's connection): read the library once it is up,
+  // forget it when the link goes (a JS check a second, no traffic on the port)
+  let wasUp = false;
+  setInterval(() => {
+    const up = !!ctx.link()?.dev, shown = !panel.closest("[hidden]");
+    if (up && !wasUp && shown) { wasUp = true; read(); }
+    else if (!up) { wasUp = false; if (lib) { lib = null; panes?.sync(); } if (shown) render(); }   // the line follows the link
+  }, 1000);
+  return { read };
+}

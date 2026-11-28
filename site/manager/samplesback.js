@@ -24,7 +24,8 @@ const POOL_KEYS = ["project", "flags", "listFlags", "copy", "sector", "sectors",
 const le32 = (b, i) => (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0;
 const put32 = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
 const f32 = (b, i) => new DataView(b.buffer, b.byteOffset + i, 4).getFloat32(0, true);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// the page's worker timers when MultitoneFw is loaded (a hidden tab keeps pace), else the plain ones
+const sleep = (ms) => new Promise((r) => (globalThis.MultitoneFw?.timers ? globalThis.MultitoneFw.timers().setTimeout(r, ms) : setTimeout(r, ms)));
 
 const CRC = (() => {
   const t = new Uint32Array(256);
@@ -140,7 +141,7 @@ async function listAndSamples(link, info, prefix, say, seen = null) {
     samples.push({ ...s, file });
     if (seen && seen.has(s.addr)) continue;
     seen?.add(s.addr);
-    say(`project ${info.project}: ${s.name}`);
+    say(`Samples, project ${info.project}: ${s.name}`);
     files.push({ path: `${prefix}${file}`, bytes: wavBytes(await imageFrames(link, s, info.poolDdr), s.fmt, s.rate) });
   }
   files.push({ path: `${prefix}pool.json`, bytes: new TextEncoder().encode(JSON.stringify({ project: info.project, info, samples }, null, 1)) });
@@ -158,23 +159,30 @@ export async function projectSamples(link, slot, say = () => {}) {
 
 /** Every project's own list and its samples, and the library's samples (as the page read the library), for a full
  *  backup: {files, missing} */
-export async function allSamples(link, say = () => {}) {
+export async function allSamples(link, say = () => {}, progress = () => {}, stopped = () => false) {
   const missing = readbackMissing(link);
   if (missing) return { files: [], missing };
   const files = [], notes = [], seen = new Set();
+  // counted (the User, 2026-11-28: the bar stood at 100 % through this phase): the 128 projects, then the library's samples
+  const libRows = link.dev?.lib?.rows || [];
+  const total = 128 + libRows.length;
   for (let p = 0; p < 128; p++) {
+    if (stopped()) { notes.push("stopped: the rest of the samples left out"); return { files, missing: notes.join("; ") }; }
+    progress(p, total);
     const info = await poolInfo(link, p);
     if (!(info.flags & 2) || !info.sectors) continue;
     files.push(...await listAndSamples(link, info, `wishes/projects/${pad3(p + 1)}/`, say, seen));
   }
   const rows = link.dev?.lib?.rows;
   if (!rows) notes.push("the library was not read (Connect above): its samples left out");
-  for (const e of rows || []) {
+  for (const [i, e] of (rows || []).entries()) {
+    if (stopped()) { notes.push("stopped: the rest of the library's samples left out"); break; }
+    progress(128 + i, total);
     const r = await call(link, LIB_ENTRY, [e.k & 255, e.k >> 8]);
     if (r.length !== 66) throw new Error(`ENTRY ${e.k}: a reply of ${r.length} bytes`);
     const x = r.subarray(2), start = le32(x, 0), frames = le32(x, 4), fmt = x[12], sum = le32(x, 16);
     const n = frames * (fmt === FMT_I16 ? 2 : 4);
-    say(`library: ${e.name}`);
+    say(`Samples, +Drive library: ${e.name} (${i + 1} of ${rows.length})`);
     const data = (await readSectors(link, start, Math.ceil(n / 512))).slice(0, n);
     if (adler32(data) !== sum) throw new Error(`library sample ${e.k}: the frames read back do not match its check`);
     files.push({ path: `wishes/library/${String(e.k).padStart(5, "0")} ${safeName(e.name)}.wav`, bytes: wavBytes(data, fmt, f32(x, 8)) });

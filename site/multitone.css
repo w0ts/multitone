@@ -5,3 +5,6 @@
    mode) and the few things that are only Multitone's. */
 :root { --accent: #67d0ca; --accent-text-l: #247570; --accent-text-d: #67d0ca; }
 nav.site { gap: var(--sp-3); }
+
+/* the installer's steps: an empty status tag takes no room */
+.steps .tag:empty { display: none; }

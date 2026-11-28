@@ -35,7 +35,15 @@ const LOCAL = `${P} .pane.local`, DEVICE = `${P} .pane.device`;
 const arrows = `[...document.querySelectorAll('${P} .arrows .arrow')].map((b) => b.dataset.dir + ':' + (b.disabled ? 'off' : 'on')).join(' ')`;
 const opfs = (body) => `(async () => { const d = await (await navigator.storage.getDirectory()).getDirectoryHandle("dn2-test", { create: true }); ${body} })()`;
 const fileText = (name) => opfs(`try { return await (await (await d.getFileHandle(${JSON.stringify(name)})).getFile()).text(); } catch (_) { return null; }`);
-const written = (slot) => `(() => { const o = window.fakeDnx.store.get('preset/A/${slot}'); return o ? o.name + '|' + new TextDecoder().decode(o.bytes) : null; })()`;
+// (the fake's presets are stored-form: 31 header bytes, then the text)
+const written = (slot) => `(() => { const o = window.fakeDnx.store.get('preset/A/${slot}'); return o ? o.name + '|' + new TextDecoder().decode(o.bytes.subarray(31)) : null; })()`;
+// a preset saved by ← is Transfer's zip: read back with the page's own soundfile.js -> the stored preset's text
+const savedText = (name) => opfs(`try {
+  const raw = new Uint8Array(await (await (await d.getFileHandle(${JSON.stringify(name)})).getFile()).arrayBuffer());
+  const { readSoundFile } = await import(new URL("manager/soundfile.js", location.href).href);
+  const f = await readSoundFile(${JSON.stringify(name)}, raw);
+  return new TextDecoder().decode(f.stored.subarray(31));
+} catch (_) { return null; }`);
 // answer every confirmation of the page's dialog with Continue, while COND is false
 async function confirmUntil(b, cond, ms = 8000) {
   const end = Date.now() + ms;
@@ -50,7 +58,7 @@ async function confirmUntil(b, cond, ms = 8000) {
 const drop = (sel, data, files = []) => `(() => {
   const dt = new DataTransfer();
   for (const [t, v] of Object.entries(${JSON.stringify(data)})) dt.setData(t, v);
-  for (const f of ${JSON.stringify(files)}) dt.items.add(new File([f.text], f.name));
+  for (const f of ${JSON.stringify(files)}) { const h = new Uint8Array(31); h[29] = 1; dt.items.add(new File([h, f.text], f.name)); }
   document.querySelector(${JSON.stringify(sel)}).dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
 })()`;
 // the page's one job at a time: wait until no job is running (the machines are read after each listing)
@@ -64,7 +72,8 @@ try {
   await b.inject(PICKER);
   await b.navigate(url);
   await b.evaluate(opfs(`for (const [n, t] of [["LEAD 1.dn2pst", "local LEAD 1"], ["PAD.dn2pst", "local PAD"], ["notes.txt", "x"]]) {
-    const w = await (await d.getFileHandle(n, { create: true })).createWritable(); await w.write(t); await w.close(); } return true;`));
+    const h = new Uint8Array(31); h[29] = 1;
+    const w = await (await d.getFileHandle(n, { create: true })).createWritable(); await w.write(n.endsWith(".dn2pst") ? new Blob([h, t]) : t); await w.close(); } return true;`));
   await b.click(".mtab[data-panel=presets]");
 
   const panes = await b.waitFor(`!!document.querySelector('${LOCAL}') && !!document.querySelector('${DEVICE}') && document.querySelectorAll('${P} .arrows .arrow').length === 2`, 8000);
@@ -77,7 +86,7 @@ try {
 
   await b.click(`${LOCAL} button[aria-label="Open a folder"]`);
   const listed = await b.waitFor(`document.querySelectorAll('${LOCAL} tbody tr').length === 2`, 4000);
-  check("the folder lists its .dn2pst files only, with sizes", listed && await b.evaluate(`[...document.querySelectorAll('${LOCAL} tbody tr')].map((r) => r.innerText.replace(/\\s+/g, ' ').trim()).join(';') === 'LEAD 1 12 B;PAD 9 B'`),
+  check("the folder lists its .dn2pst files only, with sizes", listed && await b.evaluate(`[...document.querySelectorAll('${LOCAL} tbody tr')].map((r) => r.innerText.replace(/\\s+/g, ' ').trim()).join(';') === 'LEAD 1 43 B;PAD 40 B'`),
     await b.evaluate(`[...document.querySelectorAll('${LOCAL} tbody tr')].map((r) => r.innerText.replace(/\\s+/g, ' ').trim()).join(';')`));
   check("a folder, nothing ticked: → and ← are off", (await b.evaluate(arrows)) === "right:off left:off", await b.evaluate(arrows));
 
@@ -90,15 +99,15 @@ try {
   const sent = await confirmUntil(b, `window.fakeDnx.writes.length === 2 && !document.getElementById('mgrDlg').open`);
   const into = [await b.evaluate(written(3)), await b.evaluate(written(5))];
   check("→ writes the ticked files into the empty slots A003 and A005, in order", sent && into[0] === "LEAD 1|local LEAD 1" && into[1] === "PAD|local PAD", JSON.stringify(into));
-  check("→ asks one confirmation a file", (await b.evaluate("window.fakeDnx.confirms.length")) === 2, await b.evaluate("window.fakeDnx.confirms.length"));
+  check("→ asks once for the batch, no question a file (empty slots only)", (await b.evaluate("window.fakeDnx.confirms.length")) === 0, await b.evaluate("window.fakeDnx.confirms.length"));
   check("the DN2 pane shows them after →", await b.waitFor(`document.querySelector('${DEVICE} tr[data-slot="3"]').innerText.includes('LEAD 1')`, 4000));
 
   await b.click(`${DEVICE} tr[data-slot="1"] input[type=checkbox]`);
   check("a DN2 preset ticked: ← on", (await b.evaluate(arrows)).endsWith("left:on"), await b.evaluate(arrows));
   await idle(b);
   await b.click(`${P} .arrows .arrow[data-dir=left]`);
-  const saved = await b.waitFor(fileText("A001 KICK.dn2pst"), 4000);
-  check("← saves A001 as 'A001 KICK.dn2pst' in the folder", saved === "fake preset KICK", saved);
+  const saved = await b.waitFor(savedText("A001 KICK.dn2pst"), 4000);
+  check("← saves A001 as 'A001 KICK.dn2pst' in the folder", saved === "fake preset KICK", saved);   // (Transfer's zip, read back)
   check("the folder pane lists it", await b.waitFor(`document.querySelectorAll('${LOCAL} tbody tr').length === 3`, 4000));
 
   // drops
@@ -120,7 +129,7 @@ try {
   await sleep(300);
   await idle(b);
   await b.evaluate(drop(LOCAL, { [DT]: JSON.stringify([2]) }));
-  const dragged = await b.waitFor(fileText("A002 BASS.dn2pst"), 4000);
+  const dragged = await b.waitFor(savedText("A002 BASS.dn2pst"), 4000);
   check("a DN2 row dropped on the folder pane saves 'A002 BASS.dn2pst'", dragged === "fake preset BASS", dragged);
 
   // the folder comes back after a reload

@@ -149,7 +149,33 @@ try {
   })()`);
   check("installer API: the host's stock file is checked at mount, the state reported; no cleared build: blocked, build() refuses",
     api.api && api.seen.includes('blocked:false') && api.seen.includes('stock:false') && api.build === false, JSON.stringify(api));
-  check("installer: the recovery route is linked", await b.evaluate("!!document.querySelector('a[href=\"https://github.com/w0ts/dn2-wishes/blob/main/docs/flashing.md\"]')"));
+  check("installer: the recovery route is linked", await b.evaluate("!!document.querySelector('a[href=\"https://github.com/w0ts/dn2-wishes/blob/main/docs/guides/process/flashing.md\"]')"));
+  // a picked file is remembered only when it is the right one; Forget drops what is shown (the User, 2026-11-27)
+  const kept = await b.evaluate(`(async () => {
+    const pick = async (el, bytes, name) => { const dt = new DataTransfer(); dt.items.add(new File([bytes], name));
+      const f = el.querySelector('[data-r=file]'); f.files = dt.files; f.dispatchEvent(new Event('change')); await new Promise((r) => setTimeout(r, 300)); };
+    const d = document.createElement('div'); document.querySelector('main').append(d);
+    MultitoneInstall.mount(d, { flasherEl: document.createElement('div'), cleared: [] });
+    await pick(d, new Uint8Array([1, 2, 3]), 'wrong.syx');
+    const shown = d.querySelector('[data-r=sname]').textContent, forget = !d.querySelector('[data-r=forget]').hidden;
+    d.querySelector('[data-r=forget]').click();
+    const after = d.querySelector('[data-r=sname]').textContent;
+    const d2 = document.createElement('div'); document.querySelector('main').append(d2);
+    MultitoneInstall.mount(d2, { flasherEl: document.createElement('div'), cleared: [] });
+    await new Promise((r) => setTimeout(r, 300));
+    return { shown, forget, after, again: d2.querySelector('[data-r=sname]').textContent };
+  })()`);
+  check("installer: a wrong file is not remembered; Forget clears the pick",
+    kept.shown === "wrong.syx" && kept.forget && kept.after === "not chosen" && kept.again === "not chosen", JSON.stringify(kept));
+  // the transfer timers run in a worker (a hidden tab keeps pace): they fire, in order, and a cleared one never fires
+  const tm = await b.evaluate(`(async () => {
+    const T = MultitoneFw.timers(), got = [];
+    T.setTimeout(() => got.push('b'), 30); T.setTimeout(() => got.push('a'), 5);
+    const c = T.setTimeout(() => got.push('cleared'), 10); T.clearTimeout(c);
+    await new Promise((r) => setTimeout(r, 120));
+    return { got: got.join(','), worker: T.setTimeout.toString().indexOf('postMessage') >= 0 };
+  })()`);
+  check("worker timers: fire in order, a cleared one never fires", tm.got === "a,b" && tm.worker, JSON.stringify(tm));
 
   // the manager's mount API, on the same page (its modules from the site's root by base)
   await b.evaluate(`new Promise((res) => { const s = document.createElement('script'); s.src = 'multitone-fw.js'; s.onload = res; document.head.append(s); })`);

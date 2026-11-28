@@ -47,23 +47,30 @@
     const emit = () => { const s = { connected: !!S.input, input: S.input, output: S.output, access: S.access }; S.listeners.forEach((f) => { try { f(s); } catch (_) { /* a listener's own fault */ } }); };
     const paint = () => { btn.setAttribute("aria-pressed", String(!!S.input)); btn.setAttribute("aria-label", S.input ? "Disconnect" : "Connect"); };
 
-    /** the Digitone II pairs: an input and the output of the same name */
+    /** every port pair (an input and the output of the same name), the Digitone II ones first: the list shows them all
+     *  (the User, 2026-11-27: "it does not open/list ports"); connecting by itself takes only a Digitone or the port
+     *  picked before (pick() below) */
     function pairs() {
       if (!S.access) return [];
-      const outs = [...S.access.outputs.values()].filter((p) => match.test(p.name || "") && p.state !== "disconnected");
-      return [...S.access.inputs.values()].filter((p) => match.test(p.name || "") && p.state !== "disconnected")
-        .map((input) => ({ input, output: outs.find((o) => o.name === input.name) })).filter((p) => p.output);
+      const live = (m) => [...m.values()].filter((p) => p.state !== "disconnected");
+      const outs = live(S.access.outputs);
+      const all = live(S.access.inputs).map((input) => ({ input, output: outs.find((o) => o.name === input.name) })).filter((p) => p.output);
+      const dn = (p) => (match.test(p.input.name || "") ? 0 : 1);
+      return all.sort((a, b) => dn(a) - dn(b) || String(a.input.name).localeCompare(String(b.input.name)));
     }
     function fillChoice(list) {
       box.hidden = false;                       // always shown (the User, 2026-11-26: an empty popover looked dead)
-      if (!list.length) { sel.innerHTML = '<option value="">no Digitone II found</option>'; sel.disabled = true; return null; }
-      sel.disabled = list.length < 2;
-      sel.innerHTML = list.map((p, i) => `<option value="${i}">${String(p.input.name).replace(/[<&]/g, "")}</option>`).join("");
+      if (!list.length) { sel.innerHTML = '<option value="">no MIDI port found</option>'; sel.disabled = true; return null; }
+      sel.disabled = false;
+      sel.innerHTML = list.map((p, i) => `<option value="${i}">${String(p.input.name).replace(/[<&]/g, "")}${match.test(p.input.name || "") ? "" : " (not a Digitone II)"}</option>`).join("");
       let want = null;
       try { want = win.localStorage.getItem(portKey); } catch (_) { want = null; }
-      const k = Math.max(0, list.findIndex((p) => p.input.id === want));
-      sel.value = String(k);
-      return list[k] || null;
+      // the port picked before; else the first Digitone II; else none (another device is never taken by itself)
+      let k = list.findIndex((p) => p.input.id === want);
+      if (k < 0) k = list.findIndex((p) => match.test(p.input.name || ""));
+      if (S.input) { const cur = list.findIndex((p) => p.input === S.input); if (cur >= 0) k = cur; }
+      sel.value = String(Math.max(0, k));
+      return k >= 0 ? list[k] : null;
     }
     let attaching = null;          // one attach at a time: opening a port fires a statechange (Chrome), which must not start another
     function attach() {
@@ -104,6 +111,14 @@
     const auto = el.querySelector(".mc-auto input");
     auto.checked = S.auto;
     auto.addEventListener("change", () => { setAuto(auto.checked); if (auto.checked) connect(); });
+    // opening the settings lists the ports even when nothing is connected (the User, 2026-11-28: "it list nothing"):
+    // the click allows the browser's MIDI prompt; until it was asked, the list said nothing at all
+    sel.innerHTML = '<option value="">reading the ports…</option>';
+    el.querySelector(".mc-pop").addEventListener("toggle", async (ev) => {
+      if (ev.newState !== "open") return;
+      try { await access(); } catch (_) { sel.innerHTML = '<option value="">MIDI refused by the browser</option>'; sel.disabled = true; return; }
+      fillChoice(pairs());
+    });
     sel.addEventListener("change", async () => {
       const p = pairs()[+sel.value];
       if (!p) return;

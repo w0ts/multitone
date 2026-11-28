@@ -5,6 +5,7 @@ import { el, section, download, pickFile, bytesText, statusLine } from "./ui.js"
 import { allSamples } from "./samplesback.js";
 
 const LIB_KIND = { soundbanks: "preset", kits: "kit" };
+const KIND_LABEL = { projects: "Projects", soundbanks: "Presets", kits: "Kits" };
 
 /** "/soundbanks/A/12" -> {bank: "A", index: 12} */
 function bankSlot(source) {
@@ -15,7 +16,6 @@ function bankSlot(source) {
 
 export function mountBackup(panel, ctx) {
   const st = statusLine();
-  const prog = el("progress", { value: 0, max: 1 });
   const kinds = { projects: true, soundbanks: true, kits: true, samples: true };
   const boxes = Object.keys(kinds).map((k) => {
     const box = el("input", { type: "checkbox", checked: true, onchange: (e) => { kinds[k] = e.target.checked; } });
@@ -30,10 +30,11 @@ export function mountBackup(panel, ctx) {
     const { backup, failed } = await ctx.dnx.backupDevice(device, {
       kinds: stockKinds,
       shouldStop: () => stop,
-      onProgress: (p) => { prog.max = p.total || 1; prog.value = p.done; st.set(`${p.kind}: ${p.name} (${p.done}/${p.total}, ${bytesText(p.bytes)})`); },
+      // the manager's one bar (the top), counted per phase: first the DN2's files, then the Wishes samples
+      onProgress: (p) => { ctx.progress(p.done, p.total || 1); st.set(`${KIND_LABEL[p.kind] || p.kind}: ${p.name} (${p.done} of ${p.total}, ${bytesText(p.bytes)})`); },
     });
     let extras = { files: [], missing: "" };
-    if (kinds.samples) extras = await allSamples(ctx.link(), (t) => st.set(t));
+    if (kinds.samples) extras = await allSamples(ctx.link(), (t) => st.set(t), (d, t) => ctx.progress(d, t), () => stop);
     const { name, bytes } = await ctx.dnx.packWithExtras(backup, extras.files);
     download(name, bytes, "application/zip");
     const notes = [
@@ -92,7 +93,7 @@ export function mountBackup(panel, ctx) {
       el("div", { class: "row" },
         el("button", { onclick: full }, "Back up now"),
         el("button", { class: "quiet", onclick: () => { stop = true; } }, "Stop")),
-      prog, st.node),
+      st.node),
     section("Restore",
       el("div", { class: "row" }, el("button", { class: "quiet", onclick: open }, "Open a backup…"), el("button", { onclick: restore }, "Restore ticked")),
       el("div", { class: "scrollbox", style: "max-height:max(320px, calc(100vh - 240px))" },

@@ -8,7 +8,7 @@ import { el } from "./ui.js";
 /**
  * twoPanes({left, right, toRight, toLeft}) -> {node, sync()}
  *   left, right  {node, dragType}: the pane's element and the drag data type its rows carry
- *   toRight      {run(), ready() -> "" | why not, drop({items, files, row})}: → and drops on the right pane
+ *   toRight      {run(), ready() -> "" | why not, drop({items, files, entries, row})}: → and drops on the right pane
  *                (items: the left rows' drag data; files: the desktop's files; row: the right row dropped on, or null)
  *   toLeft       {run(), ready() -> "" | why not, drop({items})}: ← and drops on the left pane
  * sync() sets the arrows' states again (call it after anything ready() reads changes).
@@ -47,7 +47,9 @@ export function twoPanes({ left, right, toRight, toLeft }) {
       const raw = ev.dataTransfer.getData(types[0]);
       let items = null;
       try { items = raw ? JSON.parse(raw) : null; } catch (_) { items = null; }
-      onDrop({ items, files: [...(ev.dataTransfer.files || [])], row: ev.target.closest?.("tr[data-slot]") || null });
+      // the dropped files' entries too (a folder from the desktop keeps its tree): read now, the list ends with the event
+      const entries = [...(ev.dataTransfer.items || [])].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
+      onDrop({ items, files: [...(ev.dataTransfer.files || [])], entries, row: ev.target.closest?.("tr[data-slot]") || null });
     });
   }
   dropZone(right, [left.dragType, "Files"], (d) => toRight.drop(d));

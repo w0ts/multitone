@@ -56,7 +56,8 @@ try {
   const order = await b.evaluate("[...document.querySelector('.mbar').children].map((c) => c.className || c.tagName).join(' | ')");
   check("one row: the connection and the (?) left, the tabs on the right", /^mconn mcon \| quiet mhelp \| spacer \| mtabs$/.test(order), order);
   check("no Connect button, no port selects shown", await b.evaluate("!document.querySelector('#connectBtn')?.offsetParent && !document.querySelector('#outSel')?.offsetParent"));
-  check("one Digitone II: its port shown, no choice", await b.evaluate("!document.querySelector('.mc-ports').hidden && document.querySelector('.mc-ports select').disabled"));
+  // the list always opens, every port pair listed, the Digitone II first (the User, 2026-11-27: "it does not open/list ports")
+  check("one Digitone II: its port shown, the list open to choose", await b.evaluate("!document.querySelector('.mc-ports').hidden && !document.querySelector('.mc-ports select').disabled && /Digitone/.test(document.querySelector('.mc-ports select').options[0]?.textContent || '')"));
 
   await load({ perm: "granted", pairs: [] });
   check("no port yet: waiting, not connected", await b.waitFor(`!(${pressed}) && document.querySelector('.mc-state').textContent === 'waiting'`, 3000));

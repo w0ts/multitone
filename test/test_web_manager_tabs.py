@@ -14,7 +14,7 @@ import pytest
 
 from test.web_site import ROOT, build_site, run_check, served
 
-TABS = ("firmware", "projects", "presets", "kits", "samples", "backup")
+TABS = ("firmware", "projects", "presets", "kits", "samples", "backup", "system")
 
 
 @pytest.fixture(scope="module")

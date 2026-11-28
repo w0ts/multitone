@@ -52,6 +52,21 @@ export function askText(question, value = "", maxLength = 15) {
   });
 }
 
+/** Edit a preset's name and tags (the User, 2026-11-27): TITLE, NAME, TAGS (names ticked), ALL (every tag name) ->
+ *  {name, tags} or null on Cancel */
+export function editDialog(title, name, tags, all) {
+  const input = el("input", { type: "text", value: name, maxlength: 15, style: "width:100%;text-transform:uppercase" });
+  const boxes = all.map((t) => { const b = el("input", { type: "checkbox", value: t }); b.checked = tags.includes(t); return b; });
+  const grid = el("div", { class: "taggrid" }, ...boxes.map((b) => el("label", {}, b, " ", b.value.toLowerCase())));
+  const dlg = document.getElementById("mgrDlg");
+  document.getElementById("mgrDlgBody").replaceChildren(el("p", {}, el("b", {}, title)), el("p", { class: "note" }, "Name"), input, el("p", { class: "note" }, "Tags"), grid);
+  return new Promise((resolve) => {
+    dlg.addEventListener("close", () => resolve(dlg.returnValue === "yes" ? { name: input.value, tags: boxes.filter((b) => b.checked).map((b) => b.value) } : null), { once: true });
+    dlg.showModal();
+    input.focus();
+  });
+}
+
 /** Pick one local file; resolves {name, bytes} or null. */
 export function pickFile(accept) {
   const input = el("input", { type: "file", accept, hidden: true });
@@ -73,6 +88,7 @@ export function bytesText(n) {
 }
 
 /** A status line: state.set("text", "ok" | "bad" | "warn" | ""). */
+/** a tab's status line (the progress bar is the manager's own: ctx.progress) */
 export function statusLine() {
   const p = el("p", { class: "note" });
   return { node: p, set(text, kind = "") { p.textContent = text; p.className = `note ${kind}`; } };
@@ -97,6 +113,28 @@ export function folderIcon() {
   return t.content.firstChild;
 }
 
+const ICONS = {
+  download: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M2.5 13.5h11" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  rename: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 13l.6-2.6L10.8 3.2a1.1 1.1 0 0 1 1.6 0l.4.4a1.1 1.1 0 0 1 0 1.6L5.6 12.4 3 13z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>',
+  lock: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="3.5" y="7" width="9" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>',
+  upload: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 11V3M4.5 6.5 8 3l3.5 3.5M2.5 13.5h11" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  withsamples: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M6 2v7M3 6l3 3 3-3M1.5 13.5h7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M13 3v7.2" fill="none" stroke="currentColor" stroke-width="1.3"/><ellipse cx="11.6" cy="10.6" rx="1.6" ry="1.2" fill="currentColor"/><path d="M13 3l2 .8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
+};
+/** an icon by name (download, withsamples, upload, rename, lock), as an element */
+export function icon(name) {
+  const t = document.createElement("template");
+  t.innerHTML = ICONS[name];
+  return t.content.firstChild;
+}
+/** the lock shown on a write-protected item (the User, 2026-11-27: "an icon lock for the locked items") */
+export function lockMark() {
+  return el("span", { class: "lockmark", title: "Write-protected on the DN2: it cannot be deleted or replaced", "aria-label": "write-protected" }, icon("lock"));
+}
+/** a button that is an icon (the User, 2026-11-27: "use icons for the buttons"): its label for screen readers and the tooltip */
+export function iconButton(name, label, onclick) {
+  return el("button", { class: "quiet sm", "aria-label": label, title: label, onclick }, icon(name));
+}
+
 /** a delete button: the icon alone, its label for screen readers and the tooltip (the User, 2026-11-26) */
 export function deleteButton(onclick, label = "Delete") {
   return el("button", { class: "quiet sm", "aria-label": label, title: label, onclick }, trashIcon());
@@ -112,31 +150,52 @@ export function multiSelect(label, act, label2 = null, act2 = null) {
   let last = null, order = () => [], refresh = () => {};
   const count = el("span", {}, " 0");
   const btn = el("button", { class: "quiet", disabled: true, "aria-label": label, title: label, onclick: () => act([...chosen]) }, trashIcon(), count);
-  const btn2 = label2 ? el("button", { class: "quiet", disabled: true, onclick: () => act2([...chosen]) }, `${label2} (0)`) : null;
+  // the second action (a download) is an icon with the count too (the User, 2026-11-27: "use icons for the buttons")
+  const count2 = el("span", {}, " 0");
+  const btn2 = label2 ? el("button", { class: "quiet", disabled: true, "aria-label": label2, title: label2, onclick: () => act2([...chosen]) }, icon("download"), count2) : null;
   const all = el("button", { class: "quiet" }, "Select all"), none = el("button", { class: "quiet" }, "Select none");
+  // one tick box for all of them (the User, 2026-11-27: "select one, none, some, all"): ticked = all, half = some;
+  // a click ticks all, or none when all are
+  const head = el("input", { type: "checkbox", "aria-label": "Select all or none", title: "All / none" });
+  head.addEventListener("click", () => {
+    const ids = order();
+    if (ids.length && ids.every((i) => chosen.has(i))) chosen.clear(); else ids.forEach((i) => chosen.add(i));
+    last = null; refresh(); sync();
+  });
   const sync = () => {
     btn.disabled = !chosen.size;
     count.textContent = ` ${chosen.size}`;
-    if (btn2) { btn2.disabled = !chosen.size; btn2.textContent = `${label2} (${chosen.size})`; }
+    if (btn2) { btn2.disabled = !chosen.size; count2.textContent = ` ${chosen.size}`; }
     none.disabled = !chosen.size;
+    const ids = order(), n = ids.filter((i) => chosen.has(i)).length;
+    head.checked = n > 0 && n === ids.length; head.indeterminate = n > 0 && n < ids.length; head.disabled = !ids.length;
     api.onchange?.();
   };
   all.onclick = () => { order().forEach((i) => chosen.add(i)); last = null; refresh(); sync(); };
   none.onclick = () => { chosen.clear(); last = null; refresh(); sync(); };
+  /** tick (ON) or untick ID; with SHIFT, the range from the last one clicked too */
+  function set(id, on, shift) {
+    const ids = order();
+    if (shift && last !== null && ids.includes(last) && ids.includes(id)) {
+      const a = ids.indexOf(last), b = ids.indexOf(id);
+      for (const k of ids.slice(Math.min(a, b), Math.max(a, b) + 1)) { if (on) chosen.add(k); else chosen.delete(k); }
+    } else if (on) chosen.add(id); else chosen.delete(id);
+    last = id;
+  }
   const box = (id) => el("input", {
     type: "checkbox", "aria-label": "select", checked: chosen.has(id) || undefined,
-    onclick: (ev) => {
-      const on = ev.target.checked, ids = order();
-      if (ev.shiftKey && last !== null && ids.includes(last) && ids.includes(id)) {
-        const a = ids.indexOf(last), b = ids.indexOf(id);
-        for (const k of ids.slice(Math.min(a, b), Math.max(a, b) + 1)) { if (on) chosen.add(k); else chosen.delete(k); }
-        refresh();
-      } else if (on) chosen.add(id); else chosen.delete(id);
-      last = id; sync();
-    },
+    onclick: (ev) => { set(id, ev.target.checked, ev.shiftKey); if (ev.shiftKey) refresh(); sync(); },
   });
+  /** a click on ID's row (the User, 2026-11-27: "clicking a row should select it"): toggles it, shift: the range.
+   *  Clicks on the row's own controls (tick box, buttons, links, fields) are theirs */
+  const rowClick = (ev, id) => {
+    if (ev.target.closest("input,button,a,select,textarea,.tw")) return;
+    set(id, !chosen.has(id), ev.shiftKey); refresh(); sync();
+  };
   const api = {
-    chosen, btn, btn2, all, none, box, sync,
+    chosen, btn, btn2, all, none, head, box, rowClick, sync,
+    /** tick or untick IDS together (a folder's files) */
+    setMany(ids, on) { for (const i of ids) { if (on) chosen.add(i); else chosen.delete(i); } last = null; refresh(); sync(); },
     onchange: null,          // () => void, called after every change of the ticks (a two-pane browser's arrows)
     clear() { chosen.clear(); last = null; sync(); },
     bind(o, r) { order = o; refresh = r; sync(); },

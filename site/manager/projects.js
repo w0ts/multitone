@@ -1,7 +1,7 @@
 // Projects tab: the 128 project slots on the +Drive. Download a project alone, or with its samples (a .wishesprj.zip:
 // the .dn2prj and wishes/: its list and its samples, read back over Wishes' sample link 8, samplesback.js); upload
 // one into a slot (its samples' list put back when the file carries it); delete one.
-import { el, section, download, pickFile, ask, askText, bytesText, statusLine, errorText, multiSelect, deleteButton } from "./ui.js";
+import { el, section, ask, bytesText, statusLine, errorText, multiSelect, lockMark } from "./ui.js";
 import { projectSamples, readbackMissing } from "./samplesback.js";
 import { localPane, safeFileName } from "./localdir.js";
 import { twoPanes } from "./twopanes.js";
@@ -16,10 +16,11 @@ export function mountProjects(panel, ctx) {
   let projects = [];
   // the computer's folder on the left (the two-pane browser, as Presets and Kits; the User, 2026-11-26)
   let panes = null;
-  const local = localPane({ key: "projects", ext: ".dn2prj", dragType: DRAG.local, onChange: () => panes?.sync?.(), say: (t, k) => st.set(t, k) });
-  const sel = multiSelect("Delete selected", () => deleteMany(), "Download selected", () => downloadMany());   // several at once (the User, 2026-11-26)
+  const local = localPane({ key: "projects", ext: [".dn2prj", ".wishesprj.zip"], dragType: DRAG.local, tree: true, onChange: () => panes?.sync?.(), say: (t, k) => st.set(t, k) });
+  const sel = multiSelect("Delete selected", () => deleteMany());   // several at once (the User, 2026-11-26); ← saves them
 
-  const reload = () => ctx.job("Reading the project slots", async () => {
+  const reload = () => { ctx.progress(0, 0); return reloadJob().finally(() => ctx.progress(null)); };
+  const reloadJob = () => ctx.job("Reading the project slots", async () => {
     const device = await ctx.getDevice();
     projects = (await ctx.dnx.listProjects(device)).filter((p) => p.name.trim() !== "");
     render();
@@ -31,80 +32,36 @@ export function mountProjects(panel, ctx) {
     tbody.replaceChildren(...Array.from({ length: SLOTS }, (_, i) => {
       const slot = i + 1;
       const p = bySlot.get(slot);
-      return el("tr", { "data-slot": slot, draggable: p ? "true" : null, ondragstart: p ? (ev) => dragRow(ev, p) : null },
+      return el("tr", { "data-slot": slot, class: p && sel.chosen.has(slot) ? "sel" : null, draggable: p ? "true" : null, ondragstart: p ? (ev) => dragRow(ev, p) : null,
+        onclick: p ? (ev) => sel.rowClick(ev, slot) : null },
         el("td", {}, p && sel.box(slot)),
         el("td", { class: "slot" }, String(slot).padStart(3, "0")),
-        el("td", {}, p ? p.name : el("span", { class: "note" }, "empty")),
-        el("td", {},
-          p && el("button", { class: "quiet sm", onclick: () => downloadOne(p, false) }, "Download"), " ",
-          p && el("button", { class: "quiet sm", disabled: !!readbackMissing(ctx.link()), title: readbackMissing(ctx.link()) || null,
-            onclick: () => downloadOne(p, true) }, "Download with samples"), " ",
-          !p && el("button", { class: "quiet sm", onclick: () => uploadInto(slot, p) }, "Upload…"), " ",
-          p && deleteButton(() => deleteOne(p))));
+        el("td", {}, p && p.writable === false && lockMark(), p ? p.name : el("span", { class: "note" }, "empty")),
+        el("td", { class: "acts" }));             // nothing to rename here; ←, → and the toolbar's trash do the rest
     }));
+    sel.sync();
     panes?.sync?.();
   }
 
-  const downloadOne = (p, samples) => ctx.job(`Downloading ${p.name}`, async () => {
-    const device = await ctx.getDevice();
-    const file = await ctx.dnx.downloadProject(device, p, (b, t) => st.set(`${p.name}: ${bytesText(b)}${t ? ` of ${bytesText(t)}` : ""}`));
-    if (!samples) { download(file.name, file.bytes); return; }
-    const extras = await projectSamples(ctx.link(), p.index, (t) => st.set(t));
-    if (extras.missing) throw new Error(extras.missing);
-    const { zip } = await import("./zipout.js");
-    download(file.name.replace(/\.dn2prj$/, ".wishesprj.zip"), await zip([{ path: file.name, bytes: file.bytes }, ...extras.files]));
-  });
 
-  const uploadInto = (slot, current) => ctx.job(`Uploading into slot ${slot}`, async () => {
-    const f = await pickFile(".dn2prj,.wishesprj.zip");
-    if (!f) return;
-    const { unpackProject } = await import("./zipout.js");
-    const { project, samples } = await unpackProject(f);
-    const name = await askText(`Name of the project in slot ${slot} (up to 15 characters, upper case).`, project.name.replace(/\.[^.]+$/, "").replace(/^\d+ /, "").slice(0, 15));
-    if (name === null) return;
-    const device = await ctx.getDevice();
-    const r = await ctx.dnx.uploadProject(device, project.name, project.bytes, slot, name, {
-      overwrite: !!current, onStatus: (t) => st.set(t),
-    });
-    if (samples.some((s) => s.path === "wishes/list.bin")) {
-      // the samples' list back (POOL PUT): its own yes, as every write
-      if (!ctx.dnx.isWriteEnabled()) throw new Error("writing is off: the samples' list was not put back");
-      if (await ask([`Put the samples' list back into project ${slot}?`])) {
-        const { restoreProjectSamples } = await import("./samplesback.js");
-        await restoreProjectSamples(ctx.link(), slot, samples, (t) => st.set(t));
-      }
-    }
-    st.set(`Slot ${slot}: ${r?.verified === false ? "written, NOT verified" : "written and read back"}.`, r?.verified === false ? "warn" : "ok");
-    await reloadQuiet();
-  });
 
-  // a zip of the ticked projects (.dn2prj each), named after their slots (the User, 2026-11-26)
-  const downloadMany = () => ctx.job(`Downloading ${sel.chosen.size} projects`, async () => {
-    const device = await ctx.getDevice();
-    const list = projects.filter((p) => sel.chosen.has(p.index));
-    const files = [];
-    for (const p of list) {
-      const file = await ctx.dnx.downloadProject(device, p, (b, t) => st.set(`${p.name}: ${bytesText(b)}${t ? ` of ${bytesText(t)}` : ""}`));
-      files.push({ path: file.name, bytes: file.bytes });
-    }
-    const slot = (p) => String(p.index).padStart(3, "0"), a = slot(list[0]), b = slot(list[list.length - 1]);
-    const { zip } = await import("./zipout.js");
-    download(`Projects ${a === b ? a : `${a}-${b}`}.zip`, await zip(files), "application/zip");
-  });
+  // write-protected projects (the lock) are named and left, the rest go (as presets and kits)
   const deleteMany = () => ctx.job(`Deleting ${sel.chosen.size} projects`, async () => {
     const device = await ctx.getDevice();
-    const list = projects.filter((p) => sel.chosen.has(p.index));
+    const ticked = projects.filter((p) => sel.chosen.has(p.index));
+    const locked = ticked.filter((p) => p.writable === false), list = ticked.filter((p) => p.writable !== false);
+    if (locked.length) {
+      const names = locked.map((p) => `${pad(p.index)} ${p.name}`);
+      if (!list.length) { st.set(`Write-protected on the DN2: it refuses to delete ${names.length === 1 ? "it" : "them"}. ${names.join(", ")}.`, "warn"); return; }
+      if (!(await ask([`${locked.length} of the ${ticked.length} ticked projects are write-protected on the DN2 and stay:`, ...names, `Delete the other ${list.length}?`]))) return;
+    }
     if (await ctx.dnx.deleteProjects(device, list)) { sel.clear(); await reloadQuiet(); }
-  });
-  const deleteOne = (p) => ctx.job(`Deleting ${p.name}`, async () => {
-    const device = await ctx.getDevice();
-    if (await ctx.dnx.deleteProject(device, p)) await reloadQuiet();
   });
 
   // ---- the two panes --------------------------------------------------------------------------
   const pad = (n) => String(n).padStart(3, "0");
   const empties = (from = 1) => Array.from({ length: SLOTS }, (_, i) => i + 1).filter((s) => s >= from && !projects.some((p) => p.index === s));
-  const nameOf = (file) => file.split("/").pop().replace(/\.[^.]+$/, "").replace(/^\d{1,3} /, "").toUpperCase().slice(0, 15);
+  const nameOf = (file) => file.split("/").pop().replace(/\.wishesprj\.zip$|\.[^.]+$/i, "").replace(/^\d{1,3} /, "").toUpperCase().slice(0, 15);
   function dragRow(ev, p) {
     const ids = sel.chosen.has(p.index) ? [...sel.chosen] : [p.index];
     ev.dataTransfer.setData(DRAG.device, JSON.stringify(ids));
@@ -126,11 +83,19 @@ export function mountProjects(panel, ctx) {
     let sent = 0;
     try {
       for (const [i, f] of files.entries()) {
-        const r = await ctx.dnx.uploadProject(device, f.name, f.bytes, slots[i], nameOf(f.name), { overwrite: false, onStatus: (t) => st.set(t) });
+        ctx.progress(i, files.length);
+        // a .wishesprj.zip (← with samples): the project, then its samples' list put back (its own yes)
+        const { unpackProject } = await import("./zipout.js");
+        const { project, samples } = await unpackProject(f);
+        const r = await ctx.dnx.uploadProject(device, project.name, project.bytes, slots[i], nameOf(f.name), { overwrite: false, onStatus: (t) => st.set(t) });
         if (r?.cancelled) break;
         sent++;
+        if (samples.some((x) => x.path === "wishes/list.bin") && (await ask([`Put the samples' list back into project ${slots[i]}?`]))) {
+          const { restoreProjectSamples } = await import("./samplesback.js");
+          await restoreProjectSamples(ctx.link(), slots[i], samples, (t) => st.set(t));
+        }
       }
-    } finally { await reloadQuiet(); }
+    } finally { ctx.progress(null); await reloadQuiet(); }
     st.set(`${sent} of ${files.length} written.`, sent < files.length ? "warn" : "ok");
   });
   async function sendLocal(names, from = 1) {
@@ -145,8 +110,8 @@ export function mountProjects(panel, ctx) {
     const count = Array.isArray(items) ? items.length : files.length;
     if (row && count === 1 && projects.some((p) => p.index === from)) { st.set(`Slot ${pad(from)} is not empty.`, "warn"); return; }
     if (Array.isArray(items)) return sendLocal(items, from);
-    const wanted = files.filter((f) => /\.dn2prj$/i.test(f.name));
-    if (!wanted.length) { st.set("No .dn2prj file in the drop.", "warn"); return; }
+    const wanted = files.filter((f) => /\.dn2prj$|\.wishesprj\.zip$/i.test(f.name));
+    if (!wanted.length) { st.set("No .dn2prj or .wishesprj.zip file in the drop.", "warn"); return; }
     let read;
     try { read = await Promise.all(wanted.map(async (f) => ({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) }))); }
     catch (e) { st.set(errorText(e), "bad"); return; }
@@ -160,12 +125,21 @@ export function mountProjects(panel, ctx) {
     for (const x of named) if (await local.exists(x.file)) there.push(x.file);
     if (there.length && !(await ask([`Replace ${there.length} file${there.length === 1 ? "" : "s"} in ${local.folder().name}:`, ...there]))) return;
     const device = await ctx.getDevice();
+    const samples = withSamples.checked;
+    if (samples && readbackMissing(ctx.link())) throw new Error(`with samples: ${readbackMissing(ctx.link())}`);
     try {
-      for (const { p, file } of named) {
-        const f = await ctx.dnx.downloadProject(device, p, (b, t) => st.set(`${p.name}: ${bytesText(b)}${t ? ` of ${bytesText(t)}` : ""}`));
-        await local.write(file, f.bytes);
+      for (const [i, { p, file }] of named.entries()) {
+        const f = await ctx.dnx.downloadProject(device, p, (b, t) => {
+          st.set(`${p.name}: ${bytesText(b)}${t ? ` of ${bytesText(t)}` : ""}`);
+          ctx.progress(i + (t ? b / t : 0), named.length);
+        });
+        if (!samples) { await local.write(file, f.bytes); continue; }
+        const extras = await projectSamples(ctx.link(), p.index, (t) => st.set(t));
+        if (extras.missing) throw new Error(extras.missing);
+        const { zip } = await import("./zipout.js");
+        await local.write(file.replace(/\.dn2prj$/, ".wishesprj.zip"), await zip([{ path: f.name, bytes: f.bytes }, ...extras.files]));
       }
-    } finally { await local.refresh(); }
+    } finally { ctx.progress(null); await local.refresh(); }
     st.set(`${named.length} saved to ${local.folder().name}.`, "ok");
   });
 
@@ -176,9 +150,13 @@ export function mountProjects(panel, ctx) {
     } catch (e) { st.set(errorText(e), "bad"); }
   }
 
-  const tools = el("div", { class: "pane-head" }, el("button", { onclick: reload }, "Read the slots"), sel.all, sel.none, sel.btn2, sel.btn);
+  // the same toolbar as every pane: all / some / none, ↻, then the trash; "with samples" makes ← save each project with
+  // its Wishes samples (a .wishesprj.zip; it needs Wishes' sample link 8)
+  const withSamples = el("input", { type: "checkbox" });
+  const withBox = el("label", { class: "note", title: "← saves each project with its Wishes samples, as a .wishesprj.zip" }, withSamples, " with samples");
+  const tools = el("div", { class: "pane-head oneline" }, sel.head, el("button", { class: "quiet", title: "Read the slots again", "aria-label": "Read the slots again", onclick: reload }, "↻"), withBox, el("span", { class: "spacer" }), sel.btn);
   const list = el("div", { class: "pane-body" },
-    el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Slot"), el("th", {}, "Name"), el("th", {}, ""))), tbody));
+    el("table", { class: "oneline" }, el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Slot"), el("th", {}, "Name"), el("th", {}, ""))), tbody));
   panes = twoPanes({
     left: { node: local.node, dragType: DRAG.local },
     right: { node: el("div", { class: "pane device" }, tools, list), dragType: DRAG.device },

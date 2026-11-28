@@ -22,7 +22,7 @@ const args = process.argv.slice(2);
 const url = args[0];
 const hang = args.includes("--hang") ? args[args.indexOf("--hang") + 1] : null;
 const withDnx = args.includes("--dnx");
-const TABS = ["projects", "presets", "kits", "backup", "samples", "firmware"];
+const TABS = ["projects", "presets", "kits", "backup", "samples", "firmware", "system"];
 const DNX_TABS = ["projects", "presets", "kits", "backup"];
 const KEY = "multitone.manager.tab";
 
@@ -53,8 +53,8 @@ try {
     return h.querySelector('h1').textContent.trim() + ' | ' + [...h.querySelectorAll('nav.site a')].map((a) => a.getAttribute('href')).join(' '); })()`);
   check("the header: w0ts / Multitone, About, Installer, Manager and Protocol, GitHub",
     /^w0ts \/ Multitone.* \| about\.html installer\.html manager\.html protocol\.html https:\/\/github\.com\/w0ts\/multitone$/.test(head), head);   // (switcher.js adds its project list to the h1)
-  check("tab order: Firmwares first, then Projects, Presets, Kits, Samples, Backup",
-    (await b.evaluate("[...document.querySelectorAll('.mtab')].map((t) => t.dataset.panel).join(',')")) === "firmware,projects,presets,kits,samples,backup");
+  check("tab order: Firmwares first, then Projects, Presets, Kits, Samples, Backup, System",
+    (await b.evaluate("[...document.querySelectorAll('.mtab')].map((t) => t.dataset.panel).join(',')")) === "firmware,projects,presets,kits,samples,backup,system");
   for (const name of TABS) {
     await b.click(`.mtab[data-panel=${name}]`);
     const ok = await b.waitFor(`(${visible}) === 'p-${name}' && document.querySelector('.mtab[aria-selected=true]')?.dataset.panel === '${name}'`, 2000);

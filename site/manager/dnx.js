@@ -10,11 +10,16 @@ import { openBackup } from "./dnx/web/src/dnxopen.js";
 import { readProjectFile } from "./dnx/web/src/project.js";
 import { backupDevice as coreBackup } from "@noiseandmatter/dnx-core/device/backup.js";
 import { writeProjectToDrive, projectPath } from "@noiseandmatter/dnx-core/device/driveproject.js";
-import { listLibraryBank, readLibraryObject, slotPath, BANK_SIZE } from "@noiseandmatter/dnx-core/device/library.js";
+import { listLibraryBank, readLibraryObject, slotPath, bankPath, objectInStoredBody, BANK_SIZE } from "@noiseandmatter/dnx-core/device/library.js";
+import { decodeProjectImage } from "@noiseandmatter/dnx-core/project/dn2codec.js";
+import { SOUND_NAME_OFFSET, SOUND_NAME_SIZE } from "@noiseandmatter/dnx-core/project/soundmap.js";
+import { normaliseName } from "@noiseandmatter/dnx-core/librarian/rename.js";
+import { readStoredFile } from "@noiseandmatter/dnx-core/device/storagesession.js";
+import { readFormOption } from "@noiseandmatter/dnx-core/device/storagewrite.js";
 import { safeWriteFile, describeFileWrite } from "@noiseandmatter/dnx-core/device/safewrite.js";
 import { renamePresetOnDrive } from "@noiseandmatter/dnx-core/device/renamepreset.js";
-import { TAG_NAMES, decodeTags } from "@noiseandmatter/dnx-core/project/tags.js";
-import { deleteRequest } from "@noiseandmatter/dnx-core/device/storage.js";
+import { TAG_NAMES, decodeTags, encodeTags } from "@noiseandmatter/dnx-core/project/tags.js";
+import { deleteRequest, listRequest, wholeListing } from "@noiseandmatter/dnx-core/device/storage.js";
 import { IDS_FOR } from "@noiseandmatter/dnx-core/device/messageids.js";
 import { buildPayload } from "@noiseandmatter/dnx-core/project/write.js";
 import { projectName, writeProjectName } from "@noiseandmatter/dnx-core/project/dn2image.js";
@@ -43,8 +48,18 @@ export function connect(port, onStatus = () => {}) {
 // ---- projects ------------------------------------------------------------------------------
 
 /** The occupied project slots: [{index (1-based), name, allocated}]. */
-export function listProjects(device) {
-  return listDeviceProjects(device);
+export async function listProjects(device) {
+  const projects = await listDeviceProjects(device);
+  // DNX's project list drops the listing's permission mask; one more listing of /projects (one request, DNX's own
+  // request and parser) gives each slot's `writable`, for the lock icon (the User, 2026-11-27). A failure here only
+  // leaves the locks unknown
+  try {
+    const id = reserveMessageIds(IDS_FOR.oneMessage);
+    const reply = await device.api.request(listRequest(id, "/projects"), id, 5_000);
+    const byIndex = new Map(wholeListing(reply, "/projects").entries.filter((e) => e.kind === "file").map((e) => [e.index, e.writable]));
+    for (const p of projects) if (byIndex.has(p.index)) p.writable = byIndex.get(p.index);
+  } catch (_) { /* locks unknown */ }
+  return projects;
 }
 
 /** One slot as a .dn2prj file's bytes, and its name. */
@@ -114,17 +129,22 @@ export function listBank(device, kind, bank) {
   return listLibraryBank(device.api, kind, bank, { msgId: reserveMessageIds(IDS_FOR.wholeBank) });
 }
 
+/** a preset or kit in the STORED form (the 31-byte header, flag +29 = 1, its LZ4 chain): what the DN2's write takes
+ *  back and what Transfer's files carry. (It returned the decoded body before 2026-11-27: those files could not be
+ *  sent back; soundfile.js names them.) */
 export async function downloadObject(device, kind, bank, index) {
-  const r = await readLibraryObject(device.api, kind, bank, index, { msgId: reserveMessageIds(IDS_FOR.oneObject) });
-  return r.body;          // the stored file as the +Drive holds it: what an upload writes back
+  const path = slotPath(kind, bank, index);
+  const f = await readStoredFile(path, { transport: device.api, ...readFormOption(path), msgId: reserveMessageIds(IDS_FOR.oneObject) });
+  return f.bytes;
 }
 
 /** `slot` is the bank listing's entry for the target (a LibraryEntry); the write needs it as a storage Entry. */
-export function uploadObject(device, kind, bank, index, bytes, name, slot, onStatus) {
+/** CONFIRM (optional): a batch that asked once already passes its own (it writes into empty slots only) */
+export function uploadObject(device, kind, bank, index, bytes, name, slot, onStatus, confirm = confirmWrite) {
   const target = { ...slot, kind: "file" };
   return safeWriteFile({
     gate: requireWriteEnabled, transport: device.api, path: slotPath(kind, bank, index), name, bytes, target,
-    confirm: confirmWrite, overwrite: !!target?.occupied,
+    confirm: target?.occupied ? confirmWrite : confirm, overwrite: !!target?.occupied,
     onBackup: (b) => backupHook({ name: `before-${kind}-${bank}${index}.bin`, bytes: b.bytes }),
     msgId: reserveMessageIds(IDS_FOR.oneObject), verifyMsgId: reserveMessageIds(IDS_FOR.oneObject), onStatus,
   });
@@ -149,6 +169,85 @@ export function renamePreset(device, bank, index, typed, onStatus) {
     saveCopy: async (bytes, name) => { backupHook({ name, bytes }); return name; },
   };
   return renamePresetOnDrive({ host: renameHost, device, bank, index, name: typed, onStatus });
+}
+
+// ---- editing a preset: its name and its tags (the User, 2026-11-27: "can we edit presets (on both sides)? tags and
+//      names"). As DNX's rename (device/presetrename.ts): decode the stored file's chain, write the fields into the
+//      sound object, encode it under the same header, and check it decodes back to exactly that. The tags are the
+//      object's u32 at +8, big-endian (as presetInfo reads them); the device's pseudo entries (<SAVE>...) are kept ----
+const TAGS_AT = 8;
+const PSEUDO = encodeTags(TAG_NAMES.filter((t) => t.startsWith("<")));
+/** tag names -> their bits */
+export const encodeTagNames = (names) => encodeTags(names);
+/** the tag names a preset can carry (the pseudo entries left out) */
+export const presetTagNames = () => TAG_NAMES.filter((t) => !t.startsWith("<"));
+function presetBody(stored) {
+  if (!stored || stored.length <= 29 || stored[29] !== 1) throw new Error("not a stored-form preset (flag at +29 is not 1)");
+  const body = decodeProjectImage(stored).image;
+  if (body[0] === 0x44 && body[1] === 0x4e && body[2] === 0x31 && body[3] === 0x53) throw new Error("a Digitone 1 sound (DN1S): only Digitone II presets can be edited here");
+  const at = objectInStoredBody(body).prefix.length;
+  if (body[at] !== 0xbe || body[at + 1] !== 0xef || body[at + 2] !== 0xba || body[at + 3] !== 0xce) throw new Error("no sound object in this preset");
+  return { body, at };
+}
+const nameAt = (b, at) => { let s = ""; for (let i = 0; i < SOUND_NAME_SIZE; i++) { const c = b[at + SOUND_NAME_OFFSET + i]; if (!c) break; s += String.fromCharCode(c); } return s; };
+const tagsAt = (b, at) => ((b[at + TAGS_AT] << 24) | (b[at + TAGS_AT + 1] << 16) | (b[at + TAGS_AT + 2] << 8) | b[at + TAGS_AT + 3]) >>> 0;
+/** a stored preset's {name, tags: [names]} */
+export function presetFields(stored) {
+  const { body, at } = presetBody(stored);
+  return { name: nameAt(body, at), tags: tagNames(tagsAt(body, at)) };
+}
+/** STORED with EDIT {name?, tags?: [names]} -> {bytes, from, to, notes, changed} (throws rather than guess) */
+export function editPresetBytes(stored, edit) {
+  const { body, at } = presetBody(stored);
+  const from = { name: nameAt(body, at), bits: tagsAt(body, at) };
+  const to = { ...from };
+  let notes = [];
+  const edited = Uint8Array.from(body);
+  if (edit.name != null) {
+    const n = normaliseName(edit.name);
+    if (!n.name) throw new Error("a preset needs a name (an empty name reads as an empty slot)");
+    to.name = n.name; notes = n.notes;
+    const field = new Uint8Array(SOUND_NAME_SIZE);
+    for (let i = 0; i < to.name.length; i++) field[i] = to.name.charCodeAt(i);
+    edited.set(field, at + SOUND_NAME_OFFSET);
+  }
+  if (edit.tags != null) {
+    to.bits = ((from.bits & PSEUDO) | encodeTags(edit.tags.filter((t) => !t.startsWith("<")))) >>> 0;
+    edited.set([to.bits >>> 24 & 255, to.bits >>> 16 & 255, to.bits >>> 8 & 255, to.bits & 255], at + TAGS_AT);
+  }
+  const out = (bytes, changed) => ({ bytes, notes, changed, from: { name: from.name, tags: tagNames(from.bits) }, to: { name: to.name, tags: tagNames(to.bits) } });
+  if (to.name === from.name && to.bits === from.bits) return out(stored, false);
+  const bytes = buildPayload(stored, edited);
+  const back = decodeProjectImage(bytes).image;
+  if (back.length !== edited.length || back.some((b, i) => b !== edited[i])) throw new Error("the rebuilt preset does not decode to the edited one; nothing was written");
+  for (let i = 0; i < 31; i++) if (i !== 29 && bytes[i] !== stored[i]) throw new Error(`the rebuilt preset's header changed at +${i}; nothing was written`);
+  return out(bytes, true);
+}
+/** EDIT {name?, tags?} the preset in BANK/INDEX on the DN2: refused when write-protected; a copy first (the page's
+ *  backup hook), the write confirmed, then read back. -> {outcome: "written" | "unchanged" | "cancelled", verified, from, to, notes} */
+export async function editPreset(device, bank, index, edit, onStatus = () => {}) {
+  requireWriteEnabled();
+  const transport = device.api, path = slotPath("preset", bank, index);
+  const listId = reserveMessageIds(IDS_FOR.oneMessage);
+  const target = wholeListing(await transport.request(listRequest(listId, bankPath("preset", bank)), listId, 10_000), bankPath("preset", bank))
+    .entries.find((e) => e.kind === "file" && e.index === index);
+  if (!target || !target.occupied) throw new Error(`${path} is empty`);
+  if (target.writable === false) throw new Error(`${target.name} is write-protected on the DN2: it refuses changes`);
+  onStatus(`Reading ${target.name}…`);
+  const stored = await readStoredFile(path, { transport, ...readFormOption(path), msgId: reserveMessageIds(IDS_FOR.oneObject) });
+  const plan = editPresetBytes(stored.bytes, edit);
+  if (!plan.changed) return { outcome: "unchanged", verified: true, ...plan };
+  const result = await safeWriteFile({
+    gate: requireWriteEnabled, transport, path, name: plan.to.name, bytes: plan.bytes, target, overwrite: true,
+    onBackup: async (backup) => backupHook({ name: `before-edit ${bank}${String(index).padStart(3, "0")} ${target.name}.dn2pst`, bytes: backup.bytes }),
+    confirm: confirmWrite, msgId: reserveMessageIds(IDS_FOR.oneObject), verifyMsgId: reserveMessageIds(IDS_FOR.oneObject), skipVerify: true, onStatus,
+  });
+  if (result.cancelled) return { outcome: "cancelled", verified: false, ...plan };
+  onStatus("Reading it back…");
+  const back = await readStoredFile(path, { transport, ...readFormOption(path), msgId: reserveMessageIds(IDS_FOR.oneObject) });
+  const want = decodeProjectImage(plan.bytes).image, held = decodeProjectImage(back.bytes).image;
+  const verified = held.length === want.length && held.every((b, i) => b === want[i]);
+  return { outcome: "written", verified, ...plan };
 }
 
 // ---- backup ----------------------------------------------------------------------------------

@@ -13,7 +13,9 @@ export const setWriteEnabled = (on) => { writeOn = !!on; };
 export const isWriteEnabled = () => writeOn;
 export const describeFileWrite = (r) => [`Write ${r.name} to ${r.path}.`];
 
-const bytes = (text) => new TextEncoder().encode(text);
+// a preset as the DN2's write takes it, the STORED form: a 31-byte header with the stored flag (+29 = 1), then (here)
+// the text (the manager's soundfile.js refuses anything else, and wraps presets in Transfer's zip on ←)
+const bytes = (text) => { const t = new TextEncoder().encode(text), out = new Uint8Array(31 + t.length); out[29] = 1; out.set(t, 31); return out; };
 // slot "kind/bank/index" -> {name, bytes}; bank A of presets holds three
 const store = new Map([
   ["preset/A/1", { name: "KICK", bytes: bytes("fake preset KICK") }],
@@ -43,11 +45,12 @@ export async function downloadObject(_device, kind, bank, index) {
   return o.bytes;
 }
 
-export async function uploadObject(_device, kind, bank, index, data, name, slot) {
+export async function uploadObject(_device, kind, bank, index, data, name, slot, _onStatus, confirm) {
   if (!writeOn) throw new Error("writing is off");
   const lines = [`Write ${name} to /${kind}s/${bank}/${index}${slot?.occupied ? " (replacing it)" : ""}.`];
-  confirms.push(lines);
-  if (!(await confirmHook(lines))) return { cancelled: true, written: 0, verified: false };
+  // a batch that asked once passes its own CONFIRM (empty slots only); the per-file question is the fake's hook
+  if (!confirm) confirms.push(lines);
+  if (!(await (confirm || confirmHook)(lines))) return { cancelled: true, written: 0, verified: false };
   store.set(key(kind, bank, index), { name: name.toUpperCase(), bytes: Uint8Array.from(data) });
   writes.push({ kind, bank, index, name, size: data.length });
   return { cancelled: false, written: data.length, verified: true };
@@ -55,6 +58,9 @@ export async function uploadObject(_device, kind, bank, index, data, name, slot)
 
 export async function presetInfo() { return { machine: 1, tags: 0 }; }
 export const tagNames = () => [];
+export const presetTagNames = () => [];
+export const encodeTagNames = () => 0;
+export const presetFields = () => ({ name: "", tags: [] });
 
 export async function deleteObjects(_device, kind, bank, entries) {
   if (!(await confirmHook([`Delete ${entries.length} ${kind}s`]))) return 0;

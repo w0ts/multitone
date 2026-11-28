@@ -9,6 +9,9 @@ import { ask, download, errorText } from "./ui.js";
 import { mountProjects } from "./projects.js";
 import { mountLibrary } from "./library.js";
 import { mountBackup } from "./backup.js";
+import { mountSamples } from "./samples.js";
+import { mountPool } from "./pool.js";
+import { mountErase } from "./erase.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -20,7 +23,24 @@ export function start(opts = {}) {
   if (started) return;
   started = true;
   const state = $("mgrState");
-  const say = (text, kind = "") => { state.textContent = text; state.className = `note ${kind}`; };
+  // the top line shows errors and warnings only (the User, 2026-11-28: "remove these top messages ... only show
+  // errors"); anything else clears it (the progress bar says a job runs)
+  const say = (text, kind = "") => {
+    const shown = kind === "bad" || kind === "warn";
+    state.textContent = shown ? text : ""; state.className = `note ${shown ? kind : ""}`;
+  };
+  // the progress bar of every job on the port, in every tab (the User, 2026-11-27: "a progress bar ... on all manager
+  // screens that load from drive+"): moving while the amount is unknown, counted once a tab says how far it is
+  const bar = document.createElement("progress");
+  bar.className = "mprog"; bar.value = 0; bar.max = 1;   // always shown: an empty track when idle (the User, 2026-11-28)
+  state.after(bar);
+  // (at the top, under the status line, on every tab: the User, 2026-11-28: "progress bar was at the top. it was nice
+  // like that")
+  /** done, total (0: unknown: a moving bar); null: idle (an empty track) */
+  function progress(done, total = 0) {
+    if (done == null) { bar.max = 1; bar.value = 0; return; }
+    if (total > 0) { bar.max = total; bar.value = Math.min(done, total); } else bar.removeAttribute("value");
+  }
   const link = () => (opts.link ? opts.link() : window.WishesLink);
 
   // ---- DNX (scripts/build_dnx.sh), loaded beside the tabs: without it, Samples and Firmware still work ---
@@ -52,6 +72,7 @@ export function start(opts = {}) {
     if (busy()) { say(`Busy: ${running ?? "the firmware panel"}. Wait for it to finish.`, "warn"); return undefined; }
     running = label;
     say(`${label}…`);
+    progress(0, 0);
     try {
       const r = await fn();
       say(`${label}: done.`, "ok");
@@ -61,6 +82,7 @@ export function start(opts = {}) {
       return undefined;
     } finally {
       running = null;
+      progress(null);
     }
   }
 
@@ -75,7 +97,15 @@ export function start(opts = {}) {
   }
   $("connectBtn")?.addEventListener("click", () => { device?.close?.(); device = null; });   // (the host's sample link)
 
-  const ctx = { get dnx() { return dnx; }, job, getDevice, say, link };
+  const ctx = { get dnx() { return dnx; }, job, getDevice, say, link, progress, connection: opts.connection || null };
+
+  // ---- System (named Maintenance until 2026-11-28): the host's Diagnostics and Erase mod data move into their own tab
+  //      (the User, 2026-11-27: "this has nothing to do in samples"), handlers and all (they find their elements by id) ----
+  {
+    const maint = $("p-system");
+    // the pool's Memory panel too (the User, 2026-11-28: "memory should go to maintenance")
+    for (const id of ["bar", "diagBtn", "eraseBtn"]) { const sec = $(id)?.closest("section"); if (maint && sec) maint.append(sec); }
+  }
 
   // ---- filling a tab's panel the first time it is shown ----------------------------------------------
   const mounted = new Set();
@@ -90,6 +120,52 @@ export function start(opts = {}) {
     const panel = $(`p-${name}`);
     if (!panel || mounted.has(name)) return;
     if (name === "firmware") { mounted.add(name); mountFirmware(); return; }
+    // System shows the Firmwares panel's status block: the panel is built when System is opened first too
+    if (name === "system") {
+      mounted.add(name);
+      if (!mounted.has("firmware")) fill("firmware");
+      mountErase(panel, ctx).refresh();              // the erase tools (erase.js), under the status block
+      return;
+    }
+    // Samples (the User, 2026-11-27): the +Drive library is the two-pane tree (manager/samples.js; no DNX: Wishes'
+    // sample link); the host's own sample part stays below it for the project pool alone (SAMP 1-122, its memory,
+    // transfers and diagnostics): its "+Drive library" mode is taken out, so nothing shows twice
+    if (name === "samples") {
+      mounted.add(name);
+      // two sub-tabs (the User, 2026-11-27: "can they be tabs?"): the +Drive library (the two-pane tree) and the project
+      // pool (the host's own part in its project-slot mode: its panes, its memory and its transfers)
+      const tabLib = $("tabLib"), tabProj = $("tabProj");
+      if (tabLib && tabProj) { tabProj.click(); tabLib.closest(".tabs").hidden = true; }
+      const lib = document.createElement("div"), pool = document.createElement("div");
+      // the project pool: the native two-pane view (pool.js); the host's own part behind "classic view" until the
+      // native one sends (stage 2)
+      const native = document.createElement("div"), classic = document.createElement("div");
+      classic.hidden = true;
+      for (const id of ["xfer", "queue"]) { const sec = id === "xfer" ? $(id) : $(id)?.closest("section"); if (sec) classic.append(sec); }
+      pool.append(native, classic);
+      const subs = [["lib", "+Drive library", lib], ["pool", "Project pool (SAMP 1–122)", pool]];
+      const nav = document.createElement("nav");
+      nav.className = "subtabs";
+      const showSub = (k) => {
+        for (const [n, , node] of subs) node.hidden = n !== k;
+        for (const a of nav.children) a.setAttribute("aria-selected", String(a.dataset.sub === k));
+        try { localStorage.setItem("multitone.samples.sub", k); } catch (_) { /* none */ }
+        requestAnimationFrame(fit);
+      };
+      for (const [n, label] of subs) {
+        const a = document.createElement("a");
+        a.dataset.sub = n; a.textContent = label; a.setAttribute("role", "tab");
+        a.onclick = () => showSub(n);
+        nav.append(a);
+      }
+      panel.prepend(nav, lib, pool);
+      mountSamples(lib, ctx);
+      mountPool(native, ctx, { classic: () => { classic.hidden = !classic.hidden; requestAnimationFrame(fit); } });
+      let first = "lib";
+      try { first = localStorage.getItem("multitone.samples.sub") || "lib"; } catch (_) { /* none */ }
+      showSub(subs.some(([n]) => n === first) ? first : "lib");
+      return;
+    }
     if (!dnxMounts[name]) return;
     mounted.add(name);
     const m = await dnxReady;
@@ -103,7 +179,23 @@ export function start(opts = {}) {
     }
     dnxMounts[name](panel);
   }
-  document.addEventListener("manager-tab", (e) => { fill(e.detail); });
+  // the lists use the window's full height (the User, 2026-11-27): each shown two-pane browser ends at the window's
+  // bottom (narrow windows stack the panes instead: CSS)
+  function fit() {
+    if (window.matchMedia("(max-width: 860px)").matches) return;
+    for (const p of document.querySelectorAll(".mpanel:not([hidden]) .panes")) {
+      // whatever the page shows under the lists (a note, the box's padding, the page's foot) stays in view too: the
+      // lists end that far above the window's bottom (the User, 2026-11-27: "the bottom is cropped")
+      // what the tab shows under the lists, measured inside the tab (the page's own height also counts the window's
+      // empty space on a short page: the lists then shrank, 2026-11-28)
+      const r = p.getBoundingClientRect(), panel = p.closest(".mpanel").getBoundingClientRect();
+      const below = Math.max(0, panel.bottom - r.bottom) + 24;
+      p.style.height = `${Math.max(320, Math.floor(window.innerHeight - r.top - below))}px`;
+    }
+  }
+  window.addEventListener("resize", fit);
+  document.addEventListener("manager-tab", (e) => { fill(e.detail); setTimeout(fit, 0); setTimeout(fit, 300); });
+  setTimeout(fit, 300);
   if (window.MultitoneManagerTab) fill(window.MultitoneManagerTab);   // the tab shown before this module ran
 
   // ---- Firmware: the Multitone panel (multitone-fw.js; its protocol: docs/protocol-7d03.md), mounted as it is ----
@@ -113,13 +205,30 @@ export function start(opts = {}) {
     if (opts.midi) return opts.midi;
     return link()?.midi || navigator.requestMIDIAccess({ sysex: true });
   }
+  // the Firmwares slot panel's status block (selected, last boots, this firmware) shows in System (the User,
+  // 2026-11-28); the panel keeps drawing it there (multitone-fw.js finds its parts once)
+  function moveStatus(panel) {
+    const sys = $("p-system");
+    if (!sys) return;
+    const take = () => {
+      const info = panel.querySelector(".mtp-info");
+      if (!info) return false;
+      const sec = document.createElement("section");
+      const h = document.createElement("h2"); h.textContent = "Multitone";
+      info.classList.add("kv", "sysinfo");             // the site's label | value table (the User, 2026-11-28: "style this")
+      sec.append(h, info);
+      sys.prepend(sec);
+      return true;
+    };
+    if (take()) return;
+    const watch = new MutationObserver(() => { if (take()) watch.disconnect(); });
+    watch.observe(panel, { childList: true, subtree: true });
+  }
   async function mountFirmware() {
     const panel = $("mtPanel");
     if (!panel) return;
-    // Wishes' ERASE MOD DATA belongs with the firmwares (the User, 2026-11-26): its section moves here from the
-    // Samples part, handlers and all (they find their elements by id)
-    const erase = $("eraseBtn") && $("eraseBtn").closest("section");
-    if (erase && panel.closest(".mpanel")) panel.closest(".mpanel").appendChild(erase);
+    moveStatus(panel);
+    // (ERASE MOD DATA has its own tab now, with the diagnostics: Maintenance, the User 2026-11-27)
     if (!opts.fw) { panel.textContent = "The firmware panel did not load."; return; }
     // the shared flasher (multitone-flash.js), here with no Flash target: a .syx to the +Drive (the slot panel below
     // it); a Multitone stage 1 points to the Installer (the User, 2026-11-25: "we dont offer to flash wishes, only to

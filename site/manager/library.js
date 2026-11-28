@@ -1,8 +1,9 @@
 // Presets and Kits tabs (one module, two kinds): a bank at a time, A..H. Download, upload, rename
 // (presets), delete. Through DNX: listLibraryBank / readLibraryObject / safeWriteFile.
 // DNX's own note: a preset or kit WRITE was proven on a Digitone 1, never on a Digitone II.
-import { el, section, download, pickFile, ask, askText, statusLine, multiSelect, deleteButton, errorText } from "./ui.js";
+import { el, section, download, ask, statusLine, multiSelect, iconButton, lockMark, errorText, editDialog } from "./ui.js";
 import { localPane, safeFileName } from "./localdir.js";
+import { readSoundFile, presetZip } from "./soundfile.js";
 import { twoPanes } from "./twopanes.js";
 
 
@@ -32,11 +33,13 @@ const DRAG = { local: "application/x-multitone-local", device: "application/x-mu
 export function mountLibrary(panel, ctx, kind) {
   const st = statusLine();
   const tbody = el("tbody");
-  const filter = el("input", { type: "text", placeholder: "search names", style: "width:14em" });
+  const filter = el("input", { type: "text", placeholder: "search", "aria-label": "Search names" });
   let bank = null;           // the listing shown: {bank, entries}
-  const sel = multiSelect("Delete selected", () => delMany(), "Download selected", () => downMany());   // several at once (the User, 2026-11-26)
+  const sel = multiSelect("Delete selected", () => delMany());   // several at once (the User, 2026-11-26); ← saves them
   let panes = PANES.has(kind) || null;   // the two-pane browser, once built (true until then)
-  const local = panes && localPane({ key: `${kind}s`, ext: EXT[kind], dragType: DRAG.local, onChange: () => panes?.sync?.(), say: (t, k) => st.set(t, k) });
+  // the computer's side as a folder tree (the User, 2026-11-27: "preset should also be shown on the left with folders")
+  const local = panes && localPane({ key: `${kind}s`, ext: EXT[kind], dragType: DRAG.local, tree: true, onChange: () => panes?.sync?.(), say: (t, k) => st.set(t, k),
+    edit: kind === "preset" ? (n) => editLocal(n) : null });
   if (panes) sel.onchange = () => panes?.sync?.();
   let wanted = "A";          // the bank button last pressed
   const cache = new Map();   // bank letter -> listing, this visit; ↻ reads again
@@ -59,10 +62,11 @@ export function mountLibrary(panel, ctx, kind) {
     try {
       while (!cache.has(wanted)) {
         const letter = wanted;
+        ctx.progress(0, 0);
         const ok = await ctx.job(`Reading ${LABEL[kind].toLowerCase()} bank ${letter}`, async () => {
           cache.set(letter, await ctx.dnx.listBank(await ctx.getDevice(), kind, letter));
           return true;
-        });
+        }).finally(() => ctx.progress(null));
         if (!ok) return;                 // refused (another job) or failed: the status line says why
       }
       bank = cache.get(wanted);
@@ -80,33 +84,46 @@ export function mountLibrary(panel, ctx, kind) {
     nameMap = await names();
     const todo = b.entries.filter((e) => e.occupied && e.machine === undefined);
     if (!todo.length) return;
+    let done = 0;
+    ctx.progress(0, todo.length);
     await ctx.job(`Reading the machines of bank ${b.bank}`, async () => {
       for (const e of todo) {
+        ctx.progress(done++, todo.length);
         try { const info = await ctx.dnx.presetInfo(await ctx.getDevice(), b.bank, e.index); e.machine = info.machine; e.tags = info.tags; }
         catch (_) { e.machine = null; e.tags = null; }
-        if (bank === b) render();
+        if (bank === b) fillInfo(e);                 // its two cells only: no redraw of the list (the User: "the view flashes")
       }
       return true;
-    });
+    }).finally(() => ctx.progress(null));
   }
   const reread = () => { cache.delete(wanted); read(); };
 
+  const machineText = (e) => (e.occupied && e.machine != null ? machineLabel(e.machine) : "");
+  const tagText = (e) => (e.occupied && e.tags ? ctx.dnx.tagNames(e.tags).join(", ") : "");
+  function fillInfo(e) {
+    const tr = tbody.querySelector(`tr[data-slot="${e.index}"]`);
+    if (!tr) return;
+    const m = tr.querySelector("td.mach"), g = tr.querySelector("td.tags");
+    if (m) { m.textContent = machineText(e); m.title = m.textContent; }
+    if (g) { g.textContent = tagText(e); g.title = g.textContent; }
+  }
   function render() {
     if (!bank) { tbody.replaceChildren(); return; }
     const q = filter.value.trim().toUpperCase();
     tbody.replaceChildren(...bank.entries
       .filter((e) => !q || (e.occupied && e.name.toUpperCase().includes(q)))
-      .map((e) => el("tr", { "data-slot": e.index, draggable: panes && e.occupied ? "true" : null, ondragstart: panes && e.occupied ? (ev) => dragRow(ev, e) : null },
+      .map((e) => el("tr", { "data-slot": e.index, class: e.occupied && sel.chosen.has(e.index) ? "sel" : null, draggable: panes && e.occupied ? "true" : null, ondragstart: panes && e.occupied ? (ev) => dragRow(ev, e) : null,
+        onclick: e.occupied ? (ev) => sel.rowClick(ev, e.index) : null },
         el("td", {}, e.occupied && sel.box(e.index)),
         el("td", { class: "slot" }, `${bank.bank}${String(e.index).padStart(3, "0")}`),
-        el("td", {}, e.occupied ? e.name : el("span", { class: "note" }, "empty")),
-        kind === "preset" && el("td", { class: "note" }, e.occupied && e.machine != null ? machineLabel(e.machine) : ""),
-        kind === "preset" && el("td", { class: "note" }, e.occupied && e.tags ? ctx.dnx.tagNames(e.tags).join(", ") : ""),
-        el("td", {},
-          e.occupied && el("button", { class: "quiet sm", onclick: () => down(e) }, "Download"), " ",
-          !e.occupied && el("button", { class: "quiet sm", onclick: () => up(e) }, "Upload…"), " ",
-          e.occupied && kind === "preset" && el("button", { class: "quiet sm", onclick: () => rename(e) }, "Rename"), " ",
-          e.occupied && deleteButton(() => del(e))))));
+        el("td", { title: e.writable === false ? "Write-protected on the DN2 (factory content): it cannot be deleted or replaced" : null },
+          e.occupied && e.writable === false && lockMark(), e.occupied ? e.name : el("span", { class: "note" }, "empty")),
+        kind === "preset" && el("td", { class: "note mach", title: machineText(e) }, machineText(e)),
+        kind === "preset" && el("td", { class: "note tags", title: tagText(e) }, tagText(e)),
+        // a row's own button: rename alone (the User, 2026-11-27: "delete button [in the tool bar]. only edit");
+        // ← saves, → and drops send, the toolbar's trash deletes the ticked ones
+        el("td", { class: "acts" }, e.occupied && kind === "preset" && e.writable !== false && iconButton("rename", "Edit name and tags", () => editOnDrive(e))))));
+    sel.sync();                                       // the head's all / some / none follows the rows shown
     panes?.sync?.();
   }
   filter.addEventListener("input", render);
@@ -114,80 +131,102 @@ export function mountLibrary(panel, ctx, kind) {
 
   const slotName = (e) => `${bank.bank}${String(e.index).padStart(3, "0")}`;
 
-  const down = (e) => ctx.job(`Downloading ${e.name}`, async () => {
-    const bytes = await ctx.dnx.downloadObject(await ctx.getDevice(), kind, bank.bank, e.index);
-    download(`${slotName(e)} ${e.name}${EXT[kind]}`, bytes);
-  });
 
-  const up = (e) => ctx.job(`Uploading into ${slotName(e)}`, async () => {
-    const f = await pickFile(`${EXT[kind]},.bin`);
-    if (!f) return;
-    const name = f.name.replace(/\.[^.]+$/, "").replace(/^[A-H]\d{3} /, "");
-    const r = await ctx.dnx.uploadObject(await ctx.getDevice(), kind, bank.bank, e.index, f.bytes, name, e, (t) => st.set(t));
-    st.set(`${slotName(e)}: ${r?.verified === false ? "written, NOT verified" : "written and read back"}.`, r?.verified === false ? "warn" : "ok");
-    bank = await ctx.dnx.listBank(await ctx.getDevice(), kind, bank.bank);
-    cache.set(bank.bank, bank);
-    render();
-  });
-
-  const rename = (e) => ctx.job(`Renaming ${e.name}`, async () => {
-    const typed = await askText(`New name for ${slotName(e)} ${e.name}`, e.name, 15);
-    if (typed === null) return;
-    const r = await ctx.dnx.renamePreset(await ctx.getDevice(), bank.bank, e.index, typed, (t) => st.set(t));
-    st.set(`${r.from} → ${r.to}: ${r.outcome}${r.notes?.length ? ` (${r.notes.join("; ")})` : ""}.`, r.outcome === "written" ? "ok" : "");
-    bank = await ctx.dnx.listBank(await ctx.getDevice(), kind, bank.bank);
-    cache.set(bank.bank, bank);
-    render();
-  });
-
-  // several at once (the User, 2026-11-26): one confirmation, one zip of copies first
-  // a zip of the ticked ones, named after the bank and the slots (the User, 2026-11-26)
-  const downMany = () => ctx.job(`Downloading ${sel.chosen.size} ${kind}s`, async () => {
-    const device = await ctx.getDevice();
-    const entries = bank.entries.filter((e) => e.occupied && sel.chosen.has(e.index));
-    const files = [];
-    for (const e of entries) {
-      st.set(`${slotName(e)} ${e.name}…`);
-      files.push({ path: `${slotName(e)} ${e.name}${EXT[kind]}`, bytes: await ctx.dnx.downloadObject(device, kind, bank.bank, e.index) });
+  // ---- editing a preset's name and tags (the User, 2026-11-27), on the DN2 and in the folder ----
+  const tagChoices = () => ctx.dnx.presetTagNames();
+  const editOnDrive = async (e) => {
+    const now = { name: e.name, tags: e.tags != null ? ctx.dnx.tagNames(e.tags) : null };
+    if (now.tags == null) {                          // its tags not read yet: read them first
+      const info = await ctx.job(`Reading ${slotName(e)}`, async () => ctx.dnx.presetInfo(await ctx.getDevice(), bank.bank, e.index));
+      if (!info) return;
+      e.machine = info.machine; e.tags = info.tags; now.tags = ctx.dnx.tagNames(info.tags);
     }
-    const first = slotName(entries[0]), lastOne = slotName(entries[entries.length - 1]);
-    const { zip } = await import("./zipout.js");
-    download(`${LABEL[kind]} ${first === lastOne ? first : `${first}-${lastOne}`}.zip`, zip(files), "application/zip");
-  });
+    const want = await editDialog(`${slotName(e)} ${e.name}`, now.name, now.tags, tagChoices());
+    if (!want) return;
+    await ctx.job(`Editing ${e.name}`, async () => {
+      const r = await ctx.dnx.editPreset(await ctx.getDevice(), bank.bank, e.index, want, (t) => st.set(t));
+      const fresh = await ctx.dnx.listBank(await ctx.getDevice(), kind, bank.bank);
+      for (const x of fresh.entries) { const old = bank.entries.find((y) => y.index === x.index && y.occupied); if (old && x.occupied) { x.machine = old.machine; x.tags = old.tags; } }
+      const mine = fresh.entries.find((x) => x.index === e.index);
+      if (mine && r.outcome === "written") mine.tags = ctx.dnx.encodeTagNames(r.to.tags);
+      bank = fresh; cache.set(bank.bank, bank); render();
+      st.set(r.outcome === "written" ? `${r.from.name} → ${r.to.name}: ${r.verified ? "written and read back" : "written, NOT verified"}${r.notes.length ? ` (${r.notes.join("; ")})` : ""}.`
+        : r.outcome === "unchanged" ? "Nothing changed." : "Cancelled.", r.outcome === "written" && !r.verified ? "warn" : "ok");
+    });
+  };
+  // a preset file in the folder: its name and tags edited inside it (the preset and the manifest's tags), and the file
+  // renamed to match ("B001 OLD.dn2pst" -> "B001 NEW.dn2pst": the part before the old name kept)
+  const editLocal = async (n) => {
+    let f;
+    try { f = await readSoundFile(n, await local.read(n)); } catch (x) { st.set(errorText(x), "bad"); return; }
+    let now;
+    try { now = ctx.dnx.presetFields(f.stored); } catch (x) { st.set(`${n}: ${errorText(x)}`, "bad"); return; }
+    const want = await editDialog(n.split("/").pop(), now.name, now.tags, tagChoices());
+    if (!want) return;
+    try {
+      const plan = ctx.dnx.editPresetBytes(f.stored, want);
+      if (!plan.changed) { st.set("Nothing changed."); return; }
+      const base = n.split("/").pop(), dirOf = n.slice(0, n.length - base.length);
+      const stem = base.slice(0, -EXT[kind].length);
+      const newBase = stem.endsWith(now.name) ? safeFileName(stem.slice(0, stem.length - now.name.length) + plan.to.name) + EXT[kind] : base;
+      const to = dirOf + newBase;
+      if (to !== n && (await local.exists(to)) && !(await ask([`Replace ${newBase} in the folder?`]))) return;
+      await local.write(to, await presetZip(plan.to.name, plan.bytes, plan.to.tags, f.manifest?.FirmwareVersion || ""));
+      if (to !== n) await local.remove(n);
+      await local.refresh();
+      st.set(`${now.name} → ${plan.to.name}${to !== n ? ` (${newBase})` : ""}: saved.`, "ok");
+    } catch (x) { st.set(`${n}: ${errorText(x)}`, "bad"); }
+  };
+
+  /** a stored preset or kit as its file: presets as Transfer writes them (a zip with the manifest and its tags), kits
+   *  in the stored form (soundfile.js) */
+  const fileBytes = async (e, stored) => {
+    if (kind !== "preset") return stored;
+    const tags = e.tags != null ? ctx.dnx.tagNames(e.tags) : ctx.dnx.presetFields(stored).tags;
+    return await presetZip(e.name, stored, tags, (await ctx.getDevice()).firmwareVersion || "");
+  };
+  // several at once (the User, 2026-11-26): one confirmation, one zip of copies first. Factory content is
+  // write-protected on the DN2 (the listing's permission mask 0x12, DNX storage.ts): the device refuses to delete it
+  // and no known command lifts that, so the protected ones are named and left; the rest go (the User, 2026-11-27:
+  // "deleting kits does not work ... ask the user ... and go")
   const delMany = () => ctx.job(`Deleting ${sel.chosen.size} ${kind}s`, async () => {
     const device = await ctx.getDevice();
-    const entries = bank.entries.filter((e) => e.occupied && sel.chosen.has(e.index));
+    const ticked = bank.entries.filter((e) => e.occupied && sel.chosen.has(e.index));
+    const locked = ticked.filter((e) => e.writable === false), entries = ticked.filter((e) => e.writable !== false);
+    if (locked.length) {
+      const names = locked.map((e) => `${slotName(e)} ${e.name}`);
+      if (!entries.length) { st.set(`${names.length === 1 ? "This one is" : `These ${names.length} are`} write-protected on the DN2 (factory content): it refuses to delete them. ${names.join(", ")}.`, "warn"); return; }
+      if (!(await ask([`${locked.length} of the ${ticked.length} ticked ${kind}s are write-protected on the DN2 (factory content): it refuses to delete them, and they stay:`, ...names, `Delete the other ${entries.length}?`]))) return;
+    }
     const copies = [];
-    for (const e of entries) copies.push({ path: `${slotName(e)} ${e.name}${EXT[kind]}`, bytes: await ctx.dnx.downloadObject(device, kind, bank.bank, e.index) });
+    ctx.progress(0, entries.length);
+    for (const [i, e] of entries.entries()) {
+      ctx.progress(i, entries.length);
+      copies.push({ path: `${slotName(e)} ${e.name}${EXT[kind]}`, bytes: await fileBytes(e, await ctx.dnx.downloadObject(device, kind, bank.bank, e.index)) });
+    }
+    ctx.progress(null);
     const { zip } = await import("./zipout.js");      // (it needs DNX; loaded only when used)
-    download(`before-delete ${kind}s bank ${bank.bank}.zip`, zip(copies), "application/zip");
-    if (await ctx.dnx.deleteObjects(device, kind, bank.bank, entries)) {
+    download(`before-delete ${kind}s bank ${bank.bank}.zip`, await zip(copies), "application/zip");   // (buildZip is async: the copy was a broken file before 2026-11-27)
+    let n = 0;
+    try { n = await ctx.dnx.deleteObjects(device, kind, bank.bank, entries); }
+    finally {
       sel.clear();
       bank = await ctx.dnx.listBank(device, kind, bank.bank);
       cache.set(bank.bank, bank);
       render();
     }
-  });
-  const del = (e) => ctx.job(`Deleting ${e.name}`, async () => {
-    const device = await ctx.getDevice();
-    // the copy first, as for every replace: the delete cannot be undone on the instrument
-    const bytes = await ctx.dnx.downloadObject(device, kind, bank.bank, e.index);
-    download(`before-delete ${slotName(e)} ${e.name}${EXT[kind]}`, bytes);
-    if (await ctx.dnx.deleteObject(device, kind, bank.bank, e.index, e.name)) {
-      bank = await ctx.dnx.listBank(device, kind, bank.bank);
-      cache.set(bank.bank, bank);
-      render();
-    }
+    if (n) st.set(`${n} ${kind}${n === 1 ? "" : "s"} deleted${locked.length ? `; ${locked.length} write-protected left` : ""}.`, "ok");
   });
 
   // ---- the two panes: the computer's folder and the shown bank (PANES) ------------------------------
   const empties = (from = 0) => (bank ? bank.entries.filter((e) => !e.occupied && e.index >= from) : []);
   const baseName = (n) => n.split("/").pop().replace(/\.[^.]+$/, "").replace(/^[A-H]\d{3} /, "");
   const rightReady = () => {
-    const n = local.chosenFiles().length;
+    const chosen = local.chosenFiles(), n = chosen.length;
     if (!local.folder()) return "Open a folder first";
     if (!n) return "Tick files in the folder";
     if (!bank) return "No bank read";
+    if (chosen.some((f) => bankOf(f.name))) return "";          // bank folders: each goes to its own bank (counted when sent)
     if (empties().length < n) return `Bank ${bank.bank}: ${empties().length} empty slots for ${n}`;
     return "";
   };
@@ -203,40 +242,79 @@ export function mountLibrary(panel, ctx, kind) {
     await sendJob(files, from);
     if (kind === "preset" && bank) machines(bank);       // the new ones' machines (after the job: one job at a time)
   };
-  const sendJob = (files, from) => ctx.job(`Sending ${files.length} ${kind}${files.length === 1 ? "" : "s"} to bank ${bank.bank}`, async () => {
-    const b = bank, slots = empties(from);
-    if (slots.length < files.length) throw new Error(`bank ${b.bank}: ${slots.length} empty slots for ${files.length}`);
+  /** PLAN [{bank, files: [{name, bytes, slot?}]}] -> each file into its bank's empty slot (its own slot when its name
+   *  says one, "B004 NAME", and that slot is empty; else the next empty one), after ONE confirmation for all (empty
+   *  slots only: nothing is replaced). Files that do not fit are named and left out */
+  const sendPlan = (plan) => ctx.job(`Sending ${plan.reduce((a, p) => a + p.files.length, 0)} ${kind}s`, async () => {
     const device = await ctx.getDevice();
+    const jobs = [], left = [], lines = [];
+    for (const p of plan) {
+      const listing = cache.get(p.bank) || await ctx.dnx.listBank(device, kind, p.bank);
+      cache.set(p.bank, listing);
+      const free = listing.entries.filter((e) => !e.occupied && (p.from == null || e.index >= p.from)), taken = new Set();
+      const own = (f) => { const m = /^([A-H])(\d{3}) /i.exec(f.name.split("/").pop()); return m && m[1].toUpperCase() === p.bank ? +m[2] : null; };
+      for (const f of p.files) {         // the slots their names give first
+        const k = p.from == null ? own(f) : null, e = k != null && free.find((x) => x.index === k && !taken.has(x.index));
+        if (e) { taken.add(e.index); jobs.push({ bank: p.bank, f, e }); }
+      }
+      for (const f of p.files) {
+        if (jobs.some((j) => j.f === f)) continue;
+        const e = free.find((x) => !taken.has(x.index));
+        if (e) { taken.add(e.index); jobs.push({ bank: p.bank, f, e }); } else left.push(`${p.bank}: ${f.name.split("/").pop()}`);
+      }
+      const n = jobs.filter((j) => j.bank === p.bank).length;
+      lines.push(`Bank ${p.bank}: ${n} of ${p.files.length} into its empty slots${n < p.files.length ? ` (${p.files.length - n} do not fit)` : ""}`);
+    }
+    if (!jobs.length) throw new Error(`no empty slot for them: ${lines.join("; ")}`);
+    if (!(await ask([`Send ${jobs.length} ${kind}${jobs.length === 1 ? "" : "s"} to the DN2? Empty slots only: nothing is replaced.`, ...lines]))) return;
     let sent = 0, unverified = 0;
+    const yes = async () => true;            // asked once above
     try {
-      for (const [i, f] of files.entries()) {
-        const e = slots[i];
-        const r = await ctx.dnx.uploadObject(device, kind, b.bank, e.index, f.bytes, baseName(f.name), e, (t) => st.set(t));
+      for (const [i, j] of jobs.entries()) {
+        ctx.progress(i, jobs.length);
+        st.set(`${j.bank}${String(j.e.index).padStart(3, "0")} ← ${j.f.name.split("/").pop()} (${i + 1} of ${jobs.length})`);
+        const r = await ctx.dnx.uploadObject(device, kind, j.bank, j.e.index, j.f.bytes, baseName(j.f.name), j.e, (t) => st.set(t), yes);
         if (r?.cancelled) break;
         sent++;
         if (r?.verified === false) unverified++;
       }
     } finally {
-      const fresh = await ctx.dnx.listBank(device, kind, b.bank);
-      for (const e of fresh.entries) {              // machines and tags already read stay (same slot, same name)
-        const old = b.entries.find((x) => x.index === e.index && x.occupied && x.name === e.name);
-        if (old && e.occupied) { e.machine = old.machine; e.tags = old.tags; }
+      for (const p of plan) {                // the banks written, listed again (machines and tags already read kept)
+        const old = cache.get(p.bank), fresh = await ctx.dnx.listBank(device, kind, p.bank);
+        for (const e of fresh.entries) { const o = old?.entries.find((x) => x.index === e.index && x.occupied && x.name === e.name); if (o && e.occupied) { e.machine = o.machine; e.tags = o.tags; } }
+        cache.set(p.bank, fresh);
+        if (bank && bank.bank === p.bank) { bank = fresh; render(); }
       }
-      cache.set(b.bank, fresh);
-      if (bank === b) { bank = fresh; render(); }
     }
-    st.set(`Bank ${b.bank}: ${sent} of ${files.length} written${unverified ? `, ${unverified} NOT verified` : ", read back"}.`, unverified || sent < files.length ? "warn" : "ok");
+    st.set(`${sent} of ${jobs.length} written${unverified ? `, ${unverified} NOT verified` : ", read back"}${left.length ? `; ${left.length} did not fit: ${left.slice(0, 5).join(", ")}${left.length > 5 ? "…" : ""}` : ""}.`, unverified || left.length || sent < jobs.length ? "warn" : "ok");
   });
+  // files [{name, bytes}] into the shown bank's empty slots from slot FROM on (a drop on a row, the desktop's files)
+  const sendJob = (files, from) => sendPlan([{ bank: bank.bank, from, files }]);
+  // a file from the folder or the desktop -> {name, bytes: the stored form} (a Transfer zip unwrapped; soundfile.js)
+  const unwrap = async (name, raw) => { const f = await readSoundFile(name, raw); return { name: f.manifest?.Payload ? `${f.manifest.Payload}${EXT[kind]}` : name, bytes: f.stored }; };
   const readLocal = async (names) => {
     const out = [];
-    for (const n of names) out.push({ name: n, bytes: await local.read(n) });
+    for (const n of names) out.push(await unwrap(n, await local.read(n)));
     return out;
+  };
+  // a folder named for a bank ("Bank A", "A", "Bank D - Cosma") sends its files to that bank (the User, 2026-11-27:
+  // "if a folder is named bank a or just A ... send to the respective banks"); the others go to the bank shown
+  const bankOf = (name) => {
+    for (const part of name.split("/").slice(0, -1)) { const m = /^(?:bank\s*)?([a-h])(?:$|[\s\-–_:.,)])/i.exec(part.trim()); if (m) return m[1].toUpperCase(); }
+    return null;
   };
   async function sendLocal(names, from = 0) {
     if (!names.length || !local.folder()) return;
     let files;
     try { files = await readLocal(names); } catch (e) { st.set(`${local.folder().name}: ${errorText(e)}`, "bad"); return; }
-    await sendFiles(files, from);
+    // (readLocal renames a Transfer zip after its payload: the bank comes from the path picked)
+    files.forEach((f, i) => { f.path = names[i]; });
+    const routed = files.some((f) => bankOf(f.path));
+    if (!routed) { await sendFiles(files, from); return; }
+    const byBank = new Map();
+    for (const f of files) { const b = bankOf(f.path) || bank?.bank; if (!b) continue; if (!byBank.has(b)) byBank.set(b, []); byBank.get(b).push(f); }
+    await sendPlan([...byBank].sort(([a], [b]) => a.localeCompare(b)).map(([b, fs]) => ({ bank: b, files: fs })));
+    if (kind === "preset" && bank) machines(bank);
   }
   async function dropRight({ items, files, row }) {
     if (!bank) return;
@@ -250,7 +328,7 @@ export function mountLibrary(panel, ctx, kind) {
     const wanted = files.filter((f) => f.name.toLowerCase().endsWith(EXT[kind]) || /\.bin$/i.test(f.name));
     if (!wanted.length) { st.set(`No ${EXT[kind]} file in the drop.`, "warn"); return; }
     let read;
-    try { read = await Promise.all(wanted.map(async (f) => ({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) }))); }
+    try { read = await Promise.all(wanted.map(async (f) => unwrap(f.name, new Uint8Array(await f.arrayBuffer())))); }
     catch (e) { st.set(errorText(e), "bad"); return; }
     await sendFiles(read, from);
   }
@@ -267,7 +345,7 @@ export function mountLibrary(panel, ctx, kind) {
     try {
       for (const { e, file } of named) {
         st.set(`${slotName(e)} ${e.name}…`);
-        await local.write(file, await ctx.dnx.downloadObject(device, kind, b.bank, e.index));
+        await local.write(file, await fileBytes(e, await ctx.dnx.downloadObject(device, kind, b.bank, e.index)));
       }
     } finally {
       await local.refresh();
@@ -275,10 +353,11 @@ export function mountLibrary(panel, ctx, kind) {
     st.set(`${named.length} saved to ${local.folder().name}.`, "ok");
   });
 
-  const tools = el("div", { class: panes ? "pane-head banks" : "row banks" }, ...bankBtns, el("button", { class: "quiet", title: "Read this bank again", onclick: reread }, "↻"), filter, sel.all, sel.none, sel.btn2, sel.btn);
+  // one line (the User, 2026-11-27): the banks, ↻, the search, then the ticked ones' download and delete as icons;
+  // all / some / none is the tick box at the head of the list
+  const tools = el("div", { class: panes ? "pane-head banks oneline" : "row banks" }, sel.head, ...bankBtns, el("button", { class: "quiet", title: "Read this bank again", "aria-label": "Read this bank again", onclick: reread }, "↻"), filter, sel.btn);
   const list = el("div", panes ? { class: "pane-body" } : { class: "scrollbox", style: "max-height:max(320px, calc(100vh - 240px))" },
-    el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Slot"), el("th", {}, "Name"), kind === "preset" && el("th", {}, "Machine"), kind === "preset" && el("th", {}, "Tags"), el("th", {}, ""))), tbody));
-  const note = el("p", { class: "note" }, `A ${kind} write has been proven with DNX on a Digitone 1, not yet on a Digitone II.`);
+    el("table", { class: "oneline" }, el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Slot"), el("th", {}, "Name"), kind === "preset" && el("th", {}, "Machine"), kind === "preset" && el("th", {}, "Tags"), el("th", {}, ""))), tbody));
   if (panes) {
     panes = twoPanes({
       left: { node: local.node, dragType: DRAG.local },
@@ -286,9 +365,9 @@ export function mountLibrary(panel, ctx, kind) {
       toRight: { run: () => sendLocal(local.chosenFiles().map((f) => f.name)), ready: rightReady, drop: dropRight },
       toLeft: { run: () => saveLocal([...sel.chosen]), ready: leftReady, drop: ({ items }) => Array.isArray(items) && saveLocal(items) },
     });
-    panel.append(section(null, st.node, panes.node, note));
+    panel.append(section(null, st.node, panes.node));
   } else {
-    panel.append(section(null, tools, st.node, list, note));
+    panel.append(section(null, tools, st.node, list));
   }
   pressed();
   read();                    // the tab opens on bank A, read at once

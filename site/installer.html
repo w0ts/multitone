@@ -11,6 +11,7 @@
 <!--w0ts:switcher-->
 </head>
 <body>
+<div id="testBanner" class="banner err" hidden>TEST BUILD: a local build from source, NOT cleared by a gate. For testing on this computer only.</div>
 <main>
   <!--w0ts:header-->
   <div class="row" style="margin-bottom:var(--sp-3)"><span id="conn"></span></div>
@@ -39,6 +40,8 @@
 (async function () {
   let cleared = [];
   try { const r = await fetch("multitone.json", { cache: "no-cache" }); cleared = r.ok ? await r.json() : []; } catch (_) { cleared = []; }
+  // a local test row (scripts/local_bundles.py, a --preview site only): the red strip, as Wishes' builder shows it
+  document.getElementById("testBanner").hidden = !(Array.isArray(cleared) && cleared[0] && cleared[0].local_test);
   window.multitoneInstaller = MultitoneInstall.mount(document.getElementById("installer"),
     { flasherEl: document.getElementById("flasher"), cleared, connection: MultitoneMidi.mount(document.getElementById("conn")) });
   window.multitoneFlasher = window.multitoneInstaller.flasher;

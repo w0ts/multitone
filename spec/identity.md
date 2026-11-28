@@ -76,7 +76,8 @@ orders them: `1.12` = `01 0C 00 00`, `0.69.6` = `00 45 06 00`.
 | 4 | 2 | layout, 1 |
 | 6 | 2 | size, 64 |
 | 8 | 40 | the identity body |
-| 48 | 12 | zero |
+| 48 | 10 | the build date, ASCII `YYYY-MM-DD` (a slot's record: from its descriptor's layout 2; zeros when none) |
+| 58 | 2 | zero |
 | 60 | 4 | CRC-32 over bytes 0..59 |
 
 ### 3.3 An open-list entry (48 B)

@@ -1,7 +1,7 @@
 // Backup tab. Full backup = DNX's .dnx (every project, soundbank and kit, with its manifest) plus a
 // wishes/ folder that DNX lists as unlisted and leaves alone (samplesback.js: the library's samples,
 // the pool image, the 128 pool lists). Restore = open a .dnx, tick what goes back, write it.
-import { el, section, download, pickFile, bytesText, statusLine } from "./ui.js";
+import { el, section, download, pickFile, bytesText, statusLine, linkTransfer } from "./ui.js";
 import { allSamples } from "./samplesback.js";
 
 const LIB_KIND = { soundbanks: "preset", kits: "kit" };
@@ -34,7 +34,7 @@ export function mountBackup(panel, ctx) {
       onProgress: (p) => { ctx.progress(p.done, p.total || 1); st.set(`${KIND_LABEL[p.kind] || p.kind}: ${p.name} (${p.done} of ${p.total}, ${bytesText(p.bytes)})`); },
     });
     let extras = { files: [], missing: "" };
-    if (kinds.samples) extras = await allSamples(ctx.link(), (t) => st.set(t), (d, t) => ctx.progress(d, t), () => stop);
+    if (kinds.samples) extras = await linkTransfer(ctx.link(), () => allSamples(ctx.link(), (t) => st.set(t), (d, t) => ctx.progress(d, t), () => stop));
     const { name, bytes } = await ctx.dnx.packWithExtras(backup, extras.files);
     download(name, bytes, "application/zip");
     const notes = [

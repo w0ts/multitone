@@ -7,7 +7,7 @@
 // The +Drive library is Wishes' (its sample link, the host's WishesLink: call(cmd, payload, timeout, tries), dev);
 // its commands and replies: Wishes' site/index.html (C.LIB, libList, libTree, readLib), csrc/sampler/lib.c.
 // STAGE 1 (shown to the User first): both trees and the drag; sending lands in stage 2.
-import { el, statusLine, bytesText, errorText, multiSelect, ask } from "./ui.js";
+import { el, statusLine, bytesText, errorText, multiSelect, ask, linkTransfer } from "./ui.js";
 import { localPane } from "./localdir.js";
 import { twoPanes } from "./twopanes.js";
 
@@ -259,7 +259,7 @@ export function mountSamples(panel, ctx) {
     let ok = 0, bad = 0;
     const total = jobs.length;
     try {
-      await ctx.job(`Sending ${total} sample${total === 1 ? "" : "s"} to the +Drive`, async () => {
+      await linkTransfer(link, () => ctx.job(`Sending ${total} sample${total === 1 ? "" : "s"} to the +Drive`, async () => {
         for (const [n, j] of jobs.entries()) {
           if (stopWanted) break;
           const parts = j.rel.split("/"), file = parts.pop();
@@ -287,7 +287,7 @@ export function mountSamples(panel, ctx) {
             if (/library has no room|no answer/.test(errorText(e))) throw e;   // nothing after it would land either
           }
         }
-      });
+      }));
     } finally {
       sending = false; stopBtn.hidden = true; ctx.progress(null);
       await read();

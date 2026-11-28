@@ -1,7 +1,7 @@
 // Projects tab: the 128 project slots on the +Drive. Download a project alone, or with its samples (a .wishesprj.zip:
 // the .dn2prj and wishes/: its list and its samples, read back over Wishes' sample link 8, samplesback.js); upload
 // one into a slot (its samples' list put back when the file carries it); delete one.
-import { el, section, ask, bytesText, statusLine, errorText, multiSelect, lockMark, lockButton } from "./ui.js";
+import { el, section, ask, bytesText, statusLine, errorText, multiSelect, lockMark, lockButton, linkTransfer } from "./ui.js";
 import { projectSamples, readbackMissing } from "./samplesback.js";
 import { localPane, safeFileName } from "./localdir.js";
 import { twoPanes } from "./twopanes.js";
@@ -92,7 +92,7 @@ export function mountProjects(panel, ctx) {
         sent++;
         if (samples.some((x) => x.path === "wishes/list.bin") && (await ask([`Put the samples' list back into project ${slots[i]}?`]))) {
           const { restoreProjectSamples } = await import("./samplesback.js");
-          await restoreProjectSamples(ctx.link(), slots[i], samples, (t) => st.set(t));
+          await linkTransfer(ctx.link(), () => restoreProjectSamples(ctx.link(), slots[i], samples, (t) => st.set(t)));
         }
       }
     } finally { ctx.progress(null); await reloadQuiet(); }
@@ -134,7 +134,7 @@ export function mountProjects(panel, ctx) {
           ctx.progress(i + (t ? b / t : 0), named.length);
         });
         if (!samples) { await local.write(file, f.bytes); continue; }
-        const extras = await projectSamples(ctx.link(), p.index, (t) => st.set(t));
+        const extras = await linkTransfer(ctx.link(), () => projectSamples(ctx.link(), p.index, (t) => st.set(t)));
         if (extras.missing) throw new Error(extras.missing);
         const { zip } = await import("./zipout.js");
         await local.write(file.replace(/\.dn2prj$/, ".wishesprj.zip"), await zip([{ path: f.name, bytes: f.bytes }, ...extras.files]));

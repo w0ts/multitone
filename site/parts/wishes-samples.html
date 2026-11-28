@@ -1,4 +1,4 @@
-<!-- Wishes' Sample import page (github.com/w0ts/dn2-wishes tools/web/index.html), commit 4e587b74: its style
+<!-- Wishes' Sample import page (github.com/w0ts/dn2-wishes tools/web/index.html), commit 0e62ed1d: its style
      and its marked parts, taken by scripts/vendor_samples.py. Do not edit here: change Wishes, then take it again. -->
 <style>
 /* shared:style (scripts/make_multitone.py takes this block into multitone.html) */
@@ -604,11 +604,20 @@ if (typeof module !== "undefined") module.exports = DN2;
     }
     refresh();
   }
+  /* PAUSE (Multitone's docs/protocol-7d03.md section 1, the User 2026-11-28): bit 15 of the seq on every message of a
+   * transfer whose "pause engine" is on (default on); the DN2 resumes its engine 2 s after the last flagged message.
+   * The counter runs in bits 0..14; replies echo all 16 bits */
+  let transferring = 0, pauseOn = true;
+  async function linkTransfer(fn, { pause = true } = {}) {
+    const was = pauseOn;
+    pauseOn = pause; transferring++;
+    try { return await fn(); } finally { transferring--; pauseOn = was; }
+  }
   function call(cmd, payload = [], timeout = 3000, tries = 3) {
     return new Promise((resolve, reject) => {
       const go = (left) => {
-        seq = ((seq + 1) & 0xFFFF) || 1;
-        const s = seq;
+        seq = ((seq + 1) & 0x7FFF) || 1;
+        const s = seq | (transferring && pauseOn ? 0x8000 : 0);
         const timer = setTimeout(() => { waiting = null; left > 1 ? go(left - 1) : reject(new Error("no answer from the instrument")); }, timeout);
         waiting = { seq: s, cmd, timer, resolve: r => r.status ? reject(new Error(`command ${cmd}: ${["ok", "refused", "unknown command", "the +Drive refused the write"][r.status] || r.status}`)) : resolve(r) };
         out.send(DN2.request(s, cmd, payload));
@@ -1107,7 +1116,9 @@ if (typeof module !== "undefined") module.exports = DN2;
     await readLib();
     st.textContent = "done"; st.className = "tag accent"; $("prog").value = 1;
   }
-  async function send() {
+  /* this page's sends are transfers (PAUSE, above) */
+  function send() { return linkTransfer(sendBody); }
+  async function sendBody() {
     busy = true; refresh();
     const st = $("sendState");
     if (mode === "lib") {
@@ -1180,6 +1191,8 @@ if (typeof module !== "undefined") module.exports = DN2;
   /* the manager's modules (site/manager/) reach the sample link through this, never through the port itself */
   window.WishesLink = {
     call: (cmd, payload, timeout, tries) => call(cmd, payload, timeout, tries),
+    /** FN's messages carry PAUSE (a transfer: uploads, read-backs); OPTS.pause false: not */
+    transfer: (fn, opts) => linkTransfer(fn, opts),
     get dev() { return dev; },
     get midi() { return midi; },
     get inName() { return inp ? inp.name : $("inSel").selectedOptions[0]?.textContent || ""; },

@@ -225,6 +225,7 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
     if (lose(q[2], d)) return;
     const cmd = q[2], a = q.length >= 7 ? g32(q, 3) : 0xFFFFFFFF;
     d.cmds.push(cmd);
+    (d.seqs || (d.seqs = [])).push((q[0] << 8) | q[1]);   // (PAUSE: bit 15; replies echo all 16 bits)
     let st = 0, data = [];
     if (!drive) { d.on = 0; st = 4; }
     else if (cmd === 1) data = [proto, d.on, d.slot, d.next, d.root.pick, d.root.pending, d.root.tries, 0, 63, ...(proto >= 2 ? [0, 0] : []), ...(proto >= 3 ? [d.root.flags] : []),
@@ -948,6 +949,23 @@ async function eraseChecks() {
   await m.erase(0, 0, { confirm: "STOP" });
   d = model({ proto: 7 }); m = manager(d);
   e = await m.erase(1, 0, { confirm: "SMPL" }).catch((x) => x);
+  // PAUSE (protocol-7d03.md section 1): bit 15 on every message of a transfer, counter in bits 0..14
+  {
+    let dp = model({ proto: 4 }), mp = manager(dp);
+    await mp.info();
+    const plain = dp.seqs.slice();
+    const got = await mp.install(goodFw(), 4, "p").catch((x) => x);
+    const flagged = dp.seqs.slice(plain.length);
+    check("PAUSE: INFO alone is not flagged; every message of an install is (bit 15), and the install succeeds",
+      plain.every((q) => !(q & 0x8000)) && flagged.length > 3 && flagged.every((q) => q & 0x8000) && !(got instanceof Error), `${plain.map(hex4)} | ${flagged.slice(0, 4).map(hex4)} ${got && got.message || ""}`);
+    check("PAUSE: the counter runs in bits 0..14, one step a message", flagged.every((q, i) => i === 0 || ((q & 0x7FFF) === (((flagged[i - 1] & 0x7FFF) + 1) & 0x7FFF))), flagged.slice(0, 6).map(hex4));
+    dp = model({ proto: 4 }); mp = manager(dp, { pause: false });
+    await mp.slots();
+    check("PAUSE: with pause off (o.pause false) a transfer carries no flag", dp.seqs.length > 3 && dp.seqs.every((q) => !(q & 0x8000)), dp.seqs.slice(0, 4).map(hex4));
+    dp = model({ proto: 4 }); mp = manager(dp);
+    await mp.slots();
+    check("PAUSE: the slot list (replies carrying data) is flagged", dp.seqs.length > 3 && dp.seqs.every((q) => q & 0x8000), dp.seqs.slice(0, 4).map(hex4));
+  }
   check("a protocol-7 receiver (above the page's 6): refused at INFO, only INFO sent", e.code === "device" && same(d.cmds, [1]), `${e.code} ${d.cmds}`);
   for (const p of [3, 4, 5]) {
     d = model({ proto: p }); m = manager(d, P6);

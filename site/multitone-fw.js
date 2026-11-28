@@ -42,6 +42,8 @@
   const CMD = { INFO: 1, BEGIN: 2, WRITE: 3, END: 4, PICK: 5, FORGET: 6, SLOT: 7, BEGIN2: 8, ROUTE: 9, RESTART: 10, LOCK: 11, ERASE: 12, ERASE_STATUS: 13 };
   const STATUS = { 0: "ok", 1: "refused", 2: "unknown command", 3: "a +Drive error", 4: "no +Drive, or ERASE MOD DATA running" };
   const C = {
+    PAUSE: 0x8000,             // seq bit 15: pause the engine for this transfer (protocol-7d03.md section 1)
+    SEQ_MASK: 0x7FFF,          // the seq counter's bits
     PROTO: 6,                  // guestrx.c PROTO: 2 takes BEGIN2 (format v2; protocol 1 gets v1), 3 takes ROUTE, 4 the install
                                // checks, 5 LOCK (11), 6 ERASE (12, 13) and INFO 16 words (dn2-wishes claude/lock-erase 56e1373b)
     CHECKS_MIN: 4,             // the first protocol with the install checks: BEGIN refused (V1), the reason words (2.8)
@@ -973,7 +975,16 @@
     const clearT = o.clearTimeout || timers().clearTimeout;
     const log = o.log || (() => {});
     const progress = o.progress || (() => {});
-    let seq = (Math.random() * 0xFFFF) | 0, pending = null, aborted = false;   // ids from a random start (pages on one DN2)
+    let seq = (Math.random() * 0x7FFF) | 0, pending = null, aborted = false;   // ids from a random start (pages on one DN2)
+    // PAUSE (docs/protocol-7d03.md section 1, the User 2026-11-28): bit 15 of the seq on every message of a transfer
+    // whose "pause engine" is on (o.pause, default on): the DN2 holds its engine and resumes 2 s after the last one;
+    // the counter runs in bits 0..14, replies echo all 16 bits
+    let pausing = false;
+    async function transfer(fn) {
+      const was = pausing;
+      pausing = o.pause !== false;
+      try { return await fn(); } finally { pausing = was; }
+    }
 
     function settle(ok, v) {
       const p = pending; if (!p) return;
@@ -981,8 +992,8 @@
     }
     function once(cmd, args, ms) {
       if (pending) return Promise.reject(new MtError("busy", "a request is already waiting"));
-      seq = (seq + 1) & 0xFFFF;
-      const s = seq;
+      seq = (seq + 1) & C.SEQ_MASK;
+      const s = seq | (pausing ? C.PAUSE : 0);
       return new Promise((resolve, reject) => {
         pending = { seq: s, cmd, resolve, reject,
           timer: setT(() => settle(false, new MtError("timeout", `no answer to command ${cmd} in ${ms} ms`)), ms) };
@@ -1031,7 +1042,7 @@
     /** one slot's header -> parseSlot() */
     function slot(n) { aborted = false; return readSlot(n); }
     /** every slot, FIRST..LAST, in order; each() sees each one as it arrives */
-    async function slots(each = () => {}) {
+    async function slotsNow(each = () => {}) {
       aborted = false;
       const out = [];
       for (let n = o.FIRST; n <= o.LAST; n++) { const s = await readSlot(n); out.push(s); each(s); }
@@ -1071,7 +1082,7 @@
      *  (0xFFFFFFFF: none, the slot is not identified); one the receiver would refuse (IDENT) is never sent. NAME is no
      *  longer used (the User, 2026-11-28): zeros are sent in its place, a slot is named by its identity.
      *  -> {slot, format, len, crc, readBack, descOff} */
-    async function install(fw, n, name) {
+    async function installNow(fw, n, name) {
       void name;                                   // (kept in the signature; never sent)
       if (!fw || !fw.ok || !(fw.bytes instanceof Uint8Array)) throw new MtError("input", "no checked firmware");
       checkSlot(n, false);
@@ -1168,7 +1179,7 @@
       return out;
     }
     /** the slots with their identities (a receiver below protocol 6: only stock 1.12 slots are identified) */
-    async function identities(each) { aborted = false; const i = await readInfo(o.TRIES); return readIdentities(i, each); }
+    async function identitiesNow(each) { aborted = false; const i = await readInfo(o.TRIES); return readIdentities(i, each); }
     async function freshPlan(op, target, i, each) {
       const slots = op === ERASE_OP.DATA ? await readIdentities(i, each) : [];
       return planErase(op, target, { sectors: i.sectors, slots });
@@ -1279,6 +1290,10 @@
     }
     function abort() { aborted = true; settle(false, new MtError("aborted", "stopped")); }
     function portLost() { aborted = true; settle(false, new MtError("lost", "the MIDI port disconnected")); }
+    // the transfers (an install, the slot list, the identities: replies carrying data) carry PAUSE when o.pause is on
+    const install = (...a) => transfer(() => installNow(...a));
+    const slots = (...a) => transfer(() => slotsNow(...a));
+    const identities = (...a) => transfer(() => identitiesNow(...a));
     return { info, slot, slots, install, pick, forget, route, identities, erasePlan, erase, eraseStatus, lock, abort, portLost, receive };
   }
 

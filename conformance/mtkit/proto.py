@@ -8,14 +8,17 @@ from dataclasses import dataclass
 from .syx import pack7, unpack7
 
 HEADER = bytes.fromhex("F000203C7D03")
-INFO, BEGIN, WRITE, END, PICK, FORGET, SLOT, BEGIN2, ROUTE, RESTART = range(1, 11)
+INFO, BEGIN, WRITE, END, PICK, FORGET, SLOT, BEGIN2, ROUTE, RESTART, LOCK, ERASE, ERASE_STATUS = range(1, 14)
 NAMES = {INFO: "INFO", BEGIN: "BEGIN", WRITE: "WRITE", END: "END", PICK: "PICK", FORGET: "FORGET", SLOT: "SLOT",
-         BEGIN2: "BEGIN2", ROUTE: "ROUTE", RESTART: "RESTART"}
+         BEGIN2: "BEGIN2", ROUTE: "ROUTE", RESTART: "RESTART", LOCK: "LOCK", ERASE: "ERASE",
+         ERASE_STATUS: "ERASE_STATUS"}
 OK, REFUSED, UNKNOWN, DRIVE_ERROR, NO_DRIVE = range(5)
 MSG_MIN, MSG_MAX, BODY_MAX = 10, 692, 600
 FIRST, LAST = 1, 62
 SECTOR = 512
-PROTO = 4                       # 2: BEGIN2; 3: ROUTE and INFO's 12th word (the root's flags); 4: the install checks
+PROTO = 6                       # 2: BEGIN2; 3: ROUTE and INFO's 12th word (the root's flags); 4: the install checks;
+                                # 5: LOCK (11); 6: ERASE (12), ERASE STATUS (13), INFO 16 words (dn2-wishes erase-split2.md)
+ERASE_MIN = 6
 CHECKS_MIN = 4                  # BEGIN refused (format v1), BEGIN / BEGIN2 / END answer a reason word (2.8)
 ROUTE_MIN = 3                   # a host never sends ROUTE to a receiver below this
 ROOT_NOBS = 0x1                 # the root's flags, bit 0: WITHDRAWN 2026-11-27 (the route without the reset wiped the +Drive);

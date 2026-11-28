@@ -79,6 +79,9 @@ A firmware without the receiver (stock alone, another build) does not answer at 
 | 8 | BEGIN2 | BEGIN's 48 bytes, then u32 img_len, u32 img_crc, u32 nranges, 4 × (u32 off, u32 len, u32 crc) | 108 | protocol 4: u32 the reason (2.8) |
 | 9 | ROUTE | u32 flags (bit 0 must be 0: the reset route; 1 is refused since 2026-11-27, section 2.6) | 4 | none |
 | 10 | RESTART | none | 0 | none (status 0, then the DN2 restarts 200 ms later; section 2.7) |
+| 11 | LOCK | u32 kind, u32 state, u32 bank, u32 count, count x u32 n | 16 + 4 count | u32 count, count x u8 item (protocol 5; dn2-wishes docs/design/multitone/lock.md 4) |
+| 12 | ERASE | u32 op, u32 target, u32 plan id, u32 confirm | 16 | u32 reason (protocol 6; dn2-wishes docs/design/multitone/erase-split2.md 2.1, 2.6) |
+| 13 | ERASE_STATUS | none | 0 | 96 B (protocol 6; erase-split2.md 2.6.4) |
 
 Older receivers: one of protocol 2 has no ROUTE (status 2) and sends INFO's first 11 words; one of protocol 1 has no
 BEGIN2 either (status 2), answers SLOT with 64 bytes and sends INFO's first 9 words. A host reads INFO's protocol

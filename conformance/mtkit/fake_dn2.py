@@ -8,6 +8,7 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass, field
 
+from . import erase as E
 from . import guest as G
 from . import proto as P
 from . import slot as sl
@@ -54,6 +55,7 @@ class FakeDN2:
     rx: Install | None = None
     remote_control: bool = False            # Wishes' REMOTE CONTROL setting (RESTART is refused while it is off or unset)
     restarts: int = 0                       # RESTARTs accepted (the DN2 would restart 200 ms later)
+    device: int = 48_340_992                # the +Drive's sectors (INFO word 14, protocol 6)
 
     # -- the +Drive --
     def read(self, sector: int) -> bytes:
@@ -128,6 +130,8 @@ class FakeDN2:
             return self._end()
         if cmd in (P.PICK, P.FORGET):
             return (self._forget(a) if cmd == P.FORGET else self._pick(a)), b""
+        if cmd in (P.ERASE, P.ERASE_STATUS) and self.proto >= P.ERASE_MIN:
+            return self._erase(a) if cmd == P.ERASE else (P.OK, self._erase_status())
         if cmd == P.SLOT:
             n = be32(a, 0) if len(a) >= 4 else 0
             if not P.FIRST <= n <= P.LAST:
@@ -138,8 +142,9 @@ class FakeDN2:
     def _info(self) -> bytes:
         rx, rt = self.rx, self.root()
         words = (self.proto, 1 if rx else 0, rx.slot if rx else 0, rx.next if rx else 0, rt.pick, rt.pending,
-                 rt.tries, 1 if self.booted_as_guest else 0, SLOTS, 0, 0, rt.flags)
-        count = 12 if self.proto >= 3 else 11 if self.proto == 2 else 9
+                 rt.tries, 1 if self.booted_as_guest else 0, SLOTS, 0, 0, rt.flags,
+                 3, 3, self.device, self._pending_op())     # (protocol 6: capabilities LOCK + ERASE, Wishes, sectors)
+        count = 16 if self.proto >= P.ERASE_MIN else 12 if self.proto >= 3 else 11 if self.proto == 2 else 9
         return b"".join(P.u32(w) for w in words[:count])
 
     def _route(self, a: bytes) -> int:
@@ -242,3 +247,50 @@ class FakeDN2:
         if self.root().pick == n and not self.put_pick(0):
             return P.DRIVE_ERROR
         return P.OK
+
+    # -- ERASE (protocol 6, dn2-wishes docs/design/multitone/erase-split2.md 2.1, 2.6): a receiver only schedules --
+    def _pending_op(self) -> int:
+        r = E.parse(self.read(E.REQ), b"MTER", 32)
+        return be32(r, 8) if r else 0
+
+    def _erase(self, a: bytes) -> tuple[int, bytes]:
+        """ERASE: 2.6.1's rules, then OPEN, PENDING, IN_USE; the request written (one sector); CANCEL zeroes it"""
+        if len(a) < 16:
+            return P.REFUSED, P.u32(1)
+        op, target, pid = struct.unpack_from(">3I", a, 0)
+        why = E.check_args(op, target, pid, a[12:16])
+        if why:
+            return P.REFUSED, P.u32(why)
+        if op == E.CANCEL:
+            if self._pending_op() and not self.write(E.REQ, ZERO):
+                return P.DRIVE_ERROR, P.u32(0)
+            return P.OK, P.u32(0)
+        if self.rx is not None:
+            return P.REFUSED, P.u32(3)
+        if self._pending_op():
+            return P.REFUSED, P.u32(4)
+        if op == E.SLOT and self.header(target).version:
+            return P.REFUSED, P.u32(5)
+        res = E.parse(self.read(E.RES), b"MTEZ", 68)
+        serial = be32(res, 20) + 1 if res else 1
+        return (P.OK if self.write(E.REQ, E.request(op, target, pid, serial)) else P.DRIVE_ERROR), P.u32(0)
+
+    def _erase_status(self) -> bytes:
+        """ERASE STATUS's 96 bytes (2.6.4)"""
+        d = bytearray(96)
+        q = E.parse(self.read(E.REQ), b"MTER", 32)
+        if q:
+            d[0], d[1] = 1, q[11]
+            d[4:20] = q[12:16] + q[16:20] + q[24:28] + q[20:24]
+            best = 0
+            for s in (E.CKA, E.CKB):
+                c = E.parse(self.read(s), b"MTEC", 40)
+                if c and c[8:12] == q[24:28] and c[12:16] == q[16:20] and be32(c, 16) > best:
+                    best = be32(c, 16)
+                    d[20], d[21], d[22] = 1, c[20], c[21]
+                    d[24:40] = c[8:12] + c[28:32] + c[32:36] + c[16:20]
+        r = E.parse(self.read(E.RES), b"MTEZ", 68)
+        if r:
+            d[40], d[41], d[42], d[43] = 1, r[8], r[9], r[10]
+            d[44:96] = r[12:64]
+        return bytes(d)

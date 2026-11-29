@@ -54,6 +54,7 @@ All numbers are big-endian (the ColdFire's own order): `u32` is 4 bytes, most si
 | 2 | unknown command |
 | 3 | a +Drive error (a read or write failed, or the read-back CRC differs) |
 | 4 | no +Drive, ERASE MOD DATA running, or stage 1 held (section 1.1) |
+| 5 | ROUTE only: the jump (bit 0) asked, and the stage 1 in the flash does not decide early (section 2.6); nothing written |
 
 **Status 4 comes first**: while the +Drive is not ready (or has fewer than 0x5D8000 sectors), or Wishes' ERASE MOD
 DATA runs, or stage 1 is held, every command answers status 4 with no data, and an open install is closed.
@@ -86,7 +87,7 @@ A firmware without the receiver (stock alone, another build) does not answer at 
 | 6 | FORGET | u32 slot | 4 | none |
 | 7 | SLOT | u32 slot | 4 | 128 B: the first 128 bytes of the slot's header sector |
 | 8 | BEGIN2 | BEGIN's 48 bytes, then u32 img_len, u32 img_crc, u32 nranges, 4 × (u32 off, u32 len, u32 crc) | 108 | protocol 4: u32 the reason (2.8) |
-| 9 | ROUTE | u32 flags (bit 0 must be 0: the reset route; 1 is refused since 2026-11-27, section 2.6) | 4 | none |
+| 9 | ROUTE | u32 flags (bit 0: 0 the reset route; 1 the jump, taken only under a stage 1 that decides early, else status 5; section 2.6) | 4 | none |
 | 10 | RESTART | none | 0 | none (status 0, then the DN2 restarts 200 ms later; section 2.7) |
 | 11 | LOCK | u32 kind, u32 state, u32 bank, u32 count, count x u32 n | 16 + 4 count | u32 count, count x u8 item (protocol 5; dn2-wishes docs/design/multitone/lock.md 4) |
 | 12 | ERASE | u32 op, u32 target, u32 plan id, u32 confirm | 16 | u32 reason (protocol 6; dn2-wishes docs/design/multitone/erase-split2.md 2.1, 2.6) |
@@ -112,7 +113,7 @@ first: it sends format v1 to protocol 1, and **never sends ROUTE or RESTART to a
 | 8 | 32 | the number of parts: 63 (slots 1..62) | slots |
 | 9 | 36 | what the healthy report did (below) | healthState |
 | 10 | 40 | how many times the healthy report ran | healthCalls |
-| 11 | 44 | the root's flags (section 4; bit 0: the route without the reset, withdrawn 2026-11-27: only an older build wrote it) | rootFlags |
+| 11 | 44 | the root's flags (section 4; bit 0: the route without the reset, section 2.6) | rootFlags |
 
 The page needs words 0..8 (36 bytes), takes 9 and 10 when they are there, and 11 from a receiver of protocol 3 or
 later. A root that does not read valid (section 4) is shown as a fresh one: pick 0, pending 0, tries 0, flags 0.
@@ -192,19 +193,31 @@ read-back of 7,718 sectors).
 
 ### 2.6 ROUTE: how stage 1 chains the pick (protocol 3)
 
-**The route without the reset is withdrawn (2026-11-27).** On the DN2 it made the guest's +Drive start-up fail, and
-stock then reformatted the +Drive at the next boot: all projects, presets, kits and samples were lost (Wishes'
-`docs/research/storage/drive-wipe-2026-11-27.md`). From that date a receiver refuses ROUTE with bit 0 set (status 1,
-nothing written), and stage 1 ignores the root's bit 0: every chain goes through the reset. ROUTE 0 still clears the
-bit on a root written by an older build (`spec/boot-rule.md`). **What follows is history, the behaviour before
-2026-11-27, kept as it was written; none of it applies any more.**
+**The route without the reset is back (2026-11-29), only with a stage 1 that decides early.** The old route (a late
+jump, after stock had started its +Drive) made the guest's +Drive start-up fail, and stock then reformatted the +Drive
+at the next boot: all projects, presets, kits and samples were lost (Wishes'
+`docs/research/storage/drive-wipe-2026-11-27.md`); from 2026-11-27 to 2026-11-29 every receiver refused bit 0. Stage 1
+since Wishes' main ba801720 (nobs2 stage B2, Wishes' `docs/design/multitone/nobs2.md` sections 2.7 and 9) decides
+before stock starts and jumps from there, every driver put back and the card handed over IDLE; it honours the root's
+bit 0 again. So a receiver takes ROUTE with bit 0 set **only when the stage 1 in the flash decides early**, and
+answers **status 5 (NOT EARLY)** otherwise, nothing written:
+
+- stage 1 itself: when it is built with the early decision (B2 and later);
+- Wishes booted as a guest: when the kernel's head at 0x47F00000 (`mt_head`: magic 'MTKT', build id, state pointer,
+  capabilities) has capability bit 0 (`MT_HEAD_EARLY`, stage 1 built since 2026-11-29), or its build id is one of the
+  early stage 1 builds made before that bit (`0x09A66287`, `DN2multitone_s1_ba801720_TEST.syx`);
+- Wishes flashed as the OS (no stage 1), or a guest of an older stage 1 (f2c324b1 and before): status 5.
+
+ROUTE 0 (the reset route) is always taken. A receiver built between 2026-11-27 and 2026-11-29 answers status 1 to bit
+0 (it refuses it outright). The rest of this section is the command as it was first written (2026-11-25); the jump it
+describes is now the early one.
 
 `args`: u32 flags. Refused (1) when the body is shorter than 7 bytes (no flags word). Else the root is read (one that
 does not read valid is taken as a fresh one: nothing picked), bit 0 of its flags word is set to the argument's bit 0,
 and it is written back with every other field as it was (status 3 if the write fails). The argument's other bits are
 ignored. INFO's word 11 reads the flags back.
 
-- **1, the route without the reset (WITHDRAWN: now refused):** at the next chained boot stage 1 jumps into the picked guest without resetting
+- **1, the route without the reset (the jump; under an early stage 1 only, status 5 otherwise):** at the next chained boot stage 1 jumps into the picked guest without resetting
   the DN2, when the guest's start-up allows it (Wishes' `docs/design/multitone-nobs.md`); else, or when a wait runs
   out, it takes the reset route.
 - **0, the reset route** (the default; a fresh root has it): stage 1 resets the DN2 into the guest.

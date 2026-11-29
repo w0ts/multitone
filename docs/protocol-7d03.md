@@ -3,7 +3,8 @@
 This is the one description of the SysEx channel the device manager's Firmware tab speaks to the Digitone II, to
 store a firmware in one of Multitone's slots on the +Drive, pick the slot stage 1 boots, forget a slot and list them.
 **Protocol 4** (2026-11-28: the install checks, section 2.8; format v1 refused); a page speaks protocol 1, 2, 3 and 4.
-Protocol 3 added the route, 2 format v2.
+Protocol 3 added the route, 2 format v2. **Protocol 7** (2026-11-29, dn2-wishes branch `claude/slotnote`) adds the
+slot's NOTE: command 14 and BEGIN2's note (section 2.9), INFO's capabilities bit 3.
 
 - The DN2's side: `csrc/multitone/guestrx.c`, with `s1.h` (the root and slot structures) and `mt.h`, in the Wishes
   repository (github.com/w0ts/dn2-wishes, branch `claude/mt-testB`, commit be5d9ee0; protocol 2 was `claude/mt-speed2`,
@@ -92,6 +93,7 @@ A firmware without the receiver (stock alone, another build) does not answer at 
 | 11 | LOCK | u32 kind, u32 state, u32 bank, u32 count, count x u32 n | 16 + 4 count | u32 count, count x u8 item (protocol 5; dn2-wishes docs/design/multitone/lock.md 4) |
 | 12 | ERASE | u32 op, u32 target, u32 plan id, u32 confirm | 16 | u32 reason (protocol 6; dn2-wishes docs/design/multitone/erase-split2.md 2.1, 2.6) |
 | 13 | ERASE_STATUS | none | 0 | 96 B (protocol 6; erase-split2.md 2.6.4) |
+| 14 | NOTE | u32 slot, 0..32 bytes of text | 4 + n | none (protocol 7; section 2.9) |
 
 Older receivers: one of protocol 2 has no ROUTE (status 2) and sends INFO's first 11 words; one of protocol 1 has no
 BEGIN2 either (status 2), answers SLOT with 64 bytes and sends INFO's first 9 words. A host reads INFO's protocol
@@ -189,7 +191,9 @@ read-back of 7,718 sectors).
 - **FORGET** slot: refused (1) for 0 or above 62. The slot's header sector is zeroed (3 if that fails); when the root's
   pick was that slot, the root is written with pick 0, pending 0, tries 0, last_why 0, its flags kept.
 - **SLOT** slot: refused (1) for 0, above 62, or a failed read. Else the first 128 bytes of the slot's header sector, as
-  they are: a v1 header (64 bytes, then whatever follows), a v2 header, or zeros for an empty slot.
+  they are: a v1 header (64 bytes, then whatever follows), a v2 header, or zeros for an empty slot. Protocol 6: a
+  second u32 `part`, 1: the sector's bytes 128..255 instead: the MTID identity record (128..191), then (protocol 7) the
+  note record (192..255, section 2.9).
 
 ### 2.6 ROUTE: how stage 1 chains the pick (protocol 3)
 
@@ -270,12 +274,51 @@ calls of FORMAT 0x4012F612 and the factory content 0x4012F8E8 no more than stock
 registry line. The kernel keeps its own boot check of SITE 1..3 and every ANCHOR (a slot written by an older receiver
 or another tool): such a guest is not booted, stage 1 boots instead.
 
+### 2.9 NOTE: the slot's note (protocol 7, 2026-11-29)
+
+The User, 2026-11-29: "we should have comment/name for slots", "without it I don't know what is what" (three slots all
+showing "w0ts Wishes 0.76.1 11-29"). Each slot may carry a NOTE beside its identity: up to 32 bytes of printable ASCII,
+shown in stage 1's PLAY list (one line a slot: its number, its identity, its note; dn2-wishes `csrc/multitone/list.c`)
+and by the hosts.
+
+The note record, the slot's header sector bytes 192..255 (SLOT part 1's bytes 64..127):
+
+| offset | size | field |
+|---|---|---|
+| 0 | 4 | magic 0x4D544E54 ('MTNT') |
+| 4 | 2 | layout 1 |
+| 6 | 2 | the text's length, 1..32 |
+| 8 | 32 | the text (as sent: a reader shows a byte outside 0x20..0x7E as '?') |
+| 40 | 20 | zeros |
+| 60 | 4 | CRC-32 of the 60 bytes before it |
+
+It lies outside both CRCs stage 1 checks (the header's bytes 0..127, the MTID record 128..191): a note never decides a
+boot. A record whose magic, layout, length or CRC do not hold is no note. BEGIN and FORGET zero the whole sector (no
+note); a slot written before protocol 7 has zeros there (no note).
+
+- **At install:** BEGIN2 takes 32 more bytes after desc_off (args 112..143): the note, NUL-padded (empty: no note).
+  A host sends desc_off 0xFFFFFFFF there when the image has no descriptor. END writes the record with the header.
+- **Later, NOTE (14):** u32 slot, then 0..32 bytes of text (up to the first NUL). The record is rewritten in the slot's
+  header sector and nothing else of the sector changes; no text zeroes it (no note). Refused (1) for a slot without a
+  valid header (0, 63, an empty slot) and while an install is open; 3 when the sector's read or write fails.
+- **INFO word 12** (capabilities) bit 3: this receiver takes NOTE and BEGIN2's note. A host sends neither unless the
+  receiver speaks protocol 7 and has the bit.
+
+Hosts fill the note from the file's name at install unless told otherwise: the version, the tag and the commit's first
+6 hex digits, e.g. `DN2wishes_v0.76.1_11-29_usbfs2_5932e578_TEST.syx` -> `0.76.1 usbfs2 5932e5` (`autoNote`, dn2-wishes
+`scripts/mt_cli.py auto_note`). The PLAY list leaves out a note's words that repeat a word of the identity, and the
+identity's date when there is a note: `12*WISHES 0.76.1 USBFS2 5932E5`.
+
 ## 3. Constants
 
 <!-- check:constants -->
 | JS (multitone-fw.js C.) | value | what |
 |---|---|---|
-| PROTO | 6 | the protocol this document describes |
+| PROTO | 7 | the protocol this document describes |
+| NOTE_MIN | 7 | the first protocol with NOTE (14) and BEGIN2's note (2.9) |
+| CAP_NOTE | 8 | INFO word 12, bit 3: NOTE |
+| MAGIC_NOTE | 0x4D544E54 | 'MTNT', a slot's note record (2.9) |
+| NOTE_MAX | 32 | a note's text, at most |
 | CHECKS_MIN | 4 | the first protocol with the install checks: BEGIN refused, the reason words (2.8) |
 | PROTO_MIN | 1 | the oldest protocol a page speaks |
 | ROUTE_MIN | 3 | the first protocol with ROUTE and INFO's word 11 |

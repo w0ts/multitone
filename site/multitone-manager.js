@@ -77,8 +77,11 @@
 #mgrDlg .taggrid label { display: flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; padding: 2px 0; white-space: nowrap; }
 #mgrDlg .taggrid input { margin: 0; }
 .mgr .tagrow { flex: none; display: flex; align-items: flex-start; gap: var(--sp-2); margin: 0 0 var(--sp-2); }
-.mgr .tagrow select { flex: none; } .mgr .tagfilter { flex: 1; min-width: 0; } .mgr .tagfilter summary { cursor: pointer; padding: 4px 0; }
-.mgr .tagfilter .note { margin: 4px 0 2px; } .mgr .tagchips { display: flex; flex-wrap: wrap; gap: 4px; }
+.mgr .tagrow[hidden], .mgr .tagpanel[hidden] { display: none; } .mgr .tagrow { flex-direction: column; align-items: stretch; gap: 4px; }
+.mgr .tagbar { display: flex; align-items: center; gap: 6px; } .mgr .tagbar input[type=text] { flex: 1 1 6em; min-width: 4em; width: auto; padding-top: 3px; padding-bottom: 3px; }
+.mgr .tagbar .mini { flex: none; padding: 1px 8px; font-size: 13px; min-height: 0; line-height: 1.5; }
+.mgr .tagchips { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; margin: 0 0 3px; } .mgr .tagchips .glabel { flex: none; width: 5.5em; margin: 0; font-size: 12px; }
+.mgr .tagchips button { padding: 0 7px; font-size: 13px; min-height: 0; line-height: 1.6; }
 .mgr .tagchips button[aria-pressed="true"] { background: var(--accent, #4fd1c5); color: #000; }
 #mgrDlg { width: min(640px, calc(100vw - 32px)); padding-top: var(--sp-2); padding-bottom: var(--sp-2); } #mgrDlg p { margin: 0 0 4px; } #mgrDlg .row { margin-top: var(--sp-2); }
 .mgr-dlg-wide, #mgrDlg { max-width: min(640px, calc(100vw - 32px)); }

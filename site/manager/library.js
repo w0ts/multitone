@@ -65,6 +65,7 @@ export function mountLibrary(panel, ctx, kind) {
   const pressed = () => bankBtns.forEach((btn) => btn.setAttribute("aria-pressed", String(btn.textContent === wanted)));
 
   function pick(b) {
+    if (searchOpen) { searchOpen = false; searchBtn.setAttribute("aria-pressed", "false"); searchRow.hidden = true; }   // a bank pressed: back to the banks
     wanted = b; sel.clear();
     pressed();
     if (cache.has(b)) { bank = cache.get(b); render(); st.set(`Bank ${b}: ${bank.used} of ${ctx.dnx.BANK_SIZE[kind]} used.`); if (kind === "preset") machines(bank); return; }
@@ -126,8 +127,23 @@ export function mountLibrary(panel, ctx, kind) {
   // search (the User, 2026-11-29): a name typed or a tag ticked searches ALL banks (read when the tab opens); the
   // result is one list with each row's bank in its slot; no ticks or drags there (those act on the bank shown)
   const tagSel = new Set();      // tag names ticked in the filter
-  const tagAny = el("select", { "aria-label": "Match all or any ticked tag" }, el("option", { value: "all" }, "All"), el("option", { value: "any" }, "Any"));
-  const flat = () => !!(filter.value.trim() || tagSel.size);
+  let anyTag = false;            // false: a preset must carry ALL ticked tags; true: ANY of them
+  const tagAny = el("button", { class: "quiet mini", type: "button", title: "Match every ticked tag (All) or at least one (Any): click to switch", "aria-label": "Match all or any ticked tag", onclick: (ev) => {
+    ev.preventDefault();                                   // inside the summary: do not fold the tag list
+    anyTag = !anyTag; tagAny.textContent = anyTag ? "Any" : "All"; render();
+  } }, "All");
+  // the "search" button opens the search row (name + tags); while it is open and has something typed or ticked, ALL banks are searched
+  let searchOpen = false;
+  const flat = () => searchOpen && !!(filter.value.trim() || tagSel.size);
+  const searchBtn = el("button", { class: "quiet", "aria-pressed": "false", title: "Search all banks by name and tags", onclick: () => setSearch(!searchOpen) }, "search");
+  function setSearch(open) {
+    searchOpen = open;
+    searchBtn.setAttribute("aria-pressed", String(open));
+    searchRow.hidden = !open;
+    if (open) filter.focus();
+    render();
+    if (!open && bank) st.set(`Bank ${bank.bank}: ${bank.used} of ${ctx.dnx.BANK_SIZE[kind]} used.`);
+  }
   function matches(e) {
     if (!e.occupied) return false;
     const q = filter.value.trim().toUpperCase();
@@ -135,7 +151,7 @@ export function mountLibrary(panel, ctx, kind) {
     if (!tagSel.size) return true;
     const have = e.tags != null ? ctx.dnx.tagNames(e.tags).map((t) => t.toUpperCase()) : [];
     const want = [...tagSel];
-    return tagAny.value === "any" ? want.some((t) => have.includes(t)) : want.every((t) => have.includes(t));
+    return anyTag ? want.some((t) => have.includes(t)) : want.every((t) => have.includes(t));
   }
   const found = () => ctx.dnx.BANKS.flatMap((b) => (cache.get(b)?.entries || []).filter(matches).map((e) => ({ e, b })));
   function render() {
@@ -162,7 +178,7 @@ export function mountLibrary(panel, ctx, kind) {
     const rows = found();
     tbody.replaceChildren(...rows.map(({ e, b }) => el("tr", {},
       el("td", {}),
-      el("td", { class: "slot", title: `Show bank ${b}`, style: "cursor:pointer", onclick: () => { filter.value = ""; clearTags(); pick(b); } }, `${b}${String(e.index).padStart(3, "0")}`),
+      el("td", { class: "slot", title: `Show bank ${b}`, style: "cursor:pointer", onclick: () => pick(b) }, `${b}${String(e.index).padStart(3, "0")}`),
       el("td", { title: e.writable === false ? "Write-protected on the DN2 (factory content)" : null }, e.writable === false && lockMark(), e.name),
       kind === "preset" && el("td", { class: "note mach", title: machineText(e) }, machineText(e)),
       kind === "preset" && el("td", { class: "note tags", title: tagText(e) }, tagText(e)),
@@ -176,20 +192,20 @@ export function mountLibrary(panel, ctx, kind) {
   // the tag filter: one chip per tag, grouped as in the edit popup; the summary says how many are ticked
   const clearTags = () => { tagSel.clear(); for (const c of tagChips) c.setAttribute("aria-pressed", "false"); };
   const tagChips = [];
-  const tagSum = el("summary", {}, "Tags");
-  const tagSummary = () => { tagSum.textContent = tagSel.size ? `Tags (${tagSel.size})` : "Tags"; };
-  const tagBox = kind === "preset" ? el("details", { class: "tagfilter" }, tagSum, ...tagGroups(ctx.dnx.presetTagNames()).flatMap(([label, names]) => [
-    el("p", { class: "note" }, label),
-    el("div", { class: "tagchips" }, ...names.map((n) => {
+  // one compact line: [▸ Tags (n)] [All] [search box]; the tag buttons open below it, each group on its own line
+  let tagsOpen = false;
+  const tagToggle = el("button", { class: "quiet mini", type: "button", "aria-expanded": "false", onclick: () => { tagsOpen = !tagsOpen; tagPanel.hidden = !tagsOpen; tagSummary(); } }, "▸ Tags");
+  const tagSummary = () => { tagToggle.textContent = `${tagsOpen ? "▾" : "▸"} Tags${tagSel.size ? ` (${tagSel.size})` : ""}`; tagToggle.setAttribute("aria-expanded", String(tagsOpen)); };
+  const tagPanel = kind === "preset" ? el("div", { class: "tagpanel", hidden: true }, ...tagGroups(ctx.dnx.presetTagNames()).map(([label, names]) =>
+    el("div", { class: "tagchips" }, el("span", { class: "note glabel" }, label), ...names.map((n) => {
       const chip = el("button", { class: "quiet", "aria-pressed": "false", onclick: () => {
         if (tagSel.delete(n.toUpperCase())) chip.setAttribute("aria-pressed", "false"); else { tagSel.add(n.toUpperCase()); chip.setAttribute("aria-pressed", "true"); }
         render();
       } }, n.toLowerCase());
       tagChips.push(chip);
       return chip;
-    })),
-  ])) : null;
-  tagAny.addEventListener("change", render);
+    })))) : null;
+  const tagBar = el("div", { class: "tagbar" }, kind === "preset" && tagToggle, kind === "preset" && tagAny, filter);
   filter.addEventListener("input", render);
   sel.bind(() => (flat() || !bank) ? [] : bank.entries.filter((e) => e.occupied).map((e) => e.index), render);
 
@@ -422,8 +438,10 @@ export function mountLibrary(panel, ctx, kind) {
 
   // one line (the User, 2026-11-27): the banks, ↻, the search, then the ticked ones' download and delete as icons;
   // all / some / none is the tick box at the head of the list
-  const tools = el("div", { class: panes ? "pane-head banks oneline" : "row banks" }, sel.head, ...bankBtns, el("button", { class: "quiet", title: "Read this bank again", "aria-label": "Read this bank again", onclick: reread }, "↻"), filter, lockBtn, sel.btn);
-  const tagRow = kind === "preset" ? el("div", { class: "pane-head tagrow" }, tagAny, tagBox) : null;   // match All / Any + the tag chips
+  const tools = el("div", { class: panes ? "pane-head banks oneline" : "row banks" }, sel.head, ...bankBtns, el("button", { class: "quiet", title: "Read this bank again", "aria-label": "Read this bank again", onclick: reread }, "↻"), searchBtn, lockBtn, sel.btn);
+  // the search row, shown by the search button: the name, match All / Any, then the tag buttons
+  const searchRow = el("div", { class: "pane-head tagrow", hidden: true }, tagBar, tagPanel);
+  const tagRow = searchRow;
   const list = el("div", panes ? { class: "pane-body" } : { class: "scrollbox", style: "max-height:max(320px, calc(100vh - 240px))" },
     el("table", { class: "oneline" }, el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Slot"), el("th", {}, "Name"), kind === "preset" && el("th", {}, "Machine"), kind === "preset" && el("th", {}, "Tags"), el("th", {}, ""))), tbody));
   if (panes) {

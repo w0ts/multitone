@@ -73,7 +73,14 @@
 /* the computer's list fits its pane, one line a row (the User, 2026-11-27: "trashbin icon is cut"): fixed columns for
    the tick, the size and the trash; the name takes the rest, cut with "…" (its title holds the whole name) */
 .mgr .mstatus { margin: 0 0 var(--sp-2); } .mgr .mstatus .note { margin: 0; }
-.mgr .taggrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(9em, 1fr)); gap: 2px var(--sp-2); max-height: 50vh; overflow: auto; }
+.mgr .taggrid, #mgrDlg .taggrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5em, 1fr)); gap: 0 var(--sp-2); max-height: 50vh; overflow: auto; }
+#mgrDlg .taggrid label { display: flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; padding: 2px 0; white-space: nowrap; }
+#mgrDlg .taggrid input { margin: 0; }
+.mgr .tagrow { flex: none; display: flex; align-items: flex-start; gap: var(--sp-2); margin: 0 0 var(--sp-2); }
+.mgr .tagrow select { flex: none; } .mgr .tagfilter { flex: 1; min-width: 0; } .mgr .tagfilter summary { cursor: pointer; padding: 4px 0; }
+.mgr .tagfilter .note { margin: 4px 0 2px; } .mgr .tagchips { display: flex; flex-wrap: wrap; gap: 4px; }
+.mgr .tagchips button[aria-pressed="true"] { background: var(--accent, #4fd1c5); color: #000; }
+#mgrDlg { width: min(640px, calc(100vw - 32px)); padding-top: var(--sp-2); padding-bottom: var(--sp-2); } #mgrDlg p { margin: 0 0 4px; } #mgrDlg .row { margin-top: var(--sp-2); }
 .mgr-dlg-wide, #mgrDlg { max-width: min(640px, calc(100vw - 32px)); }
 .mgr dl.sysinfo { display: grid; grid-template-columns: max-content 1fr; gap: 6px var(--sp-4); margin: 0; font-size: 14px; }
 .mgr dl.sysinfo dt { color: var(--dim); margin: 0; } .mgr dl.sysinfo dd { margin: 0; font-family: var(--font-mono); }

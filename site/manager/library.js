@@ -1,7 +1,7 @@
 // Presets and Kits tabs (one module, two kinds): a bank at a time, A..H. Download, upload, rename
 // (presets), delete. Through DNX: listLibraryBank / readLibraryObject / safeWriteFile.
 // DNX's own note: a preset or kit WRITE was proven on a Digitone 1, never on a Digitone II.
-import { el, section, download, ask, statusLine, multiSelect, iconButton, lockMark, lockButton, errorText, editDialog } from "./ui.js";
+import { el, section, download, ask, statusLine, multiSelect, iconButton, lockMark, lockButton, errorText, editDialog, tagGroups } from "./ui.js";
 import { localPane, safeFileName } from "./localdir.js";
 import { readSoundFile, presetZip } from "./soundfile.js";
 import { twoPanes } from "./twopanes.js";
@@ -72,7 +72,7 @@ export function mountLibrary(panel, ctx, kind) {
   }
 
   let reading = false;       // this tab's read in flight: a bank pressed meanwhile is read right after it
-  async function read() {
+  async function read(info = true) {      // INFO false: the machines and tags are left to the caller (the open-time read of everything)
     if (reading) return;
     reading = true;
     try {
@@ -91,7 +91,7 @@ export function mountLibrary(panel, ctx, kind) {
     } finally {
       reading = false;
     }
-    if (kind === "preset") machines(bank);
+    if (kind === "preset" && info) await machines(bank);
   }
   // each occupied preset's machine, read after the list (the list itself carries names only)
   let nameMap = new Map();
@@ -107,7 +107,7 @@ export function mountLibrary(panel, ctx, kind) {
         ctx.progress(done++, todo.length);
         try { const info = await ctx.dnx.presetInfo(await ctx.getDevice(), b.bank, e.index); e.machine = info.machine; e.tags = info.tags; }
         catch (_) { e.machine = null; e.tags = null; }
-        if (bank === b) fillInfo(e);                 // its two cells only: no redraw of the list (the User: "the view flashes")
+        if (bank === b && !flat()) fillInfo(e);                 // its two cells only: no redraw of the list (the User: "the view flashes")
       }
       return true;
     }).finally(() => ctx.progress(null));
@@ -123,11 +123,25 @@ export function mountLibrary(panel, ctx, kind) {
     if (m) { m.textContent = machineText(e); m.title = m.textContent; }
     if (g) { g.textContent = tagText(e); g.title = g.textContent; }
   }
-  function render() {
-    if (!bank) { tbody.replaceChildren(); return; }
+  // search (the User, 2026-11-29): a name typed or a tag ticked searches ALL banks (read when the tab opens); the
+  // result is one list with each row's bank in its slot; no ticks or drags there (those act on the bank shown)
+  const tagSel = new Set();      // tag names ticked in the filter
+  const tagAny = el("select", { "aria-label": "Match all or any ticked tag" }, el("option", { value: "all" }, "All"), el("option", { value: "any" }, "Any"));
+  const flat = () => !!(filter.value.trim() || tagSel.size);
+  function matches(e) {
+    if (!e.occupied) return false;
     const q = filter.value.trim().toUpperCase();
+    if (q && !e.name.toUpperCase().includes(q)) return false;
+    if (!tagSel.size) return true;
+    const have = e.tags != null ? ctx.dnx.tagNames(e.tags).map((t) => t.toUpperCase()) : [];
+    const want = [...tagSel];
+    return tagAny.value === "any" ? want.some((t) => have.includes(t)) : want.every((t) => have.includes(t));
+  }
+  const found = () => ctx.dnx.BANKS.flatMap((b) => (cache.get(b)?.entries || []).filter(matches).map((e) => ({ e, b })));
+  function render() {
+    if (flat()) { renderFound(); return; }
+    if (!bank) { tbody.replaceChildren(); return; }
     tbody.replaceChildren(...bank.entries
-      .filter((e) => !q || (e.occupied && e.name.toUpperCase().includes(q)))
       .map((e) => el("tr", { "data-slot": e.index, class: e.occupied && sel.chosen.has(e.index) ? "sel" : null, draggable: panes && e.occupied ? "true" : null, ondragstart: panes && e.occupied ? (ev) => dragRow(ev, e) : null,
         onclick: e.occupied ? (ev) => sel.rowClick(ev, e.index) : null },
         el("td", {}, e.occupied && sel.box(e.index)),
@@ -141,31 +155,66 @@ export function mountLibrary(panel, ctx, kind) {
         el("td", { class: "acts" }, e.occupied && kind === "preset" && e.writable !== false && iconButton("rename", "Edit name and tags", () => editOnDrive(e))))));
     sel.sync();                                       // the head's all / some / none follows the rows shown
     panes?.sync?.();
+    tagSummary();
   }
+  // the search result: every bank's matches in one list; the slot (with its bank) opens that bank
+  function renderFound() {
+    const rows = found();
+    tbody.replaceChildren(...rows.map(({ e, b }) => el("tr", {},
+      el("td", {}),
+      el("td", { class: "slot", title: `Show bank ${b}`, style: "cursor:pointer", onclick: () => { filter.value = ""; clearTags(); pick(b); } }, `${b}${String(e.index).padStart(3, "0")}`),
+      el("td", { title: e.writable === false ? "Write-protected on the DN2 (factory content)" : null }, e.writable === false && lockMark(), e.name),
+      kind === "preset" && el("td", { class: "note mach", title: machineText(e) }, machineText(e)),
+      kind === "preset" && el("td", { class: "note tags", title: tagText(e) }, tagText(e)),
+      el("td", { class: "acts" }, kind === "preset" && e.writable !== false && iconButton("rename", "Edit name and tags", () => editOnDrive(e, b))))));
+    sel.sync();
+    panes?.sync?.();
+    tagSummary();
+    const unread = ctx.dnx.BANKS.filter((b) => !cache.has(b)).length;
+    st.set(`${rows.length} found in all banks${unread ? ` (${unread} banks not read yet)` : ""}.`);
+  }
+  // the tag filter: one chip per tag, grouped as in the edit popup; the summary says how many are ticked
+  const clearTags = () => { tagSel.clear(); for (const c of tagChips) c.setAttribute("aria-pressed", "false"); };
+  const tagChips = [];
+  const tagSum = el("summary", {}, "Tags");
+  const tagSummary = () => { tagSum.textContent = tagSel.size ? `Tags (${tagSel.size})` : "Tags"; };
+  const tagBox = kind === "preset" ? el("details", { class: "tagfilter" }, tagSum, ...tagGroups(ctx.dnx.presetTagNames()).flatMap(([label, names]) => [
+    el("p", { class: "note" }, label),
+    el("div", { class: "tagchips" }, ...names.map((n) => {
+      const chip = el("button", { class: "quiet", "aria-pressed": "false", onclick: () => {
+        if (tagSel.delete(n.toUpperCase())) chip.setAttribute("aria-pressed", "false"); else { tagSel.add(n.toUpperCase()); chip.setAttribute("aria-pressed", "true"); }
+        render();
+      } }, n.toLowerCase());
+      tagChips.push(chip);
+      return chip;
+    })),
+  ])) : null;
+  tagAny.addEventListener("change", render);
   filter.addEventListener("input", render);
-  sel.bind(() => !bank ? [] : bank.entries.filter((e) => e.occupied && (!filter.value.trim() || e.name.toUpperCase().includes(filter.value.trim().toUpperCase()))).map((e) => e.index), render);
+  sel.bind(() => (flat() || !bank) ? [] : bank.entries.filter((e) => e.occupied).map((e) => e.index), render);
 
-  const slotName = (e) => `${bank.bank}${String(e.index).padStart(3, "0")}`;
+  const slotName = (e, letter = bank.bank) => `${letter}${String(e.index).padStart(3, "0")}`;
 
 
   // ---- editing a preset's name and tags (the User, 2026-11-27), on the DN2 and in the folder ----
   const tagChoices = () => ctx.dnx.presetTagNames();
-  const editOnDrive = async (e) => {
+  const editOnDrive = async (e, letter = bank.bank) => {      // LETTER: the entry's bank (a search result may be from any)
     const now = { name: e.name, tags: e.tags != null ? ctx.dnx.tagNames(e.tags) : null };
     if (now.tags == null) {                          // its tags not read yet: read them first
-      const info = await ctx.job(`Reading ${slotName(e)}`, async () => ctx.dnx.presetInfo(await ctx.getDevice(), bank.bank, e.index), { pause: false });
+      const info = await ctx.job(`Reading ${slotName(e, letter)}`, async () => ctx.dnx.presetInfo(await ctx.getDevice(), letter, e.index), { pause: false });
       if (!info) return;
       e.machine = info.machine; e.tags = info.tags; now.tags = ctx.dnx.tagNames(info.tags);
     }
-    const want = await editDialog(`${slotName(e)} ${e.name}`, now.name, now.tags, tagChoices());
+    const want = await editDialog(`${slotName(e, letter)} ${e.name}`, now.name, now.tags, tagChoices());
     if (!want) return;
     await ctx.job(`Editing ${e.name}`, async () => {
-      const r = await ctx.dnx.editPreset(await ctx.getDevice(), bank.bank, e.index, want, (t) => st.set(t));
-      const fresh = await ctx.dnx.listBank(await ctx.getDevice(), kind, bank.bank);
-      for (const x of fresh.entries) { const old = bank.entries.find((y) => y.index === x.index && y.occupied); if (old && x.occupied) { x.machine = old.machine; x.tags = old.tags; } }
+      const r = await ctx.dnx.editPreset(await ctx.getDevice(), letter, e.index, want, (t) => st.set(t));
+      const fresh = await ctx.dnx.listBank(await ctx.getDevice(), kind, letter);
+      const was = cache.get(letter);
+      for (const x of fresh.entries) { const old = was?.entries.find((y) => y.index === x.index && y.occupied); if (old && x.occupied) { x.machine = old.machine; x.tags = old.tags; } }
       const mine = fresh.entries.find((x) => x.index === e.index);
       if (mine && r.outcome === "written") mine.tags = ctx.dnx.encodeTagNames(r.to.tags);
-      bank = fresh; cache.set(bank.bank, bank); render();
+      cache.set(letter, fresh); if (bank?.bank === letter) bank = fresh; render();
       st.set(r.outcome === "written" ? `${r.from.name} → ${r.to.name}: ${r.verified ? "written and read back" : "written, NOT verified"}${r.notes.length ? ` (${r.notes.join("; ")})` : ""}.`
         : r.outcome === "unchanged" ? "Nothing changed." : "Cancelled.", r.outcome === "written" && !r.verified ? "warn" : "ok");
     }, { pause: false });   // one preset: no pause (the User, 2026-11-28)
@@ -374,19 +423,42 @@ export function mountLibrary(panel, ctx, kind) {
   // one line (the User, 2026-11-27): the banks, ↻, the search, then the ticked ones' download and delete as icons;
   // all / some / none is the tick box at the head of the list
   const tools = el("div", { class: panes ? "pane-head banks oneline" : "row banks" }, sel.head, ...bankBtns, el("button", { class: "quiet", title: "Read this bank again", "aria-label": "Read this bank again", onclick: reread }, "↻"), filter, lockBtn, sel.btn);
+  const tagRow = kind === "preset" ? el("div", { class: "pane-head tagrow" }, tagAny, tagBox) : null;   // match All / Any + the tag chips
   const list = el("div", panes ? { class: "pane-body" } : { class: "scrollbox", style: "max-height:max(320px, calc(100vh - 240px))" },
     el("table", { class: "oneline" }, el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Slot"), el("th", {}, "Name"), kind === "preset" && el("th", {}, "Machine"), kind === "preset" && el("th", {}, "Tags"), el("th", {}, ""))), tbody));
   if (panes) {
     panes = twoPanes({
       left: { node: local.node, dragType: DRAG.local },
-      right: { node: el("div", { class: "pane device" }, tools, list), dragType: DRAG.device },
+      right: { node: el("div", { class: "pane device" }, tools, tagRow, list), dragType: DRAG.device },
       toRight: { run: () => sendLocal(local.chosenFiles().map((f) => f.name)), ready: rightReady, drop: dropRight },
       toLeft: { run: () => saveLocal([...sel.chosen]), ready: leftReady, drop: ({ items }) => Array.isArray(items) && saveLocal(items) },
     });
     panel.append(section(null, st.node, panes.node));
   } else {
-    panel.append(section(null, tools, st.node, list));
+    panel.append(section(null, tools, tagRow, st.node, list));
+  }
+  // the tab opens on bank A, read at once; then every other bank and, for presets, every preset's machine and tags, so a
+  // search covers all banks (the User, 2026-11-29: "read everything on open")
+  // ONE job, ONE progress bar from 0 to 100 % (the User, 2026-11-29): the banks first (the bar waits), then every preset's info
+  async function loadAll() {
+    if (!cache.size) return;                       // bank A failed (no DN2): nothing to go on with
+    nameMap = await names();
+    await ctx.job(`Reading every ${kind} bank`, async () => {
+      for (const b of ctx.dnx.BANKS) if (!cache.has(b)) cache.set(b, await ctx.dnx.listBank(await ctx.getDevice(), kind, b));
+      if (kind !== "preset") return true;
+      const todo = ctx.dnx.BANKS.flatMap((b) => cache.get(b).entries.filter((e) => e.occupied && e.machine === undefined).map((e) => ({ e, b })));
+      let done = 0;
+      for (const { e, b } of todo) {
+        ctx.progress(done++, todo.length);
+        try { const info = await ctx.dnx.presetInfo(await ctx.getDevice(), b, e.index); e.machine = info.machine; e.tags = info.tags; }
+        catch (_) { e.machine = null; e.tags = null; }
+        if (!flat() && bank?.bank === b) fillInfo(e);
+        else if (flat() && done % 25 === 0) render();        // the results grow as the tags come in
+      }
+      return true;
+    });
+    if (flat()) render();
   }
   pressed();
-  read();                    // the tab opens on bank A, read at once
+  read(false).then(loadAll);
 }

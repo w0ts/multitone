@@ -52,14 +52,32 @@ export function askText(question, value = "", maxLength = 15) {
   });
 }
 
+/** The tag dialog's groups (the User, 2026-11-29): drum sounds, synth type; every other tag lands in "Other". Each group sorted A-Z. */
+const TAG_GROUPS = [
+  ["Drum sounds", ["KICK", "SNARE", "HI-HAT", "CYMBAL", "PERCUSSION"]],
+  ["Synth type", ["LEAD", "PAD", "BASS", "CHORD", "ARPEGGIO", "TEXTURE", "BRASS", "STRINGS"]],
+];
+
+/** ALL (every tag name) -> [[group label, names A-Z]]: Drum sounds, Synth type, then Other; empty groups left out */
+export function tagGroups(all) {
+  const placed = new Set(TAG_GROUPS.flatMap(([, names]) => names));
+  const groups = TAG_GROUPS.map(([label, names]) => [label, all.filter((t) => names.includes(t.toUpperCase()))]);
+  groups.push(["Other", all.filter((t) => !placed.has(t.toUpperCase()))]);
+  return groups.map(([label, names]) => [label, [...names].sort((a, b) => a.localeCompare(b))]).filter(([, names]) => names.length);
+}
+
 /** Edit a preset's name and tags (the User, 2026-11-27): TITLE, NAME, TAGS (names ticked), ALL (every tag name) ->
  *  {name, tags} or null on Cancel */
 export function editDialog(title, name, tags, all) {
   const input = el("input", { type: "text", value: name, maxlength: 15, style: "width:100%;text-transform:uppercase" });
   const boxes = all.map((t) => { const b = el("input", { type: "checkbox", value: t }); b.checked = tags.includes(t); return b; });
-  const grid = el("div", { class: "taggrid" }, ...boxes.map((b) => el("label", {}, b, " ", b.value.toLowerCase())));
+  const box = new Map(boxes.map((b) => [b.value, b]));
+  const sections = tagGroups(all).flatMap(([label, names]) => [
+    el("p", { class: "note" }, label),
+    el("div", { class: "taggrid" }, ...names.map((n) => el("label", {}, box.get(n), " ", n.toLowerCase()))),
+  ]);
   const dlg = document.getElementById("mgrDlg");
-  document.getElementById("mgrDlgBody").replaceChildren(el("p", {}, el("b", {}, title)), el("p", { class: "note" }, "Name"), input, el("p", { class: "note" }, "Tags"), grid);
+  document.getElementById("mgrDlgBody").replaceChildren(el("p", {}, el("b", {}, title)), el("p", { class: "note" }, "Name"), input, ...sections);
   return new Promise((resolve) => {
     dlg.addEventListener("close", () => resolve(dlg.returnValue === "yes" ? { name: input.value, tags: boxes.filter((b) => b.checked).map((b) => b.value) } : null), { once: true });
     dlg.showModal();

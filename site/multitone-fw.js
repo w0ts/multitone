@@ -39,13 +39,14 @@
 "use strict";
 (function (root) {
   const HEADER = [0xF0, 0x00, 0x20, 0x3C, 0x7D, 0x03];
-  const CMD = { INFO: 1, BEGIN: 2, WRITE: 3, END: 4, PICK: 5, FORGET: 6, SLOT: 7, BEGIN2: 8, ROUTE: 9, RESTART: 10, LOCK: 11, ERASE: 12, ERASE_STATUS: 13 };
+  const CMD = { INFO: 1, BEGIN: 2, WRITE: 3, END: 4, PICK: 5, FORGET: 6, SLOT: 7, BEGIN2: 8, ROUTE: 9, RESTART: 10, LOCK: 11, ERASE: 12, ERASE_STATUS: 13, NOTE: 14 };
   const STATUS = { 0: "ok", 1: "refused", 2: "unknown command", 3: "a +Drive error", 4: "no +Drive, or ERASE MOD DATA running" };
   const C = {
     PAUSE: 0x8000,             // seq bit 15: pause the engine for this transfer (protocol-7d03.md section 1)
     SEQ_MASK: 0x7FFF,          // the seq counter's bits
-    PROTO: 6,                  // guestrx.c PROTO: 2 takes BEGIN2 (format v2; protocol 1 gets v1), 3 takes ROUTE, 4 the install
-                               // checks, 5 LOCK (11), 6 ERASE (12, 13) and INFO 16 words (dn2-wishes claude/lock-erase 56e1373b)
+    PROTO: 7,                  // guestrx.c PROTO: 2 takes BEGIN2 (format v2; protocol 1 gets v1), 3 takes ROUTE, 4 the install
+                               // checks, 5 LOCK (11), 6 ERASE (12, 13) and INFO 16 words (dn2-wishes claude/lock-erase 56e1373b),
+                               // 7 NOTE (14) and BEGIN2's note (dn2-wishes claude/slotnote)
     CHECKS_MIN: 4,             // the first protocol with the install checks: BEGIN refused (V1), the reason words (2.8)
     LOCK_MIN: 5,               // the first protocol with LOCK (dn2-wishes docs/design/multitone/lock.md 4)
     CAP_LOCK: 1,               // INFO word 12 (protocol 6), bit 0: LOCK
@@ -79,6 +80,12 @@
     ERASE_MIN: 6,              // the first protocol with ERASE 12, ERASE STATUS 13, SLOT part 1 and INFO words 12..15
     CAP_ERASE: 2,              // INFO word 12 (capabilities), bit 1: ERASE scheduling (bit 0 LOCK, bit 2 identity records)
     CAP_IDENT: 4,
+    // the slot's note (protocol 7; the User, 2026-11-29: "we should have comment/name for slots"): the MTNT record at
+    // bytes 192..255 of the header sector (SLOT part 1's second half), outside everything stage 1 checks
+    NOTE_MIN: 7,
+    CAP_NOTE: 8,               // INFO word 12, bit 3: NOTE (14) and BEGIN2's note
+    MAGIC_NOTE: 0x4D544E54,    // 'MTNT'
+    NOTE_MAX: 32,              // its text: printable ASCII, up to 32 bytes
     PART: 0x4000,              // sectors in one part of Multitone's range (8 MiB): part 0 the root, part n slot n
     DRIVE_LO: 0x4D8000,        // the root's sector: no erase ever names a sector below it (stock's store, sector 0)
     TOP_RESERVE: 0x200000,     // the top 1 GiB above the library ceiling (registry: CEIL)
@@ -544,11 +551,43 @@
   /** BEGIN2's arguments (108 B); with DESCOFF (protocol 6 with identity records) a trailing u32 desc_off: the MTFW
    *  descriptor's offset in the image, 0xFFFFFFFF none. The name field is ignored by the receiver from protocol 6 on;
    *  install() sends zeros there (the User, 2026-11-28: no slot name, the identity in the protocol) */
-  function begin2Args(n, v2, name, descOff) {
+  function begin2Args(n, v2, name, descOff, note) {
     const rr = v2.ranges.concat(Array(C.RANGES - v2.ranges.length).fill({ off: 0, len: 0, crc: 0 }));
+    const withNote = note !== undefined && note !== null;     // protocol 7: 32 B after desc_off (0xFFFFFFFF when none)
+    const d = descOff === undefined || descOff === null ? (withNote ? 0xFFFFFFFF : null) : descOff;
     return [...be32(n), ...be32(v2.len), ...be32(v2.crc), ...be32(C.BASE), ...nameBytes(name),
       ...be32(v2.imgLen), ...be32(v2.imgCrc), ...be32(v2.ranges.length), ...rr.flatMap((r) => [...be32(r.off), ...be32(r.len), ...be32(r.crc)]),
-      ...(descOff === undefined || descOff === null ? [] : be32(descOff))];
+      ...(d === null ? [] : be32(d)), ...(withNote ? noteBytes(note).concat(Array(C.NOTE_MAX).fill(0)).slice(0, C.NOTE_MAX) : [])];
+  }
+
+  /** a note's text -> its bytes: printable ASCII (anything else '?'), C.NOTE_MAX at most */
+  function noteBytes(text) {
+    return Array.from(String(text || "").slice(0, C.NOTE_MAX), (c) => { const k = c.charCodeAt(0); return k >= 0x20 && k <= 0x7E ? k : 0x3F; });
+  }
+  /** the note a file's name gives (dn2-wishes scripts/mt_cli.py auto_note): its version, its tags, its commit's first 6
+   *  hex digits: DN2wishes_v0.76.1_11-29_usbfs2_5932e578_TEST.syx -> "0.76.1 usbfs2 5932e5"; the product prefix, dates
+   *  and TEST left out; the name itself when nothing is recognised */
+  function autoNote(fileName) {
+    const parts = String(fileName || "").replace(/\.[^.]*$/, "").split("_");
+    let ver = "", sha = ""; const tags = [];
+    parts.forEach((t, i) => {
+      if (!ver && /^v?\d+(\.\d+)+$/.test(t)) ver = t.replace(/^v/, "");
+      else if (!sha && /^[0-9a-f]{7,40}$/.test(t)) sha = t.slice(0, 6);
+      else if (i === 0 || t.toUpperCase() === "TEST" || /^(\d{2}-\d{2}|\d{4}-\d{2}-\d{2})$/.test(t)) { /* left out */ }
+      else tags.push(t);
+    });
+    const words = [ver, ...tags, sha].filter(Boolean);
+    return (words.length ? words.join(" ") : parts.join("_")).slice(0, C.NOTE_MAX);
+  }
+  /** the note record (SLOT part 1's bytes 64..127; guestrx.c note_make): 0 'MTNT', 4 u16 layout 1, 6 u16 the text's
+   *  length 1..32, 8 the text, 60 CRC-32 of 0..59 -> its text, or "" (none, or one that does not check) */
+  function parseNote(d, at = 0) {
+    if (!d || d.length < at + 64 || get32(d, at) !== C.MAGIC_NOTE) return "";
+    const n = (d[at + 6] << 8) | d[at + 7];
+    if (((d[at + 4] << 8) | d[at + 5]) !== 1 || n < 1 || n > C.NOTE_MAX || crc32(d, at, at + 60) !== get32(d, at + 60)) return "";
+    let s = "";
+    for (let i = 0; i < n; i++) { const k = d[at + 8 + i]; s += k >= 0x20 && k <= 0x7E ? String.fromCharCode(k) : "?"; }
+    return s;
   }
 
   // -- the replies --
@@ -1091,9 +1130,11 @@
      *  Below protocol 4: as before (no checks here; the receiver has none). Protocol 6 with identity records (INFO word
      *  12 bit 2): the image's MTFW descriptor is found here (findDescriptor) and its offset sent as BEGIN2's desc_off
      *  (0xFFFFFFFF: none, the slot is not identified); one the receiver would refuse (IDENT) is never sent. NAME is no
-     *  longer used (the User, 2026-11-28): zeros are sent in its place, a slot is named by its identity.
-     *  -> {slot, format, len, crc, readBack, descOff} */
-    async function installNow(fw, n, name) {
+     *  longer used (the User, 2026-11-28): zeros are sent in its place, a slot is named by its identity. Protocol 7
+     *  (INFO word 12 bit 3): NOTE (text, up to 32 characters; "" none) goes with BEGIN2 and END writes it with the
+     *  header; a receiver without notes gets none (the note is then not stored: result note null).
+     *  -> {slot, format, len, crc, readBack, descOff, note} */
+    async function installNow(fw, n, name, note = "") {
       void name;                                   // (kept in the signature; never sent)
       if (!fw || !fw.ok || !(fw.bytes instanceof Uint8Array)) throw new MtError("input", "no checked firmware");
       checkSlot(n, false);
@@ -1119,7 +1160,8 @@
         if (id.reason || id.text) throw untouched(Object.assign(new MtError("checks", `Not sent: ${id.text}.`), { reason: id.reason }));
         descOff = id.off;
       }
-      const b = v2 ? await request(CMD.BEGIN2, begin2Args(n, v2, "", descOff), o.WRITE_TIMEOUT_MS)
+      const notes = !!v2 && i.proto >= o.NOTE_MIN && i.caps !== null && !!(i.caps & o.CAP_NOTE);
+      const b = v2 ? await request(CMD.BEGIN2, begin2Args(n, v2, "", descOff, notes ? note : null), o.WRITE_TIMEOUT_MS)
         : await request(CMD.BEGIN, [...be32(n), ...be32(c.length), ...be32(crc), ...be32(o.BASE), ...nameBytes("")], o.WRITE_TIMEOUT_MS);
       const bWhy = checks && b.data.length >= 4 ? get32(b.data, 0) : 0;
       if (b.status === 1 && bWhy) throw untouched(refusedBy(v2 ? "BEGIN2" : "BEGIN", bWhy, "; nothing written."));
@@ -1138,7 +1180,20 @@
       if (e.status !== 0) throw new MtError("device", `END: read back CRC ${hex8(got)}, sent ${hex8(crc)}, ${statusText(e.status)}; no header written`);
       if (got !== crc) throw new MtError("unknown", `END answered 0 but read back CRC ${hex8(got)}, sent ${hex8(crc)}: forget slot ${n}`);
       log(`END: the DN2 read slot ${n} back, CRC ${hex8(got)}, and wrote its header`);
-      return { slot: n, format: v2 ? 2 : 1, len: c.length, crc, readBack: got, descOff };
+      return { slot: n, format: v2 ? 2 : 1, len: c.length, crc, readBack: got, descOff, note: notes ? String.fromCharCode(...noteBytes(note)) : null };
+    }
+    /** NOTE (14, protocol 7): slot N's note rewritten to TEXT ("" removes it), nothing else of the slot changed. INFO
+     *  first: a receiver without notes gets nothing (MtError "proto"). -> the note as the DN2 now holds it */
+    async function setNote(n, text) {
+      checkSlot(n, false);
+      aborted = false;
+      const i = await readInfo(o.TRIES);
+      if (i.proto < o.NOTE_MIN || i.caps === null || !(i.caps & o.CAP_NOTE)) throw new MtError("proto", `the receiver speaks protocol ${i.proto}: no slot notes (protocol ${o.NOTE_MIN} and later)`);
+      const r = await request(CMD.NOTE, [...be32(n), ...noteBytes(text)], o.WRITE_TIMEOUT_MS);
+      if (r.status === 1) throw new MtError("refused", `NOTE ${n}: refused (an empty slot, or an install is open)`);
+      device(r, `NOTE ${n}`);
+      const p = await request(CMD.SLOT, [...be32(n), ...be32(1)], o.INFO_TIMEOUT_MS);
+      return p.status === 0 ? parseNote(p.data, 64) : "";
     }
     /** SLOT 0: none (stage 1 goes on as itself, 1.12 + Multitone). The root's pending and tries are cleared. */
     async function pick(n) {
@@ -1180,14 +1235,16 @@
     async function readIdentities(i, each = () => {}) {
       const out = [];
       const records = i.proto >= o.ERASE_MIN && i.caps !== null && !!(i.caps & o.CAP_IDENT);
+      const notes = i.proto >= o.NOTE_MIN && i.caps !== null && !!(i.caps & o.CAP_NOTE);   // (part 1's bytes 64..127)
       for (let n = o.FIRST; n <= o.LAST; n++) {
         const s = await readSlot(n);
-        let rec = null;
-        if (s.used && records) {
+        let rec = null, note = "";
+        if (s.used && (records || notes)) {
           const r = await request(CMD.SLOT, [...be32(n), ...be32(1)], o.INFO_TIMEOUT_MS);
-          rec = r.status === 0 ? parseIdentity(r.data) : null;
+          rec = r.status === 0 && records ? parseIdentity(r.data) : null;
+          note = r.status === 0 && notes ? parseNote(r.data, 64) : "";
         }
-        const x = Object.assign({}, s, slotIdentity(s, rec));
+        const x = Object.assign({}, s, slotIdentity(s, rec), { note, notes });
         out.push(x); each(x);
       }
       return out;
@@ -1308,7 +1365,8 @@
     // are short reads: the manager decides they hold nothing (the User, 2026-11-28)
     const install = (...a) => transfer(() => installNow(...a));
     const slots = slotsNow, identities = identitiesNow;
-    return { info, slot, slots, install, pick, forget, route, identities, erasePlan, erase, eraseStatus, lock, abort, portLost, receive };
+    const note = setNote;
+    return { info, slot, slots, install, pick, forget, route, identities, erasePlan, erase, eraseStatus, lock, note, abort, portLost, receive };
   }
 
   // -- the panel: mount(panelEl, midi, opts) builds its own DOM in panelEl and talks over MIDI (a MIDIAccess with
@@ -1348,12 +1406,13 @@
   const HTML = `
 <dl class="mtp-info" data-r="info"></dl>
 <div class="row"><button type="button" class="mtp-icon" data-r="refresh" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3.2h-3.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button><span class="pill" data-r="state"></span></div>
-<div class="mtp-wrap"><table><thead><tr><th>slot</th><th>name</th><th>size</th><th>CRC-32</th><th></th></tr></thead><tbody data-r="slots"></tbody></table></div>
+<div class="mtp-wrap"><table><thead><tr><th>slot</th><th>name</th><th>note</th><th>size</th><th>CRC-32</th><th></th></tr></thead><tbody data-r="slots"></tbody></table></div>
 <h3>Install a firmware</h3>
 <label class="mtp-file"><span><b>Firmware</b> <span class="mono">.syx</span></span>
  <button type="button" data-r="choose">Choose…</button><small data-r="fname">not chosen</small><input type="file" accept=".syx" data-r="file"></label>
 <p class="note mtp-check" data-r="check"></p>
 <div class="row" style="margin-top:var(--sp-2, 8px); align-items:flex-end; flex-wrap:wrap"><label><b>Slot</b> <select data-r="slot"></select></label>
+ <label><b>Note</b> <input type="text" data-r="note" maxlength="32" placeholder="what this build is" title="up to 32 characters, shown in the PLAY list and here"></label>
  <button type="button" class="primary" data-r="go" disabled>Install…</button>
  <button type="button" data-r="abort" disabled>Abort</button><span class="pill" data-r="istate"></span></div>
 <div class="mtp-bar" data-r="bar" hidden><b>stored</b><div class="mtp-track"><div class="mtp-fill" data-r="fill"></div></div><span class="mtp-fig" data-r="fig"></span></div>
@@ -1450,21 +1509,23 @@
       const pick = S.info ? S.info.pick : 0;
       // slot 0: the flash, 1.12 + Multitone (stage 1 itself); selecting it = PICK 0 (the User, 2026-11-26)
       const zero = `<tr class="${pick === 0 ? "mtp-picked" : ""}"><td>0 (flash)${pick === 0 ? ' <span class="pill ok">selected</span>' : ""}</td>`
-        + `<td class="mtp-name">1.12 + Multitone</td><td></td><td></td><td><div class="row"><button type="button" data-none="1">Select…</button></div></td></tr>`;
+        + `<td class="mtp-name">1.12 + Multitone</td><td></td><td></td><td></td><td><div class="row"><button type="button" data-none="1">Select…</button></div></td></tr>`;
       const rows = [zero].concat(S.slots.filter((s) => !s.empty).map((s) => {
         const name = s.used ? esc(slotText(s, { date: true })) : (s.error ? `not read: ${esc(s.error)}` : "not valid (an unfinished install, or damaged)");
         const pk = s.slot === pick ? ' <span class="pill ok">selected</span>' : "";
         const acts = `<div class="row">${s.used ? `<button type="button" data-pick="${s.slot}">Select…</button>` : ""}`
+          + (s.used && s.notes ? `<button type="button" data-note="${s.slot}">Note…</button>` : "")
           + (s.error ? "" : `<button type="button" data-forget="${s.slot}">Delete…</button>`) + "</div>";
-        return `<tr class="${s.slot === pick ? "mtp-picked" : ""}"><td>${s.slot}${pk}</td><td class="mtp-name">${name}</td>`
+        return `<tr class="${s.slot === pick ? "mtp-picked" : ""}"><td>${s.slot}${pk}</td><td class="mtp-name">${name}</td><td class="mtp-name">${s.used ? esc(s.note || "") : ""}</td>`
           + `<td class="mono">${s.used ? fmt(s.len) + " B" : ""}</td><td class="mono">${s.used ? hex8(s.crc) : ""}</td><td>${acts}</td></tr>`;
       }));
       const empty = S.slots.filter((s) => s.empty).length, read = S.slots.length;
-      rows.push(`<tr><td colspan="5" class="mtp-name">${read < C.LAST ? `${read} of ${C.LAST} slots read` : `${empty} of ${C.LAST} slots empty`}</td></tr>`);
+      rows.push(`<tr><td colspan="6" class="mtp-name">${read < C.LAST ? `${read} of ${C.LAST} slots read` : `${empty} of ${C.LAST} slots empty`}</td></tr>`);
       el("slots").innerHTML = rows.join("");
       el("slots").querySelectorAll("button").forEach((b) => {
         if (b.dataset.pick) b.onclick = () => pickSlot(+b.dataset.pick);
         if (b.dataset.forget) b.onclick = () => forgetSlot(+b.dataset.forget);
+        if (b.dataset.note) b.onclick = () => noteSlot(+b.dataset.note);
         if (b.dataset.none) b.onclick = pickNone;
       });
       // the install's slot: the one chosen, else the first empty one
@@ -1473,7 +1534,7 @@
       for (let n = C.FIRST; n <= C.LAST; n++) {
         const s = slotOf(n), o = doc.createElement("option");
         o.value = n;
-        o.textContent = `${n} · ` + (!s ? "not read" : s.used ? `${slotText(s)} (replaced)` : s.empty ? "empty" : "not valid");
+        o.textContent = `${n} · ` + (!s ? "not read" : s.used ? `${slotText(s)}${s.note ? ` · ${s.note}` : ""} (replaced)` : s.empty ? "empty" : "not valid");
         sel.appendChild(o);
       }
       sel.value = String(S.chosen || firstEmpty || C.FIRST);
@@ -1488,6 +1549,7 @@
       el("go").disabled = !ok || !(S.fw && S.fw.ok);
       el("abort").disabled = !S.busy;
       el("slot").disabled = S.busy;
+      el("note").disabled = S.busy;
     }
     function draw() { drawInfo(); drawSlots(); }
     function fail(e, what) {
@@ -1555,6 +1617,20 @@
         catch (e) { msg("bad", "Not changed: " + fail(e, "PICK 0")); }
       });
     }
+    /** the slot's note rewritten without reinstalling (protocol 7, NOTE 14) */
+    async function noteSlot(n) {
+      const s = slotOf(n);
+      if (!s || !s.used) return;
+      const text = (opts.prompt || ((t, v) => win.prompt(t, v)))(`Note for ${title(n)} (up to ${C.NOTE_MAX} characters; empty removes it). Shown in stage 1's PLAY list and here.`, s.note || "");
+      if (text === null || text === undefined) return;
+      await run(async () => {
+        try {
+          const got = await mgr.note(n, String(text).trim());
+          S.slots = S.slots.map((x) => x.slot === n ? Object.assign({}, x, { note: got }) : x);
+          msg("ok", got ? `Slot ${n}'s note: ${esc(got)}.` : `Slot ${n} has no note now.`); log(`NOTE ${n}: '${got}'`);
+        } catch (e) { msg("bad", "Note not changed: " + fail(e, "NOTE")); }
+      });
+    }
     async function forgetSlot(n) {
       const s = slotOf(n), picked = S.info && S.info.pick === n;
       if (!ask(`Delete ${title(n)}?\n\nIts header is zeroed: Multitone no longer boots it, and the slot counts as empty.`
@@ -1607,6 +1683,7 @@
       if (!r.ok) { el("check").className = "note bad mtp-check"; el("check").textContent = "Not stored: " + r.errors.join("; ") + "."; redraw(); return; }
       const sha = await sha256(raw);
       S.fw = r;
+      el("note").value = autoNote(f.name);              // (the build's version, tag and commit; the User edits it)
       S.known = sha === C.STOCK_112_SHA256 ? "Elektron's Digitone II OS 1.12" : known(sha);
       el("check").className = "note mtp-check " + (S.known ? "ok" : "warn");
       el("check").innerHTML = `Container ${fmt(r.len)} B (OS ${esc(r.version)}, build ${esc(r.build)}), CRC-32 ${hex8(r.crc)}, ${fmt(Math.ceil(r.len / C.SECTOR))} sectors.`
@@ -1645,10 +1722,10 @@
         try { wake = win.navigator.wakeLock ? await win.navigator.wakeLock.request("screen") : null; } catch (_) { wake = null; }
         const t0 = Date.now();
         try {
-          const r = await mgr.install(fw, n, name);
+          const r = await mgr.install(fw, n, name, el("note").value.trim());
           el("istate").className = "pill ok"; el("istate").textContent = "stored";
           S.chosen = 0;                                  // the next install defaults to an empty slot again
-          msg("ok", `Slot ${n} holds ${esc(name)}: ${fmt(r.len)} B, read back by the DN2 with CRC-32 ${hex8(r.readBack)} (sent ${hex8(r.crc)}), in ${((Date.now() - t0) / 1000).toFixed(0)} s.`
+          msg("ok", `Slot ${n} holds ${esc(name)}${r.note ? ` (note: ${esc(r.note)})` : ""}: ${fmt(r.len)} B, read back by the DN2 with CRC-32 ${hex8(r.readBack)} (sent ${hex8(r.crc)}), in ${((Date.now() - t0) / 1000).toFixed(0)} s.`
             + (picked ? " It is the selected slot." : " Select it to boot it."));
         } catch (e) {
           el("istate").className = "pill bad"; el("istate").textContent = e.code === "unknown" ? "not known" : "not stored";
@@ -1681,7 +1758,7 @@
     mainOs, depack, slotV2, begin2Args, STAGE1, SITES, ANCHORS, REASON, REASON_NAME, reasonText, receiverReason, storeWriters, stockBase, installChecks, platformArea, stage1FromImage, stage1Info, sectionBytes,
     parseInfo, parseSlot, statusText, createManager, MtError, mount, timers,
     ERASE_OP, ERASE_NAME, ERASE_CONFIRM, ERASE_REASON, ERASE_OUTCOME, ERASE_PHASE, ERASE_FAIL, REGISTRY_LINES, REGISTRY, parseRegistry,
-    ceiling, normSpans, cutSpans, planId, planErase, checkEraseTarget, eraseArgs, parseIdentity, slotIdentity,
+    ceiling, normSpans, cutSpans, planId, planErase, checkEraseTarget, eraseArgs, parseIdentity, slotIdentity, parseNote, noteBytes, autoNote,
     versionText, slotText, IDENT, identReason, descriptorAt, findDescriptor, stage1Image, parseEraseStatus, keptFormats,
     LOCK_KINDS, LOCK_STATUS, lockKind, checkLock, lockArgs, parseLock };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

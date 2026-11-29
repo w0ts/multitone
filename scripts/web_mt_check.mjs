@@ -188,6 +188,8 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
     name: new Uint8Array(32), sent: 0, writes: 0, headerWrites: [], fmt: 1, v2: null,
     // protocol 6 (erase-split2.md): the slots' MTID records, the MTER request, the checkpoint and the result stage 1 left
     mtid: new Map(), mter: null, ckpt: null, result: null, erWrites: 0, cmds: [],
+    // protocol 7: each slot's note record (MTNT, the header sector's 192..255), the note BEGIN2 carried, NOTE's writes
+    notes: new Map(), rxNote: null, noteWrites: 0,
     // protocol 5 (LOCK): each kind's protection bits, items stock refuses, items stock reads as protected anyway
     locks: [new Set(), new Set(), new Set()], lockEmpty: new Set(), readOnly: new Set(), lockBusy: 0, bitmapFail: false };
   const H = proto >= 2 ? 128 : 64;                 // SLOT's answer: guestrx.c SLOT_HDR
@@ -200,7 +202,7 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
       if (d.fmt === 2) { h.set(d.v2, 56); h.set(be(M.crc32(h, 0, 124)), 124); } else h.set(be(M.crc32(h, 0, 60)), 60);
     }
     sl(n).hdr = h; d.headerWrites.push([n, valid]);
-    if (!valid) d.mtid.delete(n);                  // (the whole header sector is zeroed: its MTID record too)
+    if (!valid) { d.mtid.delete(n); d.notes.delete(n); }   // (the whole header sector is zeroed: its MTID and note too)
   };
   const valid = (n) => { const h = sl(n).hdr; return g32(h, 0) === 0x4D54534C && (g32(h, 4) === 1 ? M.crc32(h, 0, 60) === g32(h, 60) : g32(h, 4) === 2 && M.crc32(h, 0, 124) === g32(h, 124)); };
   // s1.h mt1_slot2_room over BEGIN2's fields (q: the request)
@@ -242,6 +244,8 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
         d.v2 = v2 ? q.slice(51, 111) : null; header(a, false); d.on = 1;
         // protocol 6 with identity records: BEGIN2's optional trailing desc_off (args 108); none, or 0xFFFFFFFF: no identity
         d.descOff = v2 && proto >= 6 && (caps & 4) && q.length >= 115 ? g32(q, 111) : 0xFFFFFFFF;
+        // protocol 7 (caps bit 3): the note's 32 bytes after desc_off (guestrx.c: up to the first NUL)
+        d.rxNote = v2 && proto >= 7 && (caps & 8) && q.length > 115 ? noteRecord(q.slice(115, 147)) : null;
         d.begins = [...(d.begins || []), q.slice(3)];
       }
       if (proto >= 4) data = be(why);
@@ -265,7 +269,11 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
       else if (proto >= 4 && d.fmt === 2 && (why = endReason || kitReason(sl(d.slot).data.subarray(0, d.len), g32(d.v2, 0), g32(d.v2, 16)))) st = 1;
       // protocol 6: the descriptor at desc_off checked (IDENT, 12 << 8 | k), then the header with the MTID record
       else if (d.fmt === 2 && d.descOff !== 0xFFFFFFFF && (why = modelIdent(sl(d.slot).data, g32(d.v2, 0), d.descOff))) { why = 12 << 8 | why; st = 1; }
-      else { header(d.slot, true); if (d.fmt === 2 && d.descOff !== 0xFFFFFFFF) d.mtid.set(d.slot, mtidFromDescriptor(sl(d.slot).data, d.descOff)); }
+      else {
+        header(d.slot, true);
+        if (d.fmt === 2 && d.descOff !== 0xFFFFFFFF) d.mtid.set(d.slot, mtidFromDescriptor(sl(d.slot).data, d.descOff));
+        if (d.rxNote) d.notes.set(d.slot, d.rxNote);
+      }
       d.on = 0; data = [...be(c), ...(proto >= 4 ? be(why) : [])];
     } else if (cmd === 5 || cmd === 6) {
       if (a >= 63) st = 1;
@@ -276,19 +284,32 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
       if (q.length < 7) st = 1; else d.root = { ...d.root, flags: (d.root.flags & ~1) | (a & 1) };
     } else if (cmd === 7) {
       if (a === 0 || a >= 63) st = 1;
-      else if (proto >= 6 && q.length >= 11 && g32(q, 7) === 1 && (d.parts = (d.parts || 0) + 1) && !ignorePart) data = [...(d.mtid.get(a) || new Uint8Array(64)), ...new Uint8Array(64)];   // part 1: bytes 128..255
+      else if (proto >= 6 && q.length >= 11 && g32(q, 7) === 1 && (d.parts = (d.parts || 0) + 1) && !ignorePart) data = [...(d.mtid.get(a) || new Uint8Array(64)), ...(d.notes.get(a) || new Uint8Array(64))];   // part 1: bytes 128..255
       else if (proto >= 6 && q.length >= 11 && g32(q, 7) === 1) data = Array.from(sl(a).hdr);   // (claude/lock-erase: the part word ignored)
       else data = Array.from(sl(a).hdr);
     } else if (cmd === 12 && proto >= 6) {          // ERASE: the receiver's checks in the design's order (2.1), one write
       const reason = eraseReason(q, d, valid);
       st = reason ? 1 : 0; data = be(reason);
     } else if (cmd === 13 && proto >= 6) data = statusBytes(d);
+    else if (cmd === 14 && proto >= 7 && (caps & 8)) {   // NOTE: refused for an empty slot, 0, 63, an open install
+      if (q.length < 7 || d.on || a === 0 || a >= 63 || !valid(a)) st = 1;
+      else { const r = noteRecord(q.slice(7)); if (r.every((b) => b === 0)) d.notes.delete(a); else d.notes.set(a, r); d.noteWrites++; }
+    }
     else if (cmd === 11 && proto >= 5) [st, data] = lockReply(q, d);
     else st = 2;
     if (drop(cmd, d, a)) return;
     reply(Uint8Array.from([...M.HEADER, ...M.pack7([q[0], q[1], cmd | 0x80, st, ...data]), 0xF7]));
   };
   return d;
+}
+/** guestrx.c note_make: the MTNT record of TEXT (to its first NUL, 32 bytes at most), zeros when empty */
+function noteRecord(text) {
+  const t = []; for (const b of text) { if (!b || t.length >= 32) break; t.push(b); }
+  const r = new Uint8Array(64);
+  if (!t.length) return r;
+  r.set([...be(0x4D544E54), 0, 1, 0, t.length, ...t], 0);
+  r.set(be(M.crc32(r, 0, 60)), 60);
+  return r;
 }
 function manager(d, o = {}) {
   let m;
@@ -476,6 +497,58 @@ async function synthetic() {
   await noRecordChecks();
   await identChecks();
   await eraseChecks();
+  await noteChecks();
+}
+
+// -- the slot's note (protocol 7, capabilities bit 3; dn2-wishes claude/slotnote, guestrx.c NOTE 14 and BEGIN2's note):
+//    the MTNT record at the header sector's 192..255 (SLOT part 1's second half), never part of what stage 1 checks --
+async function noteChecks() {
+  const ascii = (t) => Array.from(t, (c) => c.charCodeAt(0));
+  check("autoNote: version, tag, 6 hex from a test build's name; the version alone; the stem when nothing is known",
+    M.autoNote("DN2wishes_v0.76.1_11-29_usbfs2_5932e578_TEST.syx") === "0.76.1 usbfs2 5932e5"
+    && M.autoNote("DN2wishes_v0.76.1.syx") === "0.76.1" && M.autoNote("thing.syx") === "thing"
+    && M.autoNote("x_" + "y".repeat(40) + ".syx").length === 32);
+  const rec = noteRecord(ascii("hello note"));
+  check("parseNote: the model's record (guestrx.c note_make) read back; a CRC off by one bit, layout 2, length 0 or 33: none",
+    M.parseNote(rec) === "hello note" && M.parseNote(Uint8Array.from([...new Uint8Array(64), ...rec]), 64) === "hello note"
+    && M.parseNote((() => { const r = rec.slice(); r[63] ^= 1; return r; })()) === ""
+    && M.parseNote((() => { const r = rec.slice(); r[5] = 2; r.set(be(M.crc32(r, 0, 60)), 60); return r; })()) === ""
+    && M.parseNote(new Uint8Array(64)) === "");
+  const fw = goodFw();
+  const args = M.begin2Args(4, fw.v2, "", null, "a note");
+  check("begin2Args with a note: 144 bytes, desc_off 0xFFFFFFFF when none, the note NUL-padded to 32",
+    args.length === 144 && g32(args, 108) === 0xFFFFFFFF && String.fromCharCode(...args.slice(112, 118)) === "a note" && args[118] === 0
+    && M.begin2Args(4, fw.v2, "", 0x3000, "x")[111] === 0x00 && g32(M.begin2Args(4, fw.v2, "", 0x3000, "x"), 108) === 0x3000
+    && M.begin2Args(4, fw.v2, "", null).length === 108);
+
+  // protocol 7 with notes: the install's note written by END; NOTE rewrites it; the slot list shows it
+  let d = model({ proto: 7, caps: 15 }), m = manager(d);
+  const r = await m.install(fw, 4, "x", "0.76.1 usbfs2 5932e5");
+  let ids = await m.identities();
+  check("protocol 7: the install's note goes with BEGIN2 and END writes it; identities() read it (SLOT part 1, bytes 64..127)",
+    r.note === "0.76.1 usbfs2 5932e5" && ids[3].note === "0.76.1 usbfs2 5932e5" && ids[3].notes === true, JSON.stringify([r.note, ids[3].note]));
+  const got = await m.note(4, "edited later");
+  ids = await m.identities();
+  check("NOTE 4: rewritten, read back; the header untouched (one header write: the install's)",
+    got === "edited later" && ids[3].note === "edited later" && d.noteWrites === 1
+    && d.headerWrites.filter(([n, v]) => n === 4 && v).length === 1, JSON.stringify([got, d.headerWrites]));
+  check("NOTE \"\": the note removed", (await m.note(4, "")) === "" && !d.notes.has(4));
+  const refused = await code(m.note(5, "x"));
+  check("NOTE of an empty slot: refused (\"refused\"), nothing written", refused === "refused" && d.noteWrites === 2, `${refused} ${d.noteWrites}`);
+  check("NOTE with slot 0 or 63: refused here, nothing sent", (await code(m.note(0, "x"))) === "input" && (await code(m.note(63, "x"))) === "input");
+  check("a long or non-ASCII note: 32 characters, '?' for the rest", String.fromCharCode(...M.noteBytes("é" + "x".repeat(40))) === "?" + "x".repeat(31));
+  await m.forget(4);
+  check("FORGET: the note goes with the header", !d.notes.has(4));
+
+  // older receivers: protocol 6 (no notes) gets no note bytes and no NOTE; protocol 7 without bit 3 the same
+  for (const [p, caps] of [[6, 7], [7, 7]]) {
+    d = model({ proto: p, caps }); m = manager(d);
+    const r6 = await m.install(fw, 4, "x", "a note");
+    const before = d.cmds.length;
+    const c6 = await code(m.note(4, "x"));
+    check(`protocol ${p}, capabilities ${caps}: BEGIN2 without the note (108 B, or 112 with desc_off), no note stored; NOTE not sent ("proto")`,
+      d.begins.every((b) => b.length === 112) && r6.note === null && c6 === "proto" && d.cmds.slice(before).every((c) => c === 1), `${d.begins.map((b) => b.length)} ${c6}`);
+  }
 }
 
 // -- LOCK (11, protocol 5; dn2-wishes docs/design/multitone/lock.md 4, guestrx.c at claude/lock-erase 56e1373b) --
@@ -955,13 +1028,13 @@ async function eraseChecks() {
     (() => { const e = M.parseEraseStatus(Uint8Array.from(statusBytes({}))); return !e.request.present && !e.checkpoint.present && !e.result.present && e.result.outcomeName === "none"; })()
     && M.parseEraseStatus(new Uint8Array(95)) === null && M.ERASE_OUTCOME[7] === "REFUSED" && M.ERASE_REASON[5] === "IN_USE");
 
-  // sessions against the model: the page as it is (C.PROTO 6) speaks to a protocol-6 receiver; one above 6 is refused at INFO
+  // sessions against the model: the page as it is (C.PROTO 7) speaks to a protocol-6 receiver; one above 7 is refused at INFO
   const P6 = {};
   let d = model({ proto: 6 }), m = manager(d);
   let e = await m.erase(1, 0, { confirm: "SMPL" });
-  check("the page as it is (PROTO 6) and a protocol-6 receiver: ERASE SAMPLES scheduled", M.C.PROTO === 6 && d.mter && d.mter.op === 1);
+  check("the page as it is (PROTO 7) and a protocol-6 receiver: ERASE SAMPLES scheduled", M.C.PROTO === 7 && d.mter && d.mter.op === 1);
   await m.erase(0, 0, { confirm: "STOP" });
-  d = model({ proto: 7 }); m = manager(d);
+  d = model({ proto: 8 }); m = manager(d);
   e = await m.erase(1, 0, { confirm: "SMPL" }).catch((x) => x);
   // PAUSE (protocol-7d03.md section 1): bit 15 on every message of a transfer, counter in bits 0..14
   {
@@ -980,7 +1053,7 @@ async function eraseChecks() {
     await mp.slots();
     check("PAUSE: the slot list is a short read: not flagged (the manager decides, the User 2026-11-28)", dp.seqs.length > 3 && dp.seqs.every((q) => !(q & 0x8000)), dp.seqs.slice(0, 4).map(hex4));
   }
-  check("a protocol-7 receiver (above the page's 6): refused at INFO, only INFO sent", e.code === "device" && same(d.cmds, [1]), `${e.code} ${d.cmds}`);
+  check("a protocol-8 receiver (above the page's 7): refused at INFO, only INFO sent", e.code === "device" && same(d.cmds, [1]), `${e.code} ${d.cmds}`);
   for (const p of [3, 4, 5]) {
     d = model({ proto: p }); m = manager(d, P6);
     const codes = [await code(m.erase(1, 0, { confirm: "SMPL" })), await code(m.erase(0, 0, { confirm: "STOP" })), await code(m.eraseStatus()), await code(m.erasePlan(4, 0))];
@@ -1134,7 +1207,7 @@ const num = (s) => Number(s.replace(/ \(.*$/, "").replace(/^(\d+) .*$/, "$1"));
 function doc() {
   const src = readFileSync(DOC, "utf8");
   const cmds = docTable(src, "commands");
-  check("doc: commands 1..13, the module's numbers", cmds.length === 13 && cmds.every(([n, name]) => M.CMD[name] === Number(n)), JSON.stringify(cmds.map((r) => r.slice(0, 2))));
+  check("doc: commands 1..14, the module's numbers", cmds.length === 14 && cmds.every(([n, name]) => M.CMD[name] === Number(n)), JSON.stringify(cmds.map((r) => r.slice(0, 2))));
   // the install checks' reasons (2.8): each code's name, the module's
   const reasons = docTable(src, "reasons");
   // (IDENT, 12, protocol 6's identity check: given by the spec owner on 2026-11-28; the doc's table does not list it yet,

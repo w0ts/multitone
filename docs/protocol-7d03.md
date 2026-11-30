@@ -309,6 +309,24 @@ Hosts fill the note from the file's name at install unless told otherwise: the v
 `scripts/mt_cli.py auto_note`). The PLAY list leaves out a note's words that repeat a word of the identity, and the
 identity's date when there is a note: `12*WISHES 0.76.1 USBFS2 5932E5`.
 
+### 2.10 LOG: the slot-header recorder (2026-11-30, no protocol bump)
+
+On 28 Nov 2026 three slot headers were found zeroed on a DN2 with nothing to say which command did it. Every receiver
+built since 2026-11-30 (dn2-wishes `csrc/multitone/hlrec.h`, `docs/design/multitone/hdrlog.md`) appends an entry to a
+ring in **sector 0x4D80E0** (part 0, format `MTHL`, owner the kernel) **before** it clears a slot's header (BEGIN,
+BEGIN2, FORGET, Wishes' REMOVE FIRMWARE) or writes it (END that passed): the command, the slot, the request's seq, who
+answered (stage 1, Wishes as a guest, Wishes as the OS), the registry number, the stage 1 build id, stock's frame
+clock, a per-boot tag and count, and whether the slot held a valid header just before. A recorder that fails never
+changes the command's outcome.
+
+- **LOG (15):** u32 part (0..3) -> 128 B: the recorder's sector, bytes 128 x part .. + 127. Status 1: a part above 3 or
+  the read failed. Not in the command table above yet: the manager does not send it.
+- **INFO word 12** (capabilities) bit 4: this receiver records and answers LOG. An older receiver answers LOG with
+  status 2 (unknown command); the protocol number stays 7.
+- The sector's layout: dn2-wishes `docs/design/multitone/hdrlog.md` (`MTHL`, layout 1, next, lost, 16 entries of 24 B,
+  CRC-32 at 508). Like `MTER`, it is a kernel record that is not a line of `registry/formats.txt` yet; ERASE
+  EVERYTHING erases it, nothing else names it. `python scripts/mt_cli.py hdrlog` (dn2-wishes) reads and decodes it.
+
 ## 3. Constants
 
 <!-- check:constants -->
@@ -345,7 +363,8 @@ identity's date when there is a note: `12*WISHES 0.76.1 USBFS2 5932E5`.
 
 Sectors 0x4D8000..0x5D7FFF (approved 2026-11-24), 64 parts of 0x4000 sectors (8 MiB). Part 0 is the root (sector
 0x4D8000). Part n (1..62) is slot n: its header at sector 0x4D8000 + n × 0x4000, its payload from the next sector on.
-Nothing else on the +Drive is ever written by this channel.
+Besides the root and the slots, the channel writes only part 0's kernel records: `MTER` 0x4D80F0 (ERASE, protocol 6)
+and the slot-header recorder `MTHL` 0x4D80E0 (section 2.10).
 
 The root, the first 32 bytes of its sector (`s1.h struct mt1_root`):
 

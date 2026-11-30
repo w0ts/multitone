@@ -14,7 +14,7 @@ import { el } from "./ui.js";
  * sync() sets the arrows' states again (call it after anything ready() reads changes).
  */
 export function twoPanes({ left, right, toRight, toLeft }) {
-  const rightBtn = el("button", { class: "quiet arrow", "data-dir": "right", "aria-label": "Send to the DN2", onclick: () => toRight.run() }, "→");
+  const rightBtn = el("button", { class: "quiet arrow", "data-dir": "right", "data-changes": "", "aria-label": "Send to the DN2", onclick: () => toRight.run() }, "→");
   const leftBtn = el("button", { class: "quiet arrow", "data-dir": "left", "aria-label": "Save to the folder", onclick: () => toLeft.run() }, "←");
   const sync = () => {
     for (const [btn, side, label] of [[rightBtn, toRight, "Send to the DN2"], [leftBtn, toLeft, "Save to the folder"]]) {

@@ -85,7 +85,7 @@ export function mountBackup(panel, ctx) {
       }
     }
     st.set(`Restored ${picked.length} item(s), each read back after writing.`, "ok");
-  }, { pause: true });
+  }, { pause: true, changes: true });
 
   panel.append(
     section("Full backup",

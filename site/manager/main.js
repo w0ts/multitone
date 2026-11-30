@@ -12,6 +12,7 @@ import { mountBackup } from "./backup.js";
 import { mountSamples } from "./samples.js";
 import { mountPool } from "./pool.js";
 import { mountErase } from "./erase.js";
+import { createPreview } from "./preview.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -33,7 +34,11 @@ export function start(opts = {}) {
   // screens that load from drive+"): moving while the amount is unknown, counted once a tab says how far it is
   const bar = document.createElement("progress");
   bar.className = "mprog"; bar.value = 0; bar.max = 1;   // always shown: an empty track when idle (the User, 2026-11-28)
-  state.after(bar);
+  // the preview's banner (#mgrPreview) sits between the top line and the bar, outside the tabs
+  let prevNode = $("mgrPreview");
+  if (!prevNode) { prevNode = document.createElement("div"); prevNode.id = "mgrPreview"; prevNode.className = "mpreview"; state.after(prevNode); }
+  prevNode.after(bar);
+  let preview = null;                  // manager/preview.js, made once ctx exists
   // (at the top, under the status line, on every tab: the User, 2026-11-28: "progress bar was at the top. it was nice
   // like that")
   /** done, total (0: unknown: a moving bar); null: idle (an empty track) */
@@ -90,7 +95,10 @@ export function start(opts = {}) {
     beat();
     return () => { on = false; if (t != null) T.clearTimeout(t); };
   }
-  async function job(label, fn, { pause = true } = {}) {
+  // {changes: true}: the job changes the project, a kit or a preset (a write, a delete, a lock, a restore): refused while
+  // a preview waits for YES / NO on the DN2 (the User, 2026-11-30); its buttons are off too (data-changes)
+  async function job(label, fn, { pause = true, changes = false } = {}) {
+    if (changes && preview?.pending) { say("A preview is waiting: answer YES or NO first (the banner above).", "warn"); return undefined; }
     if (busy()) { say(`Busy: ${running ?? "the firmware panel"}. Wait for it to finish.`, "warn"); return undefined; }
     running = label;
     say(`${label}…`);
@@ -133,7 +141,8 @@ export function start(opts = {}) {
     mtPorts.input.addEventListener("midimessage", (e) => { const b = e.data; if (mtSession === m && b && b.length > 6 && b[4] === 0x7D && b[5] === 0x03) m.receive(b); });
     return (mtSession = m);
   }
-  const ctx = { get dnx() { return dnx; }, job, getDevice, say, link, progress, mt: mtManager, connection: opts.connection || null };
+  const ctx = { get dnx() { return dnx; }, job, getDevice, say, link, progress, mt: mtManager, connection: opts.connection || null, preview: null };
+  ctx.preview = preview = createPreview(ctx, prevNode);
 
   // ---- System (named Maintenance until 2026-11-28): the host's Diagnostics and Erase mod data move into their own tab
   //      (the User, 2026-11-27: "this has nothing to do in samples"), handlers and all (they find their elements by id) ----

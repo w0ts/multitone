@@ -37,6 +37,14 @@
 .mgr nav.mtabs a { color: var(--accent-text); text-decoration: none; cursor: pointer; } .mgr nav.mtabs a:hover { text-decoration: underline; }
 .mgr nav.mtabs a[aria-current="page"] { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 .mgr #mgrState:empty { display: none; }
+/* the preview's banner (manager/preview.js): over every tab while a preview waits for YES / NO; its own row, so the top line stays errors only */
+.mgr .mpreview { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1, 4px) var(--sp-2, 8px); margin: 0 0 var(--sp-2, 8px); padding: 4px var(--sp-2, 8px);
+  border: 1px solid var(--accent); border-radius: var(--r-ctl); background: var(--accent-soft); }
+.mgr .mpreview[hidden] { display: none; }
+.mgr .mpreview .ptext { flex: 1 1 14em; min-width: 0; overflow-wrap: anywhere; }
+.mgr .mpreview.lost { border-style: dashed; }
+/* what changes the project is off while a preview waits (preview.js; manager/main.js also refuses the job) */
+.mgr.previewing [data-changes] { opacity: .4; pointer-events: none; }
 .mgr .banks .bankbtn { min-width: 2.6em; font-family: var(--font-mono); }
 .mgr .slot { font-family: var(--font-mono); }
 /* the two-pane browser (manager/twopanes.js): common.css's .panes > .pane (.pane-head, .pane-body), .mid between;
@@ -130,6 +138,7 @@
       `<a href="#${n}" class="mtab" role="tab" data-panel="${n}" aria-selected="false">${label}</a>`).join("")}</nav>
   </div>
   <p id="mgrState" class="note"></p>
+  <div id="mgrPreview" class="mpreview" role="status" hidden></div>
   ${tabs.map(([n]) => `<div class="mpanel" id="p-${n}" hidden>${n === "firmware" ? '<section><div id="mtPanel"></div></section>'
       : DNX_TABS.includes(n) ? loading : ""}</div>`).join("\n  ")}
   <dialog id="mgrDlg"><form method="dialog"><div id="mgrDlgBody"></div><div class="row"><span class="spacer"></span><button value="no" class="quiet">Cancel</button> <button value="yes">Continue</button></div></form></dialog>`;

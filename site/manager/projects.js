@@ -56,7 +56,7 @@ export function mountProjects(panel, ctx) {
       if (!(await ask([`${locked.length} of the ${ticked.length} ticked projects are write-protected on the DN2 and stay:`, ...names, `Delete the other ${list.length}?`]))) return;
     }
     if (await ctx.dnx.deleteProjects(device, list)) { sel.clear(); await reloadQuiet(); }
-  });
+  }, { changes: true });
 
   // ---- the two panes --------------------------------------------------------------------------
   const pad = (n) => String(n).padStart(3, "0");
@@ -97,7 +97,7 @@ export function mountProjects(panel, ctx) {
       }
     } finally { ctx.progress(null); await reloadQuiet(); }
     st.set(`${sent} of ${files.length} written.`, sent < files.length ? "warn" : "ok");
-  }, { pause: true });   // a project is a transfer: the engine held
+  }, { pause: true, changes: true });   // a project is a transfer: the engine held
   async function sendLocal(names, from = 1) {
     if (!names.length || !local.folder()) return;
     const files = [];
@@ -162,12 +162,13 @@ export function mountProjects(panel, ctx) {
     await reloadQuiet();
     const bad = r.items.filter((y) => !y.ok);
     st.set(`${r.items.length - bad.length} of ${r.items.length} ${locked ? "locked" : "unlocked"}${bad.length ? `; not: ${bad.slice(0, 4).map((y) => `${pad(y.n + 1)} (${y.text})`).join(", ")}` : ""}.`, bad.length ? "warn" : "ok");
-  }));
+  }, { changes: true }));
   sel.onchange = () => { lockBtn.set(sel.chosen.size); panes?.sync?.(); };
   // its Wishes samples (a .wishesprj.zip; it needs Wishes' sample link 8)
   const withSamples = el("input", { type: "checkbox" });
   const withBox = el("label", { class: "note", title: "← saves each project with its Wishes samples, as a .wishesprj.zip" }, withSamples, " with samples");
   const tools = el("div", { class: "pane-head oneline" }, sel.head, el("button", { class: "quiet", title: "Read the slots again", "aria-label": "Read the slots again", onclick: reload }, "↻"), withBox, el("span", { class: "spacer" }), lockBtn, sel.btn);
+  for (const b of [lockBtn, sel.btn]) b.dataset.changes = "";
   const list = el("div", { class: "pane-body" },
     el("table", { class: "oneline" }, el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Slot"), el("th", {}, "Name"), el("th", {}, ""))), tbody));
   panes = twoPanes({

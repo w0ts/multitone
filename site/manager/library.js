@@ -1,7 +1,7 @@
 // Presets and Kits tabs (one module, two kinds): a bank at a time, A..H. Download, upload, rename
 // (presets), delete. Through DNX: listLibraryBank / readLibraryObject / safeWriteFile.
 // DNX's own note: a preset or kit WRITE was proven on a Digitone 1, never on a Digitone II.
-import { el, section, download, ask, statusLine, multiSelect, iconButton, lockMark, lockButton, errorText, editDialog, tagGroups } from "./ui.js";
+import { el, section, download, ask, statusLine, multiSelect, iconButton, icon, lockMark, lockButton, errorText, editDialog, tagGroups } from "./ui.js";
 import { localPane, safeFileName } from "./localdir.js";
 import { readSoundFile, presetZip } from "./soundfile.js";
 import { twoPanes } from "./twopanes.js";
@@ -43,7 +43,23 @@ export function mountLibrary(panel, ctx, kind) {
   // lock / unlock the ticked ones (LOCK, 7D 03 command 11; Multitone protocol 5): a SET, never a toggle: all ticked locked ->
   // unlocked, else locked; the bank is read again after it, so the locks shown are the DN2's
   const lockBtn = lockButton(() => lockTicked());
-  sel.onchange = () => { lockBtn.set(sel.chosen.size); panes?.sync?.(); };
+  // "Load in current track" (the User, 2026-11-30; manager/preview.js, Wishes' command 72): the one ticked preset goes into the DN2's
+  // active track as a preview, the banner above asks Keep or Discard. Beside the trash; not a row icon.
+  const trackBtn = kind === "preset" ? el("button", { class: "quiet", "data-act": "to-track", disabled: true, "aria-label": "Load in current track", title: "Load in current track", onclick: () => loadInTrack() }, icon("totrack")) : null;
+  const oneOccupied = () => (flat() || !bank || sel.chosen.size !== 1 ? null : bank.entries.find((e) => e.occupied && sel.chosen.has(e.index)) || null);
+  function syncTrackBtn() {
+    if (!trackBtn) return;
+    const why = !oneOccupied() ? "tick one preset" : ctx.preview?.why() || (ctx.preview ? "" : "not ready");
+    trackBtn.disabled = !!why;
+    trackBtn.title = why ? `Load in current track: ${why}` : "Load in current track";
+  }
+  const loadInTrack = () => {
+    const e = oneOccupied();
+    if (!e) return undefined;
+    return ctx.job(`Loading ${slotName(e)} in the current track`, () => ctx.preview.load({ bank: bank.bank, index: e.index, name: e.name }), { pause: false });
+  };
+  ctx.preview?.watch(syncTrackBtn);
+  sel.onchange = () => { lockBtn.set(sel.chosen.size); syncTrackBtn(); panes?.sync?.(); };
   const lockTicked = () => ctx.job(`Locking ${kind}s`, async () => {
     const ticked = bank.entries.filter((e) => e.occupied && sel.chosen.has(e.index));
     if (!ticked.length) return;
@@ -56,7 +72,7 @@ export function mountLibrary(panel, ctx, kind) {
     bank = fresh; cache.set(bank.bank, bank); render();
     const bad = r.items.filter((x) => !x.ok);
     st.set(`${r.items.length - bad.length} of ${r.items.length} ${locked ? "locked" : "unlocked"}${bad.length ? `; not: ${bad.slice(0, 4).map((x) => `${slotName({ index: x.n + 1 })} (${x.text})`).join(", ")}${bad.length > 4 ? "…" : ""}` : ""}.`, bad.length ? "warn" : "ok");
-  });
+  }, { changes: true });
   let wanted = "A";          // the bank button last pressed
   const cache = new Map();   // bank letter -> listing, this visit; ↻ reads again
 
@@ -155,6 +171,7 @@ export function mountLibrary(panel, ctx, kind) {
   }
   const found = () => ctx.dnx.BANKS.flatMap((b) => (cache.get(b)?.entries || []).filter(matches).map((e) => ({ e, b })));
   function render() {
+    syncTrackBtn();
     if (flat()) { renderFound(); return; }
     if (!bank) { tbody.replaceChildren(); return; }
     tbody.replaceChildren(...bank.entries
@@ -233,7 +250,7 @@ export function mountLibrary(panel, ctx, kind) {
       cache.set(letter, fresh); if (bank?.bank === letter) bank = fresh; render();
       st.set(r.outcome === "written" ? `${r.from.name} → ${r.to.name}: ${r.verified ? "written and read back" : "written, NOT verified"}${r.notes.length ? ` (${r.notes.join("; ")})` : ""}.`
         : r.outcome === "unchanged" ? "Nothing changed." : "Cancelled.", r.outcome === "written" && !r.verified ? "warn" : "ok");
-    }, { pause: false });   // one preset: no pause (the User, 2026-11-28)
+    }, { pause: false, changes: true });   // one preset: no pause (the User, 2026-11-28)
   };
   // a preset file in the folder: its name and tags edited inside it (the preset and the manifest's tags), and the file
   // renamed to match ("B001 OLD.dn2pst" -> "B001 NEW.dn2pst": the part before the old name kept)
@@ -297,7 +314,7 @@ export function mountLibrary(panel, ctx, kind) {
       render();
     }
     if (n) st.set(`${n} ${kind}${n === 1 ? "" : "s"} deleted${locked.length ? `; ${locked.length} write-protected left` : ""}.`, "ok");
-  }, { pause: sel.chosen.size > 1 });   // the copies first: several = a transfer
+  }, { pause: sel.chosen.size > 1, changes: true });   // the copies first: several = a transfer
 
   // ---- the two panes: the computer's folder and the shown bank (PANES) ------------------------------
   const empties = (from = 0) => (bank ? bank.entries.filter((e) => !e.occupied && e.index >= from) : []);
@@ -370,7 +387,7 @@ export function mountLibrary(panel, ctx, kind) {
       }
     }
     st.set(`${sent} of ${jobs.length} written${unverified ? `, ${unverified} NOT verified` : ", read back"}${left.length ? `; ${left.length} did not fit: ${left.slice(0, 5).join(", ")}${left.length > 5 ? "…" : ""}` : ""}.`, unverified || left.length || sent < jobs.length ? "warn" : "ok");
-  }, { pause: plan.reduce((a, p) => a + p.files.length, 0) > 1 });   // one preset or kit: no pause (the User, 2026-11-28)
+  }, { pause: plan.reduce((a, p) => a + p.files.length, 0) > 1, changes: true });   // one preset or kit: no pause (the User, 2026-11-28)
   // files [{name, bytes}] into the shown bank's empty slots from slot FROM on (a drop on a row, the desktop's files)
   const sendJob = (files, from) => sendPlan([{ bank: bank.bank, from, files }]);
   // a file from the folder or the desktop -> {name, bytes: the stored form} (a Transfer zip unwrapped; soundfile.js)
@@ -438,7 +455,8 @@ export function mountLibrary(panel, ctx, kind) {
 
   // one line (the User, 2026-11-27): the banks, ↻, the search, then the ticked ones' download and delete as icons;
   // all / some / none is the tick box at the head of the list
-  const tools = el("div", { class: panes ? "pane-head banks oneline" : "row banks" }, sel.head, ...bankBtns, el("button", { class: "quiet", title: "Read this bank again", "aria-label": "Read this bank again", onclick: reread }, "↻"), searchBtn, lockBtn, sel.btn);
+  const tools = el("div", { class: panes ? "pane-head banks oneline" : "row banks" }, sel.head, ...bankBtns, el("button", { class: "quiet", title: "Read this bank again", "aria-label": "Read this bank again", onclick: reread }, "↻"), searchBtn, lockBtn, ...(trackBtn ? [trackBtn] : []), sel.btn);
+  for (const b of [lockBtn, sel.btn]) b.dataset.changes = "";
   // the search row, shown by the search button: the name, match All / Any, then the tag buttons
   const searchRow = el("div", { class: "pane-head tagrow", hidden: true }, tagBar, tagPanel);
   const tagRow = searchRow;

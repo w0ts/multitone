@@ -46,6 +46,16 @@ def test_presets_two_panes(site):
     assert "← saves A001 as 'A001 KICK.dn2pst' in the folder" in names
 
 
+def test_load_in_current_track_preview(site):
+    """the Presets tab's "Load in current track" button and the Keep / Discard banner (manager/preview.js) against a fake
+    sample link answering Wishes' commands 44 and 72: the button's states, LOAD's bytes, the banner over every tab, YES / NO,
+    the DN2 answering first, a link drop, a pending preview after a reload, errors on the top line, the layout"""
+    url, _ = site
+    rep = run_check("web_preview_check.mjs", url)
+    names = {c["name"] for c in rep["checks"]}
+    assert "NO sends DISCARD (72, 2) and hides the banner" in names
+
+
 def test_tabs_switch_while_dnx_never_answers(site):
     """one DNX module request held unanswered for the whole run: every tab still switches (the User's report)"""
     url, _ = site

@@ -1,7 +1,11 @@
 // "Load in current track": the preview of a +Drive preset in the DN2's active track, and the banner that asks Keep or
 // Discard (the User, 2026-11-30). Wishes' command 72 PRESET (docs/design/ui/preset-to-track.md in Wishes, sections 2 and 4):
-//   0 LOAD (u8 bank 0..7, u16 slot 1..256, u8 track, 255 = the active one) -> u8 state, u8 track, u8 machine, name[16]
-//   1 KEEP, 2 DISCARD (status 0 with nothing pending: idempotent)      3 STATE -> u8 state, u8 track, u16 seconds, u8 how
+//   0 LOAD (u8 bank 0..7, u16 slot 1..256, u8 track, 255 = the active one) -> status 0 "queued" (u8 2, u8 track, zeros): the UI
+//     task applies it at its next pass, and the outcome is STATE's `how` (7 slot empty, 6 refused); only "another track holds a
+//     pending preview" is an immediate status 6
+//   1 KEEP, 2 DISCARD (status 0 with nothing pending: idempotent)
+//   3 STATE -> u8 state (0 none, 1 pending, 2 a LOAD queued), u8 track (0-based), u16 seconds, u8 how, u8 machine, name[16]
+//   (Wishes docs/design/live-control/live-control.md, stage 13)
 // Live control must be on (command 44 LIVE: REMOTE CONTROL ON and a request every 10 s): STATE, asked once a second while
 // a preview is pending, keeps the lease. The preview stays on the DN2 until YES / NO: when the link drops, the banner stays
 // and says so (no timer anywhere). The banner is #mgrPreview, outside the tabs, so every tab shows it; it never uses the
@@ -10,7 +14,12 @@ import { el, icon } from "./ui.js";
 
 export const CMD_LIVE = 44, CMD_PRESET = 72, PROTO = 13;
 const LIVE_STATUS = [0], LIVE_ON = [1, 1], LIVE_OFF = [2];   // LIVE ON's `what` bit 0 (the notes' push): `what` 0 would be OFF (live-control.md)
-const POLL_MS = 1000, WATCH_MS = 2000;
+const POLL_MS = 1000, WATCH_MS = 2000, SETTLE_MS = 250, SETTLE_TRIES = 24;
+const HOW = {
+  5: "The kit or pattern changed on the DN2: the preview was dropped.",
+  6: "The DN2 cannot load now: close its PRESET view, question or popup first, and the track must not be a MIDI track.",
+  7: "The DN2 has no preset in that slot (or cannot read it).",
+};
 
 const STATUS_WORDS = { refused: 1, "unknown command": 2, "the +Drive refused the write": 3 };
 /** the status of a failed link call: its own `status`, else the number (or the word) the host's call() put in its message */
@@ -49,7 +58,8 @@ export function createPreview(ctx, node) {
     node.closest(".mgr")?.classList.toggle("previewing", !!pending);
     if (pending) {
       const where = `in track ${pending.track}`;
-      text.textContent = (pending.name ? `Previewing ${pending.name} (${pending.slot}) ${where}. ` : `A preview is waiting ${where}. `)
+      const label = pending.name ? `${pending.name}${pending.slot ? ` (${pending.slot})` : ""}` : "";
+      text.textContent = (label ? `Previewing ${label} ${where}. ` : `A preview is waiting ${where}. `)
         + (pending.lost ? "The link is lost: answer YES or NO on the DN2." : "YES keeps it, NO discards it.");
       node.classList.toggle("lost", !!pending.lost);
       yes.disabled = no.disabled = !!pending.lost || acting;
@@ -100,18 +110,32 @@ export function createPreview(ctx, node) {
     const slot = `${bank}${String(index).padStart(3, "0")}`;
     try {
       await ensureLive();
-      const d = await rpc(CMD_PRESET, [0, "ABCDEFGH".indexOf(bank), index >> 8, index & 255, 255], 5000);
-      const got = cut(d.slice(3, 19));
+      const q = await rpc(CMD_PRESET, [0, "ABCDEFGH".indexOf(bank), index >> 8, index & 255, 255], 5000);
+      const d = await settle(q, slot);
+      const got = cut(d.slice(6, 22));
       if (!same(got, name)) {
         await rpc(CMD_PRESET, [2]).catch(() => {});       // a rename or overwrite since the listing: not the preset the User picked
         clear();
         throw new Error(`${slot} is now ${got ? `"${got}"` : "something else"}, not "${name}": discarded. Read the bank again.`);
       }
+      d[1] = d[1] ?? q[1];
       setPending({ slot, name, track: (d[1] ?? 0) + 1, lost: false });
     } catch (e) {
       if (e.status !== undefined) e.message = failText(e, slot);
       throw e;
     }
+  }
+
+  /** after LOAD's "queued": STATE until the UI task has applied it (state 2 = still queued) -> the pending STATE's data, or throws what `how` says */
+  async function settle(queued, slot) {
+    for (let i = 0; i < SETTLE_TRIES; i++) {
+      await new Promise((r) => setTimeout(r, SETTLE_MS));
+      const d = await rpc(CMD_PRESET, [3], 3000);
+      if (d[0] === 1) return d;
+      if (d[0] === 2) continue;
+      throw Object.assign(new Error(HOW[d[4]] ? HOW[d[4]].replace("that slot", slot) : "The DN2 did not load it."), { status: undefined });
+    }
+    throw new Error("The DN2 did not answer the load in time: look at its screen, then try again.");
   }
 
   /** YES (1 KEEP) or NO (2 DISCARD) from the banner: the row hides on status 0 (whatever it was before) */
@@ -157,7 +181,7 @@ export function createPreview(ctx, node) {
         d = await rpc(CMD_PRESET, [3], 1500);
         if (!d[0]) await rpc(CMD_LIVE, LIVE_OFF).catch(() => {});
       }
-      if (d[0] && !pending) setPending({ slot: "", name: "", track: (d[1] ?? 0) + 1, lost: false });
+      if (d[0] === 1 && !pending) setPending({ slot: "", name: cut(d.slice(6, 22)), track: (d[1] ?? 0) + 1, lost: false });
     } catch (_) { /* no live control (stock firmware, or REMOTE CONTROL off): nothing to show */ }
   }
   setInterval(watch, WATCH_MS);

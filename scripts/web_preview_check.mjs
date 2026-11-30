@@ -31,7 +31,8 @@ const FAKE_LINK = `
 (() => {
   const words = { 1: "refused", 2: "unknown command", 3: "the +Drive refused the write" };
   const st = { proto: Number(sessionStorage.getItem("proto") ?? 13), push: false, pending: sessionStorage.getItem("pending") === "1", track: 2, how: 0,
-    names: { "0/1": "KICK", "0/2": "BASS", "0/4": "LEAD" }, nameOverride: null, force: null, down: false, lastLoad: null };
+    names: { "0/1": "KICK", "0/2": "BASS", "0/4": "LEAD" }, nameOverride: null, force: null, down: false, lastLoad: null,
+    queued: null, name: sessionStorage.getItem("pending") === "1" ? "KICK" : "", machine: 0 };
   const calls = [];
   const name16 = (s) => { const a = new Array(16).fill(0); [...s].slice(0, 16).forEach((c, i) => { a[i] = c.charCodeAt(0); }); return a; };
   const fake = {
@@ -49,16 +50,24 @@ const FAKE_LINK = `
         }
         if (cmd !== 72) return fail(2);
         if (st.proto < 13) return fail(2);
-        if (st.force && payload[0] === 0) return fail(st.force);
+        if (st.force === 6 && payload[0] === 0 && st.pending && payload[4] === 255 && st.otherTrack) return fail(6);   // (another track holds one: the immediate 6)
+        if (st.force === 7 && payload[0] === 0) return fail(7);
         if (!st.push) return fail(4);
         if (payload[0] === 0) {
+          // LOAD is queued: the UI task applies it a pass later; the outcome is STATE's how (7 empty, 6 refused)
           const key = payload[1] + "/" + ((payload[2] << 8) | payload[3]);
-          if (!(key in st.names)) return fail(3);
-          st.pending = true; st.lastLoad = key;
-          return resolve({ status: 0, payload: [1, st.track, 5, ...name16(st.nameOverride ?? st.names[key])] });
+          st.how = 0; st.queued = key;
+          setTimeout(() => {
+            if (st.queued !== key) return;
+            st.queued = null;
+            if (st.refuse) { st.how = 6; return; }
+            if (!(key in st.names)) { st.how = 7; return; }
+            st.pending = true; st.lastLoad = key; st.name = st.nameOverride ?? st.names[key]; st.machine = 5;
+          }, 400);
+          return resolve({ status: 0, payload: [2, st.track, 0, ...name16("")] });
         }
-        if (payload[0] === 1 || payload[0] === 2) { const was = st.pending ? 1 : 0; st.pending = false; return resolve({ status: 0, payload: [0, was] }); }
-        if (payload[0] === 3) return resolve({ status: 0, payload: [st.pending ? 1 : 0, st.track, 0, 3, st.how] });
+        if (payload[0] === 1 || payload[0] === 2) { const was = st.pending ? 1 : 0; st.pending = false; st.name = ""; return resolve({ status: 0, payload: [0, was] }); }
+        if (payload[0] === 3) return resolve({ status: 0, payload: [st.queued ? 2 : st.pending ? 1 : 0, st.track, 0, 3, st.how, st.machine, ...name16(st.name)] });
         return fail(2);
       }, 5));
     },
@@ -122,6 +131,7 @@ try {
   await b.click(BTN);
   const up = await b.waitFor(shown, 4000);
   check("LOAD: the banner shows the name, the slot and the track", up && await b.evaluate(`/Previewing KICK \\(A001\\) in track 3/.test(${banner}.innerText)`), await b.evaluate(`${banner}.innerText`));
+  check("after LOAD (queued), STATE was polled until it applied (72, 3 at least twice before the banner)", (await b.evaluate(calls72(3))) >= 2, await b.evaluate(calls72(3)));
   check("LOAD's bytes: LIVE STATUS, LIVE ON (lease off before), then 72 LOAD bank 0, slot 1, track 255",
     JSON.stringify(await b.evaluate("window.fakeLink.calls.filter((c) => (c[0] === 44 && c[1][0] === 1) || (c[0] === 72 && c[1][0] === 0))")) === JSON.stringify([[44, [1, 1]], [72, [0, 0, 0, 1, 255]]])
       && (await b.evaluate("window.fakeLink.calls.findIndex((c) => c[0] === 44 && c[1][0] === 0) < window.fakeLink.calls.findIndex((c) => c[0] === 44 && c[1][0] === 1)")),
@@ -184,7 +194,7 @@ try {
   // -- found again after a reload --
   await b.evaluate("sessionStorage.setItem('pending', '1')");
   await b.reload();
-  check("after a reload a pending preview shows again (STATE read once)", await b.waitFor(`${shown} && /preview is waiting in track 3/.test(${banner}.innerText)`, 5000), await b.evaluate(`${banner}.innerText`));
+  check("after a reload a pending preview shows again (STATE read once, the name from it)", await b.waitFor(`${shown} && /Previewing KICK in track 3/.test(${banner}.innerText)`, 5000), await b.evaluate(`${banner}.innerText`));
   await b.click(".mtab[data-panel=presets]");
   await b.click(`#mgrPreview button[data-answer=keep]`);
   check("...and YES answers it", await b.waitFor(`!(${shown})`, 3000));
@@ -197,12 +207,16 @@ try {
   await b.click(BTN);
   check("a preset renamed since the listing: DISCARD sent, an error on the top line, no banner",
     await b.waitFor(`/OTHER/.test(${top})`, 3000) && !(await b.evaluate(shown)) && (await b.evaluate(calls72(2))) === 1, await b.evaluate(top));
-  await b.evaluate("window.fakeLink.state.nameOverride = null; window.fakeLink.state.force = 6");
+  await b.evaluate("window.fakeLink.state.nameOverride = null; window.fakeLink.state.refuse = true");
   await b.click(BTN);
-  check("status 6 (not now): plain words on the top line, no banner", await b.waitFor(`/cannot load now/.test(${top})`, 3000) && !(await b.evaluate(shown)), await b.evaluate(top));
-  await b.evaluate("window.fakeLink.state.force = 3");
+  check("how 6 (refused at the UI pass): plain words on the top line, no banner: plain words on the top line, no banner", await b.waitFor(`/cannot load now/.test(${top})`, 3000) && !(await b.evaluate(shown)), await b.evaluate(top));
+  await b.evaluate("window.fakeLink.state.refuse = false; window.fakeLink.state.names = {}");
   await b.click(BTN);
-  check("status 3 (empty slot): says so with the slot", await b.waitFor(`/no preset in A001/.test(${top})`, 3000), await b.evaluate(top));
+  check("how 7 (slot empty, found at the UI pass): says so with the slot, no banner", await b.waitFor(`/no preset in A001/.test(${top})`, 5000) && !(await b.evaluate(shown)), await b.evaluate(top));
+  await b.evaluate("window.fakeLink.state.names = { '0/1': 'KICK' }; window.fakeLink.state.pending = true; window.fakeLink.state.otherTrack = true; window.fakeLink.state.force = 6");
+  await b.click(BTN);
+  check("an immediate status 6 (another track holds a preview): plain words on the top line", await b.waitFor(`/cannot load now/.test(${top})`, 3000), await b.evaluate(top));
+  await b.evaluate("window.fakeLink.state.pending = false; window.fakeLink.state.otherTrack = false");
   await b.evaluate("window.fakeLink.state.force = 7");
   await b.click(BTN);
   check("status 7: says to turn REMOTE CONTROL on", await b.waitFor(`/REMOTE CONTROL/.test(${top})`, 3000), await b.evaluate(top));

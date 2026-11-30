@@ -98,6 +98,7 @@
     INFO_TIMEOUT_MS: 2000,
     WRITE_TIMEOUT_MS: 3000,    // one +Drive sector write
     END_TIMEOUT_MS: 120000,    // the DN2 reads every sector back (v1 up to 6,143, v2 up to 14,335)
+    END_SENDS: 3,              // END, then up to two resends while the receiver still waits for it (29 Nov 2026)
     TRIES: 4,                  // per message (a lost request or reply)
   };
 
@@ -1169,10 +1170,10 @@
       log(`BEGIN${v2 ? "2" : ""} slot ${n}: format v${v2 ? 2 : 1}, ${c.length} B, CRC ${hex8(crc)}, ${Math.ceil(c.length / o.SECTOR)} sectors; the slot's header is now zero`);
       progress(0, c.length);
       for (let off = 0; off < c.length;) { off = await writeSector(c, off); progress(off, c.length); }
-      let e;
-      try { e = await request(CMD.END, [], o.END_TIMEOUT_MS, 1); } catch (err) {
-        if (err.code === "timeout") throw new MtError("unknown", `no answer to END in ${o.END_TIMEOUT_MS / 1000} s: whether slot ${n} holds the firmware is not known (refresh the list)`);
-        throw err;
+      const e = await endOrRecover(n, c.length, crc);
+      if (e.recovered) {
+        log(`END: its answer was lost; slot ${n}'s header holds this firmware (${c.length} B, CRC ${hex8(crc)})`);
+        return { slot: n, format: v2 ? 2 : 1, len: c.length, crc, readBack: crc, descOff };
       }
       const got = e.data.length >= 4 ? get32(e.data, 0) : 0;
       const eWhy = checks && e.data.length >= 8 ? get32(e.data, 4) : 0;   // protocol 4: the reason word after the CRC
@@ -1194,6 +1195,26 @@
       device(r, `NOTE ${n}`);
       const p = await request(CMD.SLOT, [...be32(n), ...be32(1)], o.INFO_TIMEOUT_MS);
       return p.status === 0 ? parseNote(p.data, 64) : "";
+    }
+    /** END, recovering when its answer does not come (29 Nov 2026 on the DN2: twice no answer in 120 s, the slot left
+     *  without a header, the next command answered). INFO tells which case it is: the receiver still open on slot N with
+     *  every byte in = END never arrived (sent again; END closes the receiver, so it is resent only then); the receiver
+     *  closed = END ran and only its answer was lost (the slot's header decides). -> END's reply, or {recovered: true} */
+    async function endOrRecover(n, len, crc) {
+      for (let k = 1; k <= o.END_SENDS; k++) {
+        try { return await request(CMD.END, [], o.END_TIMEOUT_MS, 1); } catch (err) { if (err.code !== "timeout") throw err; }
+        let i;
+        try { i = await readInfo(o.TRIES); } catch (err) {
+          throw new MtError("unknown", `no answer to END, nor to INFO: the receiver is stuck; whether slot ${n} holds the firmware is not known`);
+        }
+        log(`no answer to END in ${o.END_TIMEOUT_MS / 1000} s (${k}/${o.END_SENDS}); INFO: receiving ${i.receiving}, slot ${i.rxSlot}, next ${i.next}`);
+        if (i.receiving && i.rxSlot === n && i.next === len) { log("the receiver still waits for END (it never arrived): sent again"); continue; }
+        if (i.receiving) throw new MtError("unknown", `no answer to END; the receiver is open on slot ${i.rxSlot} at ${i.next} B: install again`);
+        const s = await readSlot(n);
+        if (s.used && s.len === len && s.crc === crc) return { recovered: true };
+        throw new MtError("unknown", `no answer to END; it ran (the receiver closed) but slot ${n} holds no header of this firmware: install again`);
+      }
+      throw new MtError("unknown", `END sent ${o.END_SENDS} times, never answered, the receiver still waiting: install again`);
     }
     /** SLOT 0: none (stage 1 goes on as itself, 1.12 + Multitone). The root's pending and tries are cleared. */
     async function pick(n) {

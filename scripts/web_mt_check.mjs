@@ -430,6 +430,30 @@ async function synthetic() {
   res = await m.install(fwOf(img), 8, "lost requests");
   check("lost requests: sent again", same(d.slots.get(8).data.subarray(0, 5000), img) && (await m.slot(8)).used);
 
+  // END unanswered (29 Nov 2026 on the DN2): INFO decides. END lost on the way in -> sent again; END's answer lost
+  // after it wrote the header -> taken as done, never resent; INFO silent too -> "unknown", nothing resent
+  let ends = 0;
+  d = model({ lose: (cmd) => cmd === 4 && ++ends === 1 });
+  m = manager(d);
+  res = await m.install(fwOf(img), 10, "END lost");
+  check("END lost on the way in: sent again, the header written", ends === 2 && (await m.slot(10)).used && m.logs.some((t) => /sent again/.test(t)), m.logs.join(" | "));
+  ends = 0;
+  d = model({ drop: (cmd) => cmd === 4 && ++ends === 1 });
+  m = manager(d);
+  res = await m.install(fwOf(img), 11, "END answer lost");
+  check("END's answer lost: the header read, taken as done, END not resent",
+    ends === 1 && res.slot === 11 && res.crc === M.crc32(img) && (await m.slot(11)).used && m.logs.some((t) => /answer was lost/.test(t)), m.logs.join(" | "));
+  ends = 0;
+  d = model({ lose: (cmd) => cmd === 4 && ++ends >= 1 });
+  m = manager(d, { END_SENDS: 3 });
+  const lost3 = await m.install(fwOf(img), 12, "END never").catch((e) => e);
+  check("END never arrives: sent 3 times, then 'install again'", ends === 3 && lost3.code === "unknown" && /3 times/.test(lost3.message), lost3.message);
+  let silent = false;
+  d = model({ lose: (cmd) => (cmd === 4 && (silent = true)) || (silent && cmd === 1) });
+  m = manager(d);
+  const stuck = await m.install(fwOf(img), 13, "stuck").catch((e) => e);
+  check("END and INFO both unanswered: 'the receiver is stuck', END not resent", stuck.code === "unknown" && /stuck/.test(stuck.message), stuck.message);
+
   // a sector that reads back wrong: END status 3, no header, the slot stays empty
   d = model({ corrupt: 1024 });
   m = manager(d);

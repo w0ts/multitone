@@ -71,7 +71,7 @@ class Frames(unittest.TestCase):
 
     def test_doc_status_and_commands(self):
         status = dict(re.findall(r"^\| (\d) \| (.+?) \|", doc_block("status"), re.M))
-        self.assertEqual(sorted(int(k) for k in status), [P.OK, P.REFUSED, P.UNKNOWN, P.DRIVE_ERROR, P.NO_DRIVE])
+        self.assertEqual(sorted(int(k) for k in status), [P.OK, P.REFUSED, P.UNKNOWN, P.DRIVE_ERROR, P.NO_DRIVE, P.NOT_EARLY])
         cmds = {int(n): name for n, name in re.findall(r"^\| (\d+) \| ([A-Z0-9_]+) \|", doc_block("commands"), re.M)}
         self.assertEqual(cmds, P.NAMES)
 

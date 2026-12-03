@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.9"
+          python-version: "3.12"
       - name: The registry (no overlap of numbers, ids, machine types, +Drive or RAM; formats inside their owners)
         run: python3 registry/check.py
       - name: The kit's own tests (the registry's rules, the descriptor, the 7D 03 protocol)

@@ -1,1 +1,10 @@
-[]
+[
+ {
+  "version": "1.0.0",
+  "file": "Multitone_1.0.0.syx",
+  "sha256": "7c56e825a9dd1e15b5a18b572948abea6a99dcfd38c38ede7f34bddeed6f5a7d",
+  "zip": "stage1/code-fef537266a5d.zip",
+  "zipSha": "fef537266a5d7a48991510b0e25e571b8364d179962c4d758e60d169b3ca9a39",
+  "dn2_sha256": "7e5b8a733d4ab1fdf7e5d22757f7d8eddaa3cbf71d0858874a791844c02ceb35"
+ }
+]

@@ -1,7 +1,8 @@
 // A fake of site/manager/dnx.js (the manager's one door into DNX), served in its place by the page checks
 // (web_manager_panes_check.mjs) through the DevTools Fetch domain: an instrument held in memory, no MIDI, no DNX.
-// Presets and kits only (bank listings, reads, writes, deletes), with the page's confirmation asked once per write as
-// DNX's safeWriteFile asks it. What it did is in window.fakeDnx: {store, writes, confirms}.
+// Presets and kits (bank listings, reads, writes, deletes) and the project slots' listing and rename, with the page's
+// confirmation asked once per write as DNX's safeWriteFile asks it. What it did is in window.fakeDnx:
+// {store, writes, confirms, projects, renames}.
 export const BANKS = ["A", "B", "C", "D", "E", "F", "G", "H"];
 export const BANK_SIZE = { preset: 256, kit: 128 };
 export const TAG_NAMES = [];
@@ -23,7 +24,10 @@ const store = new Map([
   ["preset/A/4", { name: "LEAD", bytes: bytes("fake preset LEAD") }],
 ]);
 const writes = [], confirms = [];
-window.fakeDnx = { store, writes, confirms };
+// project slots (1-based) -> {name, writable}; slot 2 is write-protected, as a locked one on the DN2
+const projects = new Map([[1, { name: "SONG ONE", writable: true }], [2, { name: "LOCKED", writable: false }], [5, { name: "DEMO", writable: true }]]);
+const renames = [];
+window.fakeDnx = { store, writes, confirms, projects, renames };
 const key = (kind, bank, index) => `${kind}/${bank}/${index}`;
 
 export async function connect() {
@@ -74,5 +78,27 @@ export async function deleteObject(_device, kind, bank, index) {
 }
 export async function renamePreset() { throw new Error("not in the fake"); }
 
-export async function listProjects() { return []; }
+export async function listProjects() { return [...projects].map(([index, p]) => ({ index, name: p.name, writable: p.writable })); }
+
+// the rename of dnx.js: refused when write-protected, the write confirmed once (a copy of the slot is DNX's own part),
+// the progress stages as DNX reports them; the name as the DN2 takes it (upper case, 15 characters)
+export async function renameProject(_device, project, typed, { onStatus, onProgress } = {}) {
+  if (!writeOn) throw new Error("writing is off");
+  const slot = projects.get(project.index);
+  if (!slot) throw new Error(`slot ${project.index} is empty`);
+  if (slot.writable === false || project.writable === false) throw new Error(`${slot.name} is write-protected on the DN2: it refuses changes`);
+  const name = typed.trim().toUpperCase().slice(0, 15);
+  if (!name) throw new Error("a project needs a name");
+  const from = slot.name;
+  if (name === from) return { outcome: "unchanged", verified: true, from, to: from, notes: [] };
+  onStatus?.(`Reading ${from}…`);
+  onProgress?.(1, 1, "read");
+  const lines = [`Write ${name} to /projects/${project.index} (replacing it).`];
+  confirms.push(lines);
+  if (!(await confirmHook(lines))) return { outcome: "cancelled", verified: false, from, to: name, notes: [] };
+  onProgress?.(1, 1, "write");
+  projects.set(project.index, { ...slot, name });
+  renames.push({ slot: project.index, from, to: name });
+  return { outcome: "written", verified: true, from, to: name, notes: [] };
+}
 export async function backupDevice() { throw new Error("not in the fake"); }

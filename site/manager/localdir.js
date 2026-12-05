@@ -41,11 +41,12 @@ const granted = async (h, ask) => {
  *             (default): one flat list, a file named by its path
  *   depth     how many sub-folder levels are read (default 4)
  *   edit      (name) => void: a file row gets the edit icon (presets: their name and tags), its only row button
+ *   editTitle the edit button's label (default "Edit name and tags"; projects: "Edit name")
  *   dragType  the drag data type of its rows: the ticked rows' file names (or the dragged row's alone), as JSON
  *   onChange  () => void after the folder, its listing or the ticks change (the arrows' states)
  *   say       (text, kind) => void, the tab's status line
  */
-export function localPane({ key, ext, dragType, onChange = () => {}, say = () => {}, tree = false, depth: levels = 4, edit = null }) {
+export function localPane({ key, ext, dragType, onChange = () => {}, say = () => {}, tree = false, depth: levels = 4, edit = null, editTitle = "Edit name and tags" }) {
   const exts = (Array.isArray(ext) ? ext : [ext]).map((x) => x.toLowerCase());
   const takes = (n) => exts.some((x) => n.toLowerCase().endsWith(x));
   const shown = (n) => { const b = n.split("/").pop(); return exts.length === 1 ? b.slice(0, -exts[0].length) : b.replace(/\.[^.]*$/, ""); };
@@ -158,7 +159,7 @@ export function localPane({ key, ext, dragType, onChange = () => {}, say = () =>
     el("td", {}, sel.box(f.name)),
     el("td", { title: f.name, style: d ? `padding-left:${pad(d)}` : null }, shown(f.name)),
     el("td", { class: "num note" }, bytesText(f.size)),
-    edit && el("td", { class: "acts" }, iconButton("rename", "Edit name and tags", () => edit(f.name))));
+    edit && el("td", { class: "acts" }, iconButton("rename", editTitle, () => edit(f.name))));
   function render() {
     if (tree) renderTree();
     else tbody.replaceChildren(...files.map((f) => fileRow(f)));

@@ -1,7 +1,7 @@
 // Projects tab: the 128 project slots on the +Drive. Download a project alone, or with its samples (a .wishesprj.zip:
 // the .dn2prj and wishes/: its list and its samples, read back over Wishes' sample link 8, samplesback.js); upload
-// one into a slot (its samples' list put back when the file carries it); delete one.
-import { el, section, ask, bytesText, statusLine, errorText, multiSelect, lockMark, lockButton, linkTransfer } from "./ui.js";
+// one into a slot (its samples' list put back when the file carries it); rename one (its pencil, as presets' ); delete one.
+import { el, section, ask, bytesText, statusLine, errorText, multiSelect, lockMark, lockButton, linkTransfer, iconButton, editDialog } from "./ui.js";
 import { projectSamples, readbackMissing } from "./samplesback.js";
 import { localPane, safeFileName } from "./localdir.js";
 import { twoPanes } from "./twopanes.js";
@@ -16,7 +16,8 @@ export function mountProjects(panel, ctx) {
   let projects = [];
   // the computer's folder on the left (the two-pane browser, as Presets and Kits; the User, 2026-11-26)
   let panes = null;
-  const local = localPane({ key: "projects", ext: [".dn2prj", ".wishesprj.zip"], dragType: DRAG.local, tree: true, onChange: () => panes?.sync?.(), say: (t, k) => st.set(t, k) });
+  const local = localPane({ key: "projects", ext: [".dn2prj", ".wishesprj.zip"], dragType: DRAG.local, tree: true, onChange: () => panes?.sync?.(), say: (t, k) => st.set(t, k),
+    edit: (n) => editLocal(n), editTitle: "Edit name" });
   const sel = multiSelect("Delete selected", () => deleteMany());   // several at once (the User, 2026-11-26); ← saves them
 
   const reload = () => { ctx.progress(0, 0); return reloadJob().finally(() => ctx.progress(null)); };
@@ -37,7 +38,9 @@ export function mountProjects(panel, ctx) {
         el("td", {}, p && sel.box(slot)),
         el("td", { class: "slot" }, String(slot).padStart(3, "0")),
         el("td", {}, p && p.writable === false && lockMark(), p ? p.name : el("span", { class: "note" }, "empty")),
-        el("td", { class: "acts" }));             // nothing to rename here; ←, → and the toolbar's trash do the rest
+        // a row's own button: rename alone, as presets (the User, 2026-12-05); a write-protected project has none.
+        // ←, → and the toolbar's trash do the rest
+        el("td", { class: "acts" }, p && p.writable !== false && iconButton("rename", "Edit name", () => editOnDrive(p))));
     }));
     sel.sync();
     panes?.sync?.();
@@ -57,6 +60,59 @@ export function mountProjects(panel, ctx) {
     }
     if (await ctx.dnx.deleteProjects(device, list)) { sel.clear(); await reloadQuiet(); }
   }, { changes: true });
+
+  // ---- renaming a project (the User, 2026-12-05: "use the same edit paradigm as we use for presets") ----
+  // the name is inside the project, so the DN2's side is an overwrite of the slot (a copy of it first, the write read
+  // back); the folder's side edits the .dn2prj (and a .wishesprj.zip's) and renames the file to match
+  const STAGE = { read: [0, 0.25], backup: [0.25, 0.5], write: [0.5, 0.8], verify: [0.8, 1] };
+  const editOnDrive = async (p) => {
+    const want = await editDialog(`${pad(p.index)} ${p.name}`, p.name, null, null);
+    if (!want) return;
+    await ctx.job(`Renaming ${p.name}`, async () => {
+      try {
+        const r = await ctx.dnx.renameProject(await ctx.getDevice(), p, want.name, {
+          onStatus: (t) => st.set(t),
+          onProgress: (done, total, stage) => { const [a, b] = STAGE[stage] || STAGE.write; ctx.progress(a + (total ? Math.min(1, done / total) : 0) * (b - a), 1); },
+        });
+        st.set(r.outcome === "written" ? `${r.from} → ${r.to}: ${r.verified ? "written and read back" : `written, NOT verified${r.problem ? ` (${r.problem})` : ""}`}${r.notes.length ? ` (${r.notes.join("; ")})` : ""}.`
+          : r.outcome === "unchanged" ? "Nothing changed." : "Cancelled.", r.outcome === "written" && !r.verified ? "warn" : "ok");
+      } finally { ctx.progress(null); await reloadQuiet(); }
+    }, { pause: true, changes: true });   // a project is a transfer: the engine held
+  };
+  // a project file in the folder: its name edited inside it, and the file renamed to match ("003 OLD.dn2prj" ->
+  // "003 NEW.dn2prj": the part before the old name kept)
+  async function editLocal(n) {
+    const { projectFields, renameProjectFileBytes } = await import("./projname.js");
+    const { unpackProject, replaceProjectInZip } = await import("./zipout.js");
+    let raw, pack, now;
+    try {
+      raw = await local.read(n);
+      pack = await unpackProject({ name: n, bytes: raw });
+      now = await projectFields(pack.project.name, pack.project.bytes);
+    } catch (x) { st.set(`${n}: ${errorText(x)}`, "bad"); return; }
+    const want = await editDialog(n.split("/").pop(), now.name, null, null);
+    if (!want) return;
+    try {
+      const plan = await renameProjectFileBytes(pack.project.name, pack.project.bytes, want.name);
+      if (!plan.changed) { st.set("Nothing changed."); return; }
+      const asNew = (base, ext) => {      // BASE with the old name at its end swapped for the new one
+        const stem = base.slice(0, base.length - ext.length);
+        return (stem.endsWith(now.name) ? safeFileName(stem.slice(0, stem.length - now.name.length) + plan.to) : stem) + ext;
+      };
+      const base = n.split("/").pop(), dirOf = n.slice(0, n.length - base.length);
+      const isZip = /\.wishesprj\.zip$/i.test(base);
+      const newBase = asNew(base, base.match(isZip ? /\.wishesprj\.zip$/i : /\.dn2prj$/i)[0]);
+      const to = dirOf + newBase;
+      if (to !== n && (await local.exists(to)) && !(await ask([`Replace ${newBase} in the folder?`]))) return;
+      const out = isZip
+        ? await replaceProjectInZip(raw, ({ name }) => ({ name: asNew(name, ".dn2prj"), bytes: plan.bytes }))
+        : plan.bytes;
+      await local.write(to, out);
+      if (to !== n) await local.remove(n);
+      await local.refresh();
+      st.set(`${now.name} → ${plan.to}${to !== n ? ` (${newBase})` : ""}: saved.${plan.notes.length ? ` (${plan.notes.join("; ")})` : ""}`, "ok");
+    } catch (x) { st.set(`${n}: ${errorText(x)}`, "bad"); }
+  }
 
   // ---- the two panes --------------------------------------------------------------------------
   const pad = (n) => String(n).padStart(3, "0");

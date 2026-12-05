@@ -19,3 +19,20 @@ export async function unpackProject(file) {
   const samples = [...files.entries()].filter(([k]) => k.startsWith("wishes/")).map(([path, bytes]) => ({ path, bytes }));
   return { project: { name: projects[0], bytes: files.get(projects[0]) }, samples };
 }
+
+/**
+ * a .wishesprj.zip's BYTES with its one .dn2prj replaced: REPLACE({name, bytes}) -> {name, bytes} (the new entry);
+ * every other entry (wishes/...) and the order are kept. -> the new zip's bytes
+ */
+export async function replaceProjectInZip(zipBytes, replace) {
+  const files = await readZip(zipBytes);
+  const old = [...files.keys()].filter((k) => /^[^/]+\.dn2prj$/i.test(k));
+  if (old.length !== 1) throw new Error(`expected one .dn2prj at the top of the zip, found ${old.length}`);
+  const entries = [];
+  for (const [path, bytes] of files) {
+    if (path !== old[0]) { entries.push({ path, bytes }); continue; }
+    const made = await replace({ name: path, bytes });
+    entries.push({ path: made.name, bytes: made.bytes });
+  }
+  return await zip(entries);
+}

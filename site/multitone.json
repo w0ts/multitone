@@ -1,5 +1,13 @@
 [
  {
+  "version": "1.0.1",
+  "file": "Multitone_1.0.1.syx",
+  "sha256": "9b61977ca11b72aeb40ed092aa2751048fe622333b1df4e1060c3e9c1c5644b9",
+  "zip": "stage1/code-e7624d1967ad.zip",
+  "zipSha": "e7624d1967adc75c93a5b4272cd28d041c4048ca1ec0430212c298259d12b1b1",
+  "dn2_sha256": "7e5b8a733d4ab1fdf7e5d22757f7d8eddaa3cbf71d0858874a791844c02ceb35"
+ },
+ {
   "version": "1.0.0",
   "file": "Multitone_1.0.0.syx",
   "sha256": "7c56e825a9dd1e15b5a18b572948abea6a99dcfd38c38ede7f34bddeed6f5a7d",

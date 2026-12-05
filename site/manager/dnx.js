@@ -24,6 +24,7 @@ import { IDS_FOR } from "@noiseandmatter/dnx-core/device/messageids.js";
 import { buildPayload } from "@noiseandmatter/dnx-core/project/write.js";
 import { projectName, writeProjectName } from "@noiseandmatter/dnx-core/project/dn2image.js";
 import { backupFileName } from "@noiseandmatter/dnx-core/project/dnxfile.js";
+import { normaliseProjectName, renamedImage, projectFields, renameProjectFileBytes } from "./projname.js";
 
 export { setWriteEnabled, isWriteEnabled, BANK_SIZE, describeFileWrite };
 
@@ -85,6 +86,32 @@ export async function uploadProject(device, file, bytes, slot, name, { overwrite
     ...(overwrite ? { overwrite: true, onBackup: (b) => backupHook({ name: `before-${slot} ${b.name ?? "project"}.bin`, bytes: b.bytes }) } : {}),
     onStatus, onProgress,
   });
+}
+
+// ---- renaming a project (the User, 2026-12-05). The name is inside the image, so it is an overwrite of the same slot:
+//      read it, write the new name into a copy of the image, send it back through the same path as an upload over a slot
+//      (a copy of the slot first, the write confirmed, the read-back decoded and compared) ----
+export { projectFields, renameProjectFileBytes };
+/** the project in a slot renamed to TYPED; refused when write-protected. ONPROGRESS (done, total, stage: "read" | "write" | "verify" | "backup").
+ *  -> {outcome: "written" | "unchanged" | "cancelled", verified, from, to, notes, problem?} */
+export async function renameProject(device, project, typed, { onStatus = () => {}, onProgress } = {}) {
+  requireWriteEnabled();
+  if (project.writable === false) throw new Error(`${project.name} is write-protected on the DN2: it refuses changes`);
+  const { name, notes } = normaliseProjectName(typed);
+  onStatus(`Reading ${project.name}…`);
+  const read = await openDeviceProject(device, project, (_c, bytes, total) => onProgress?.(bytes, total, "read"));
+  const from = projectName(read.image);
+  if (name === from) return { outcome: "unchanged", verified: true, from, to: from, notes };
+  const image = renamedImage(read.image, name);
+  const r = await writeProjectToDrive({
+    device, host: host(), slot: project.index, image,
+    payload: buildPayload(read.payload.raw, image),
+    name, overwrite: true,
+    onBackup: (b) => backupHook({ name: `before-rename ${String(project.index).padStart(3, "0")} ${from}.bin`, bytes: b.bytes }),
+    onStatus, onProgress,
+  });
+  if (r.cancelled) return { outcome: "cancelled", verified: false, from, to: name, notes };
+  return { outcome: "written", verified: r.verified, from, to: name, notes, ...(r.problem ? { problem: r.problem } : {}) };
 }
 
 /** Delete one path after the switch and the confirm; the copy is the caller's (download first). */

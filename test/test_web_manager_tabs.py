@@ -44,6 +44,20 @@ def test_presets_two_panes(site):
     names = {c["name"] for c in rep["checks"]}
     assert "→ writes the ticked files into the empty slots A003 and A005, in order" in names
     assert "← saves A001 as 'A001 KICK.dn2pst' in the folder" in names
+    # the Projects tab's rename (the same pencil as presets): on the fake DN2 and on files in the folder
+    assert any(n.startswith("a new name is written: the row shows it") for n in names)
+    assert any(n.startswith("the .wishesprj.zip is renamed inside") for n in names)
+
+
+def test_project_rename_files(site):
+    """the Projects tab's rename on files (manager/projname.js, run in node on the laid-out site's own DNX modules): the name
+    rules (upper case, 15 characters, never empty), a .dn2prj renamed inside (only its name field changes, the header and
+    manifest follow), and a .wishesprj.zip with its .dn2prj replaced and its samples kept"""
+    _, out = site
+    rep = run_check("web_projname_check.mjs", str(out))
+    names = {c["name"] for c in rep["checks"]}
+    assert "only the 16-byte name field changed" in names
+    assert len(rep["checks"]) >= 15
 
 
 def test_load_in_current_track_preview(site):

@@ -67,8 +67,11 @@ export function tagGroups(all) {
 }
 
 /** Edit a preset's name and tags (the User, 2026-11-27): TITLE, NAME, TAGS (names ticked), ALL (every tag name) ->
- *  {name, tags} or null on Cancel */
+ *  {name, tags} or null on Cancel. With ALL null: the name alone (a project, the User, 2026-12-05) -> {name} */
 export function editDialog(title, name, tags, all) {
+  const nameOnly = all == null;
+  all = all ?? [];
+  tags = tags ?? [];
   const input = el("input", { type: "text", value: name, maxlength: 15, style: "width:100%;text-transform:uppercase" });
   const boxes = all.map((t) => { const b = el("input", { type: "checkbox", value: t }); b.checked = tags.includes(t); return b; });
   const box = new Map(boxes.map((b) => [b.value, b]));
@@ -79,7 +82,7 @@ export function editDialog(title, name, tags, all) {
   const dlg = document.getElementById("mgrDlg");
   document.getElementById("mgrDlgBody").replaceChildren(el("p", {}, el("b", {}, title)), el("p", { class: "note" }, "Name"), input, ...sections);
   return new Promise((resolve) => {
-    dlg.addEventListener("close", () => resolve(dlg.returnValue === "yes" ? { name: input.value, tags: boxes.filter((b) => b.checked).map((b) => b.value) } : null), { once: true });
+    dlg.addEventListener("close", () => resolve(dlg.returnValue !== "yes" ? null : nameOnly ? { name: input.value } : { name: input.value, tags: boxes.filter((b) => b.checked).map((b) => b.value) }), { once: true });
     dlg.showModal();
     input.focus();
   });

@@ -448,7 +448,16 @@
     const log = (t) => { const l = r("log"); l.textContent += new Date().toISOString().slice(11, 23) + " " + t + "\n"; l.scrollTop = l.scrollHeight; plog(t); };
     const msg = (cls, html) => { r("msg").innerHTML = html ? `<p class="msg ${cls}">${html}</p>` : ""; };
     const dev = (cls, text) => { r("dev").className = "tag " + (cls || ""); r("dev").textContent = text; };
-    const progress = (n, total) => { r("bar").hidden = false; r("fill").style.width = (100 * n / total).toFixed(1) + "%"; r("fig").textContent = `${fmt(n)} of ${fmt(total)} B`; };
+    // the bar (the User, 2026-12-05: as clear as Wishes' builder): share, bytes, time left; then what the DN2 does
+    const pg = { t0: 0 };
+    const progress = (n, total) => {
+      if (n === 0) pg.t0 = performance.now();
+      const s = (performance.now() - pg.t0) / 1000;
+      r("bar").hidden = false; r("fill").style.width = (100 * n / total).toFixed(1) + "%";
+      const left = n > 0 && n < total ? Math.max(1, Math.round(s * (total - n) / n)) : null;
+      r("fig").textContent = n < total ? `${Math.floor(100 * n / total)} % · ${fmt(n)} of ${fmt(total)} bytes${left ? ` · about ${left} s left` : ""} · keep the DN2 connected`
+        : `all ${fmt(total)} bytes sent in ${Math.round(s)} s · wait for the DN2, do not switch it off`;
+    };
     const driveOffered = flags.drive && !!fw;
 
     if (opts.pick === false) r("filebox").hidden = true;

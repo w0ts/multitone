@@ -1481,10 +1481,16 @@
     // 0.72.1 (slot 5)", "Slot 5 (stock 1.12)", "Slot 5"
     const title = (n) => { const s = slotOf(n); return s && s.used && s.identity ? `${slotText(s)} (slot ${n})` : s && s.used ? slotText(s) : `Slot ${n}`; };
     const label = (n) => title(n);
+    // the bar (the User, 2026-12-05: as clear as Wishes' builder): share, bytes, time left; then the DN2's read-back
+    const pg = { t0: 0 };
     const progress = (n, total) => {
+      if (n === 0) pg.t0 = performance.now();
+      const s = (performance.now() - pg.t0) / 1000;
       el("bar").hidden = false;
       el("fill").style.width = (100 * n / total).toFixed(1) + "%";
-      el("fig").textContent = `${fmt(n)} of ${fmt(total)} B`;
+      const left = n > 0 && n < total ? Math.max(1, Math.round(s * (total - n) / n)) : null;
+      el("fig").textContent = n < total ? `${Math.floor(100 * n / total)} % · ${fmt(n)} of ${fmt(total)} bytes${left ? ` · about ${left} s left` : ""} · keep the DN2 connected`
+        : `all ${fmt(total)} bytes sent in ${Math.round(s)} s · the DN2 reads the slot back and checks it`;
     };
     const mgr = createManager({ send: (b) => { if (!S.output) throw new Error("no port"); S.output.send(b); }, log, progress });
     const onMessage = (e) => { const b = e.data; if (b && b.length > 6 && b[4] === 0x7D && b[5] === 0x03) mgr.receive(b); };

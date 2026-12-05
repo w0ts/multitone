@@ -338,7 +338,7 @@
   //    flash, other firmware must go on drive+"; the defaults: Multitone's proposal) --
 
   /** Is SYX a Multitone stage 1 the site has cleared? -> {ok, structural, listed, why}. The structure (multitone-fw.js
-   *  stage1Info: stock 1.12's MAIN OS plus an area with the 'MTKT' kernel CODE chunk at 0x47F00000 and no other CODE
+   *  stage1Info: stock 1.12's MAIN OS plus an area with the 'MTKT' kernel CODE chunk at 0x47F00000, at most its 'MTDB' debug chunk, and no other CODE
    *  chunk) gives the message; the gate is the sha256 on the host's list of cleared stage-1 builds (Multitone's site:
    *  multitone.json; an empty list refuses everything). */
   function stage1Of(fw, syx, sha, listed) {

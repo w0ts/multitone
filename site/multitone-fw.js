@@ -339,7 +339,8 @@
   //    claude/multitone-s1. The area after stock's 3,196,288 bytes: 'DNFW', u32 total, u32 count, then per chunk a
   //    4-byte id, u32 offset from the area's start, u32 length. A CODE chunk: u32 load, u32 image length, u32 bss,
   //    u32 init, then the image.)
-  const STAGE1 = { STOCK_MAIN_LEN: 3196288, AREA_MAGIC: 0x444E4657, CODE: 0x434F4445, MT_LOAD: 0x47F00000, MAGIC_HEAD: 0x4D544B54 };
+  const STAGE1 = { STOCK_MAIN_LEN: 3196288, AREA_MAGIC: 0x444E4657, CODE: 0x434F4445, MT_LOAD: 0x47F00000, MAGIC_HEAD: 0x4D544B54,
+    DBG_LOAD: 0x46A40000, DBG_HEAD: 0x4D544442 };
   /** the platform area appended to IMG -> {chunks: [{id, data}]}, or {error}; null when IMG is stock's length */
   function platformArea(img) {
     if (img.length === STAGE1.STOCK_MAIN_LEN) return null;
@@ -370,7 +371,11 @@
     });
     const mt = codes.filter((c) => c.load === STAGE1.MT_LOAD && c.image.length >= 8 && get32(c.image, 0) === STAGE1.MAGIC_HEAD);
     if (!mt.length) return { ok: false, why: "a platform area without Multitone's kernel (a Wishes build, or another mod)" };
-    if (codes.length !== 1) return { ok: false, why: "Multitone's kernel with other code beside it: a stage 1 carries the kernel alone" };
+    // besides the kernel, a stage 1 carries at most its debug channel (dn2-wishes csrc/multitone/s1dbg.c, since
+    // 2026-11-30: its own CODE chunk at DBG_LOAD, its image starting with 'MTDB'); any other code is not a stage 1
+    const dbg = codes.filter((c) => c.load === STAGE1.DBG_LOAD && c.image.length >= 8 && get32(c.image, 0) === STAGE1.DBG_HEAD);
+    if (mt.length !== 1 || dbg.length > 1 || codes.length !== mt.length + dbg.length)
+      return { ok: false, why: "Multitone's kernel with other code beside it: a stage 1 carries the kernel and its debug channel alone" };
     return { ok: true, why: "", buildId: get32(mt[0].image, 4) };
   }
   /** a container -> stage1FromImage of its MAIN OS (unpacked with depack.S's bounds) */

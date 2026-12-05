@@ -8,6 +8,8 @@
   ],
   "build": [
     {"copy": ["site/about.html", "site/installer.html", "site/protocol.html", "site/multitone.json", "site/multitone.css"]},
+    {"copy": "site/stage1/*.zip", "to": "stage1/",
+     "why": "the code zips multitone.json lists (made by Wishes' scripts/web_bundle.py --multitone): the installer fetches them"},
     {"run": "python3 -I scripts/make_page.py site/manager.html site/parts/wishes-samples.html \"$OUT/manager.html\"",
      "why": "the manager page: site/manager.html with Wishes' Sample import (site/parts/wishes-samples.html) as its Samples tab"},
     {"use": ".", "group": "components", "to": ""},

@@ -279,7 +279,9 @@ or another tool): such a guest is not booted, stage 1 boots instead.
 The User, 2026-11-29: "we should have comment/name for slots", "without it I don't know what is what" (three slots all
 showing "w0ts Wishes 0.76.1 11-29"). Each slot may carry a NOTE beside its identity: up to 32 bytes of printable ASCII,
 shown in stage 1's PLAY list (one line a slot: its number, its identity, its note; dn2-wishes `csrc/multitone/list.c`)
-and by the hosts.
+and by the hosts. **A slot without an identity record is named by its note** (the User, 2026-12-06: "if there is no
+identity we display the note/comment"; a firmware without a descriptor, e.g. another maker's build), "SLOT n" only
+when it has neither.
 
 The note record, the slot's header sector bytes 192..255 (SLOT part 1's bytes 64..127):
 

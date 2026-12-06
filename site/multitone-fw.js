@@ -835,6 +835,7 @@
   function slotText(s, { date = false } = {}) {
     const id = s && s.identity;
     if (id) return `${id.name || id.brand || "?"} ${versionText(id.version)}` + (date && id.date ? `, ${id.date}` : "");
+    if (s && s.note) return s.note;   // no identity: the note is the name (the User, 2026-12-06)
     return `Slot ${s ? s.slot : "?"}` + (s && s.by === "stock 1.12" ? " (stock 1.12)" : "");
   }
 
@@ -1479,7 +1480,7 @@
     const slotOf = (n) => S.slots.find((s) => s.slot === n) || null;
     // a slot as the page names it (the User, 2026-11-28: its identity, never the header's free-text name): "Wishes
     // 0.72.1 (slot 5)", "Slot 5 (stock 1.12)", "Slot 5"
-    const title = (n) => { const s = slotOf(n); return s && s.used && s.identity ? `${slotText(s)} (slot ${n})` : s && s.used ? slotText(s) : `Slot ${n}`; };
+    const title = (n) => { const s = slotOf(n); return s && s.used && (s.identity || s.note) ? `${slotText(s)} (slot ${n})` : s && s.used ? slotText(s) : `Slot ${n}`; };
     const label = (n) => title(n);
     // the bar (the User, 2026-12-05: as clear as Wishes' builder): share, bytes, time left; then the DN2's read-back
     const pg = { t0: 0 };
@@ -1548,7 +1549,7 @@
         const acts = `<div class="row">${s.used ? `<button type="button" data-pick="${s.slot}">Select…</button>` : ""}`
           + (s.used && s.notes ? `<button type="button" data-note="${s.slot}">Note…</button>` : "")
           + (s.error ? "" : `<button type="button" data-forget="${s.slot}">Delete…</button>`) + "</div>";
-        return `<tr class="${s.slot === pick ? "mtp-picked" : ""}"><td>${s.slot}${pk}</td><td class="mtp-name">${name}</td><td class="mtp-name">${s.used ? esc(s.note || "") : ""}</td>`
+        return `<tr class="${s.slot === pick ? "mtp-picked" : ""}"><td>${s.slot}${pk}</td><td class="mtp-name">${name}</td><td class="mtp-name">${s.used && s.identity ? esc(s.note || "") : ""}</td>`
           + `<td class="mono">${s.used ? fmt(s.len) + " B" : ""}</td><td class="mono">${s.used ? hex8(s.crc) : ""}</td><td>${acts}</td></tr>`;
       }));
       const empty = S.slots.filter((s) => s.empty).length, read = S.slots.length;
@@ -1566,7 +1567,7 @@
       for (let n = C.FIRST; n <= C.LAST; n++) {
         const s = slotOf(n), o = doc.createElement("option");
         o.value = n;
-        o.textContent = `${n} · ` + (!s ? "not read" : s.used ? `${slotText(s)}${s.note ? ` · ${s.note}` : ""} (replaced)` : s.empty ? "empty" : "not valid");
+        o.textContent = `${n} · ` + (!s ? "not read" : s.used ? `${slotText(s)}${s.note && s.identity ? ` · ${s.note}` : ""} (replaced)` : s.empty ? "empty" : "not valid");
         sel.appendChild(o);
       }
       sel.value = String(S.chosen || firstEmpty || C.FIRST);

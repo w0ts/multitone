@@ -701,6 +701,12 @@ async function identChecks() {
   d.slots.set(7, { hdr: v2Header(0x16E8F3F1), data: new Uint8Array(0) });
   ids = await m.identities();
   check("a stock 1.12 slot (image CRC 16e8f3f1, no MTID): \"Slot 7 (stock 1.12)\"; an empty one is not used", M.slotText(ids[6]) === "Slot 7 (stock 1.12)" && !ids[7].used);
+  // no identity but a note: the note is the name (the User, 2026-12-06: "if there is no identity we display the
+  // note/comment"); an identity always wins over the note
+  check("no MTID, a note: the note is shown as the name; with an MTID the identity is",
+    M.slotText({ slot: 10, used: true, identity: null, note: "Overtone 1.15" }) === "Overtone 1.15"
+    && M.slotText({ slot: 7, used: true, identity: null, by: "stock 1.12", note: "plain stock" }) === "plain stock"
+    && M.slotText({ ...s5, note: "a note" }) === "Wishes 0.72.1");
   // refused before sending (IDENT 7, two descriptors); a wrong desc_off sent raw: END refuses IDENT 1, no header
   const bad7 = withDesc(mtfwDesc({ name: "Wishez" }));
   d = model({ proto: 6 }); m = manager(d);

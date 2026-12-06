@@ -2,9 +2,9 @@
   "site": {"name": "Multitone", "prefix": "multitone", "repo": "https://github.com/w0ts/multitone", "index": "about.html"},
   "nav": [
     {"href": "about.html", "label": "About"},
-    {"href": "guide.html", "label": "Guide"},
     {"href": "installer.html", "label": "Installer"},
     {"href": "manager.html", "label": "Manager"},
+    {"href": "guide.html", "label": "Manual"},
     {"href": "protocol.html", "label": "Protocol"}
   ],
   "build": [

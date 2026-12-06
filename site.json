@@ -2,12 +2,13 @@
   "site": {"name": "Multitone", "prefix": "multitone", "repo": "https://github.com/w0ts/multitone", "index": "about.html"},
   "nav": [
     {"href": "about.html", "label": "About"},
+    {"href": "guide.html", "label": "Guide"},
     {"href": "installer.html", "label": "Installer"},
     {"href": "manager.html", "label": "Manager"},
     {"href": "protocol.html", "label": "Protocol"}
   ],
   "build": [
-    {"copy": ["site/about.html", "site/installer.html", "site/protocol.html", "site/multitone.json", "site/multitone.css"]},
+    {"copy": ["site/about.html", "site/guide.html", "site/installer.html", "site/protocol.html", "site/multitone.json", "site/multitone.css"]},
     {"copy": "site/stage1/*.zip", "to": "stage1/",
      "why": "the code zips multitone.json lists (made by Wishes' scripts/web_bundle.py --multitone): the installer fetches them"},
     {"run": "python3 -I scripts/make_page.py site/manager.html site/parts/wishes-samples.html \"$OUT/manager.html\"",

@@ -76,6 +76,7 @@ export function mountProjects(panel, ctx) {
         });
         st.set(r.outcome === "written" ? `${r.from} → ${r.to}: ${r.verified ? "written and read back" : `written, NOT verified${r.problem ? ` (${r.problem})` : ""}`}${r.notes.length ? ` (${r.notes.join("; ")})` : ""}.`
           : r.outcome === "unchanged" ? "Nothing changed." : "Cancelled.", r.outcome === "written" && !r.verified ? "warn" : "ok");
+        if (r.outcome === "written") await reloadUntilNamed(p.index, r.to);
       } finally { ctx.progress(null); await reloadQuiet(); }
     }, { pause: true, changes: true });   // a project is a transfer: the engine held
   };
@@ -198,6 +199,17 @@ export function mountProjects(panel, ctx) {
     } finally { ctx.progress(null); await local.refresh(); }
     st.set(`${named.length} saved to ${local.folder().name}.`, "ok");
   }, { pause: true });   // a project is a transfer: the engine held
+
+  // after a rename the DN2's listing can still hold the old name for a moment: read the slots again (up to 6 times, 1 s
+  // apart) until the slot shows the new name, so the list updates by itself (the User, 2026-12-06: no ↻ needed)
+  async function reloadUntilNamed(slot, name) {
+    for (let i = 0; i < 6; i++) {
+      await reloadQuiet();
+      if (projects.find((x) => x.index === slot)?.name === name) return;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    st.set(`${pad(slot)}: written, but the DN2's list still shows the old name. Press ↻ to read it again.`, "warn");
+  }
 
   async function reloadQuiet() {
     try {

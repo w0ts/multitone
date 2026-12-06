@@ -14,7 +14,7 @@
 <main>
   <!--w0ts:header-->
   <section>
-    <p class="lead">Run Wishes, Overtone or any other Digitone II firmware next to Elektron's own OS. Multitone is the only thing you flash; every other firmware goes into a slot on the +Drive and is never flashed.</p>
+    <p class="lead">Run Wishes or any other Digitone II firmware next to Elektron's own OS. Multitone is the only thing you flash; every other firmware goes into a slot on the +Drive and is never flashed.</p>
   </section>
   <section>
     <h2>1 · Get Elektron's OS 1.12</h2>
@@ -34,21 +34,36 @@
     <p>Open the Wishes builder: <b>1 · Stock files</b> (the same zip), <b>2 · Build</b>, <b>3 · Install</b>. It finds Multitone and writes Wishes to a slot on the +Drive. Nothing is flashed. Switch the DN2 off and on, and Wishes starts.</p>
   </section>
   <section>
-    <h2>4 · Put another firmware into another slot (for example Overtone)</h2>
+    <h2>4 · Put another firmware into another slot</h2>
     <ol>
       <li>Build the firmware with its own builder and save the <code>.syx</code>.</li>
       <li><b>Do not send it with Transfer:</b> that would replace Multitone.</li>
       <li>Open the <a href="manager.html">Multitone Manager</a>, go to the <b>Firmwares</b> tab, pick the <code>.syx</code>, choose a free slot and <b>Send to the +Drive</b>.</li>
     </ol>
+    <h3>What a firmware needs to be loadable</h3>
+    <ul>
+      <li>It is built for the Digitone II on Elektron's OS 1.12 (product code 52), as a <code>.syx</code> of at most 3 MiB.</li>
+      <li>It starts like stock 1.12 and unpacks like stock, so Multitone can start it.</li>
+      <li>It never writes the flash, and never touches Multitone's RAM and its +Drive range (the slots).</li>
+    </ul>
+    <p>The kit checks this: <code>python3 conformance/check.py BUILD.syx</code> (see the <a href="protocol.html">protocol page</a>).</p>
+    <h3>What is missing without the Multitone protocol</h3>
+    <p>A firmware that meets the list above loads and runs from a slot. Two optional parts are what a firmware without the protocol lacks:</p>
+    <ul>
+      <li><b>No healthy report.</b> Multitone starts a picked firmware as the default only for 2 power-ons; a firmware that never reports healthy is then dropped, and 1.12 + Multitone starts until you pick again. Pick it from the PLAY list each time.</li>
+      <li><b>No receiver for the Manager.</b> While it runs, the Manager's Firmwares tab cannot install, pick or forget firmwares. Switch to 1.12 + Multitone (STOP held at power-on) to manage the slots.</li>
+    </ul>
+    <p>Firmware authors: the rules are on the <a href="protocol.html">protocol page</a>.</p>
+
   </section>
   <section>
     <h2>5 · Switching</h2>
     <table>
       <tr><td>no key</td><td>the firmware you picked</td></tr>
-      <tr><td>PLAY held at power-on</td><td>the firmware list: pick Wishes, Overtone, ...</td></tr>
+      <tr><td>PLAY held at power-on</td><td>the firmware list: pick Wishes or another firmware</td></tr>
       <tr><td>STOP held at power-on</td><td>plain 1.12 + Multitone</td></tr>
     </table>
-    <p>A firmware that does not talk to Multitone yet (Overtone, today) cannot be set as the default: pick it from the PLAY list each time.</p>
+    <p>A firmware without the Multitone protocol cannot stay the default: pick it from the PLAY list each time (see section 4).</p>
   </section>
   <section>
     <h2>If something goes wrong</h2>

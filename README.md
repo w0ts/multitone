@@ -1,5 +1,9 @@
 # Multitone
 
+> ## [→ w0ts.github.io/multitone](https://w0ts.github.io/multitone/)
+> **What Multitone is, the installer, the manager, the manual and the protocol: on the site.**
+> This README is for developers.
+
 Multitone is a shared way for several Digitone II firmwares to live on one unit and to share its +Drive.
 
 In plain words: it is (1) a small boot kernel that can start a firmware kept on the +Drive instead of the one in

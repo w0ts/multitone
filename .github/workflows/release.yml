@@ -52,6 +52,7 @@ jobs:
             tail -n +2 "$F" | sed '1{/^$/d}' > body.md
             # a version released before this workflow existed names its commit: a line "<!-- target: SHA -->" (not shown in the notes)
             TARGET=$(sed -n 's/^<!-- target: \([0-9a-f]\{7,40\}\) -->$/\1/p' "$F" | head -1)
+            if [ -n "$TARGET" ]; then TARGET=$(git rev-parse "$TARGET^{commit}") || exit 1; fi   # the API wants the full SHA
             grep -v '^<!-- target: ' body.md > body2.md && mv body2.md body.md
             if gh release view "$TAG" >/dev/null 2>&1; then
               echo "$TAG: released already"

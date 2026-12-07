@@ -1,0 +1,65 @@
+# A GitHub release for each releases/vX.Y.Z.md a push to main adds (w0ts/multitone, w0ts/dn2-wishes).
+#
+# w0ts is an organization: nobody logs in as it. The release is made with the workflow's own token, so it is
+# published by github-actions, never by a personal account. No firmware is attached (the .syx files are
+# offered by the installer and the Pages site, not by a release).
+# The file's first line, "# TITLE", names the release; the rest is its notes. Its name is the tag (v1.0.2).
+# Re-run one: Actions > this workflow > Run workflow, with its tag.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: ['releases/v*.md']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version to release (its releases/VERSION.md, e.g. v1.0.2)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  from-file:
+    if: github.repository == 'w0ts/multitone' || github.repository == 'w0ts/dn2-wishes'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The release files this push added
+        id: list
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "files=releases/${{ github.event.inputs.tag }}.md" >> "$GITHUB_OUTPUT"
+          else
+            BEFORE="${{ github.event.before }}"
+            if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then BEFORE="${{ github.sha }}~1"; fi
+            # our own series only: Wishes' releases/ also carries upstream's v0.xx posts, which are not releases of this repository
+            F=$(git diff --name-only --diff-filter=A "$BEFORE" "${{ github.sha }}" -- 'releases/v1.*.md' 'releases/v2.*.md' | tr '\n' ' ')
+            echo "files=$F" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Release each
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FILES: ${{ steps.list.outputs.files }}
+        run: |
+          for F in $FILES; do
+            test -f "$F" || { echo "::error::$F is missing"; exit 1; }
+            TAG=$(basename "$F" .md)
+            head -1 "$F" | sed 's/^# *//' > title.txt
+            tail -n +2 "$F" | sed '1{/^$/d}' > body.md
+            # a version released before this workflow existed names its commit: a line "<!-- target: SHA -->" (not shown in the notes)
+            TARGET=$(sed -n 's/^<!-- target: \([0-9a-f]\{7,40\}\) -->$/\1/p' "$F" | head -1)
+            grep -v '^<!-- target: ' body.md > body2.md && mv body2.md body.md
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              echo "$TAG: released already"
+            else
+              case "$TAG" in
+                *-t[0-9]*) PRE="--prerelease --latest=false" ;;   # a test build: never the latest
+                *) PRE="" ;;
+              esac
+              gh release create "$TAG" $PRE --target "${TARGET:-${{ github.sha }}}" --title "$(cat title.txt)" --notes-file body.md
+            fi
+          done

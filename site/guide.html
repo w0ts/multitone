@@ -45,13 +45,15 @@
       <li>It is built for the Digitone II on Elektron's OS 1.12 (product code 52), as a <code>.syx</code> of at most 3 MiB.</li>
       <li>It starts like stock 1.12 and unpacks like stock, so Multitone can start it.</li>
       <li>It never writes the flash, and never touches Multitone's RAM and its +Drive range (the slots).</li>
+      <li>It writes only to stock's own store (through stock's own code) and to +Drive ranges registered to it. Presets, projects and samples of other firmwares stay as they are: one sector, one owner (<a href="protocol.html">protocol page, section 2</a>).</li>
     </ul>
     <p>The kit checks this: <code>python3 conformance/check.py BUILD.syx</code> (see the <a href="protocol.html">protocol page</a>).</p>
     <h3>What is missing without the Multitone protocol</h3>
-    <p>A firmware that meets the list above loads and runs from a slot. Two optional parts are what a firmware without the protocol lacks:</p>
+    <p>A firmware that meets the list above loads and runs from a slot. Three optional parts are what a firmware without the protocol lacks:</p>
     <ul>
       <li><b>No healthy report.</b> Multitone starts a picked firmware as the default only for 2 power-ons; a firmware that never reports healthy is then dropped, and 1.12 + Multitone starts until you pick again. Pick it from the PLAY list each time.</li>
       <li><b>No receiver for the Manager.</b> While it runs, the Manager's Firmwares tab cannot install, pick or forget firmwares. Switch to 1.12 + Multitone (STOP held at power-on) to manage the slots.</li>
+      <li><b>No shared data handling.</b> The firmware has no registered identity and does not stamp the projects it saves. Another firmware reads such a project as a stock 1.12 project, and cannot warn that it was made with something else. The Manager cannot tell which data belongs to it, and ERASE MOD DATA has no formats of its own to erase.</li>
     </ul>
     <p>Firmware authors: the rules are on the <a href="protocol.html">protocol page</a>.</p>
 

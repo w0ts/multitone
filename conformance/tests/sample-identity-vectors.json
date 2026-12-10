@@ -1,0 +1,276 @@
+{
+ "what": "Sample identity vectors (spec/sample-identity.md 6): each hash was computed by Digitakt II OS 1.17's own file-hash routine 0x4015b1e8 in the emulator (dn2-wishes scripts/dt2_sample_identity.py, 2026-12-10). The PCM bytes are pattern(pcm_bytes, seed): byte i = ((i * 151 + seed) ^ (i >> 8)) & 0xFF. loop = [start, end, type] of H64; loop null = a raw message: 64 zero bytes, the PCM bytes, 16 zero bytes (any length: the tail cases). size = the message's length - 16.",
+ "state": "0x43fa243a",
+ "empty_message": "0x43fa243a",
+ "cases": [
+  {
+   "name": "mono 1 frame",
+   "channels": 1,
+   "pcm_bytes": 2,
+   "seed": 1,
+   "loop": [
+    0,
+    0,
+    127
+   ],
+   "hash": "0x024d4bc7",
+   "size": 66
+  },
+  {
+   "name": "mono 1000 frames",
+   "channels": 1,
+   "pcm_bytes": 2000,
+   "seed": 2,
+   "loop": [
+    0,
+    0,
+    127
+   ],
+   "hash": "0xd392fe4f",
+   "size": 2064
+  },
+  {
+   "name": "stereo 3 frames",
+   "channels": 2,
+   "pcm_bytes": 12,
+   "seed": 3,
+   "loop": [
+    0,
+    0,
+    127
+   ],
+   "hash": "0xc14ecdcb",
+   "size": 76
+  },
+  {
+   "name": "stereo 4801 frames",
+   "channels": 2,
+   "pcm_bytes": 19204,
+   "seed": 4,
+   "loop": [
+    0,
+    0,
+    127
+   ],
+   "hash": "0xc09022cb",
+   "size": 19268
+  },
+  {
+   "name": "mono 0 frames",
+   "channels": 1,
+   "pcm_bytes": 0,
+   "seed": 5,
+   "loop": [
+    0,
+    0,
+    127
+   ],
+   "hash": "0x2605736f",
+   "size": 64
+  },
+  {
+   "name": "mono 16384 frames: one 32 KiB read + 80 B",
+   "channels": 1,
+   "pcm_bytes": 32768,
+   "seed": 6,
+   "loop": [
+    0,
+    0,
+    127
+   ],
+   "hash": "0x7f83490b",
+   "size": 32832
+  },
+  {
+   "name": "mono 16344 frames: the file is 32768 B",
+   "channels": 1,
+   "pcm_bytes": 32688,
+   "seed": 7,
+   "loop": [
+    0,
+    0,
+    127
+   ],
+   "hash": "0xc04d7539",
+   "size": 32752
+  },
+  {
+   "name": "stereo 50000 frames: 7 reads",
+   "channels": 2,
+   "pcm_bytes": 200000,
+   "seed": 8,
+   "loop": [
+    0,
+    0,
+    127
+   ],
+   "hash": "0x1d9ddf99",
+   "size": 200064
+  },
+  {
+   "name": "mono 100 frames, loop 10..90 forward",
+   "channels": 1,
+   "pcm_bytes": 200,
+   "seed": 9,
+   "loop": [
+    10,
+    90,
+    0
+   ],
+   "hash": "0xb847ab91",
+   "size": 264
+  },
+  {
+   "name": "mono 100 frames, loop 0..99 forward (elektroid)",
+   "channels": 1,
+   "pcm_bytes": 200,
+   "seed": 9,
+   "loop": [
+    0,
+    99,
+    0
+   ],
+   "hash": "0x638dbd0f",
+   "size": 264
+  },
+  {
+   "name": "mono 100 frames, no loop",
+   "channels": 1,
+   "pcm_bytes": 200,
+   "seed": 9,
+   "loop": [
+    0,
+    0,
+    127
+   ],
+   "hash": "0xaae157a9",
+   "size": 264
+  },
+  {
+   "name": "raw, PCM tail 0 B",
+   "channels": 1,
+   "pcm_bytes": 0,
+   "seed": 10,
+   "loop": null,
+   "hash": "0x894b474f",
+   "size": 64
+  },
+  {
+   "name": "raw, PCM tail 1 B",
+   "channels": 1,
+   "pcm_bytes": 1,
+   "seed": 11,
+   "loop": null,
+   "hash": "0x7b8b5531",
+   "size": 65
+  },
+  {
+   "name": "raw, PCM tail 2 B",
+   "channels": 1,
+   "pcm_bytes": 2,
+   "seed": 12,
+   "loop": null,
+   "hash": "0xc995e099",
+   "size": 66
+  },
+  {
+   "name": "raw, PCM tail 3 B",
+   "channels": 1,
+   "pcm_bytes": 3,
+   "seed": 13,
+   "loop": null,
+   "hash": "0x18d2eb67",
+   "size": 67
+  },
+  {
+   "name": "raw, PCM tail 4 B",
+   "channels": 1,
+   "pcm_bytes": 4,
+   "seed": 14,
+   "loop": null,
+   "hash": "0x96ac8e51",
+   "size": 68
+  },
+  {
+   "name": "raw, PCM tail 5 B",
+   "channels": 1,
+   "pcm_bytes": 5,
+   "seed": 15,
+   "loop": null,
+   "hash": "0xf2c6499b",
+   "size": 69
+  },
+  {
+   "name": "raw, PCM tail 6 B",
+   "channels": 1,
+   "pcm_bytes": 6,
+   "seed": 16,
+   "loop": null,
+   "hash": "0xff8190cb",
+   "size": 70
+  },
+  {
+   "name": "raw, PCM tail 7 B",
+   "channels": 1,
+   "pcm_bytes": 7,
+   "seed": 17,
+   "loop": null,
+   "hash": "0xc78217ff",
+   "size": 71
+  },
+  {
+   "name": "raw, PCM tail 8 B",
+   "channels": 1,
+   "pcm_bytes": 8,
+   "seed": 18,
+   "loop": null,
+   "hash": "0xaf8f6845",
+   "size": 72
+  },
+  {
+   "name": "raw, PCM tail 9 B",
+   "channels": 1,
+   "pcm_bytes": 9,
+   "seed": 19,
+   "loop": null,
+   "hash": "0x01bd71e9",
+   "size": 73
+  },
+  {
+   "name": "raw, PCM tail 10 B",
+   "channels": 1,
+   "pcm_bytes": 10,
+   "seed": 20,
+   "loop": null,
+   "hash": "0x2dd59b0b",
+   "size": 74
+  },
+  {
+   "name": "raw, PCM tail 11 B",
+   "channels": 1,
+   "pcm_bytes": 11,
+   "seed": 21,
+   "loop": null,
+   "hash": "0x5c8f4f43",
+   "size": 75
+  },
+  {
+   "name": "raw, PCM tail 12 B",
+   "channels": 1,
+   "pcm_bytes": 12,
+   "seed": 22,
+   "loop": null,
+   "hash": "0x9bd96889",
+   "size": 76
+  },
+  {
+   "name": "raw, PCM tail 13 B",
+   "channels": 1,
+   "pcm_bytes": 13,
+   "seed": 23,
+   "loop": null,
+   "hash": "0x85efe96f",
+   "size": 77
+  }
+ ]
+}

@@ -7,6 +7,7 @@ What it reads and checks, each against its spec:
   stamp-sN      project slot N's stamp at 0x4D8002 + N, tied to that slot's header sector (spec/envelope.md 6)
   cells         every DN2W cell in 0x5D8000..0x5EE7FF (spec/envelope.md 4), the record it holds (3), and the project
                 stamp a project settings' record carries (5)
+  sidecar-pN    place N's sample sidecar at 0x4D8100 + 64 N (spec/sample-sidecar.md 7), tied to slot N's header sector
 
 A full image has sector n at byte n x 512; a dump starts at sector BASE. A sector outside it is "not in the image".
 """
@@ -16,6 +17,7 @@ import pathlib
 from typing import Iterator
 
 from . import mtdata as M
+from . import sidecar as SC
 from .guest import FAIL, INFO, PASS, Result
 from .slot import parse_header
 
@@ -226,6 +228,59 @@ def check_slot_stamps(d: Drive) -> list[Result]:
     return out or [Result(INFO, "stamp-s", "no project slot stamp")]
 
 
+# -- the sample sidecars ----------------------------------------------------------------------------------------
+
+def _registry_numbers():
+    """the firmware numbers of the registry beside the kit (registry/firmwares.txt), None when it cannot be read"""
+    from .registry import RegistryError, load
+    try:
+        return {f.number for f in load(pathlib.Path(__file__).resolve().parents[2] / "registry").firmwares}
+    except (OSError, RegistryError):
+        return None
+
+
+def check_sidecars(d: Drive, numbers=None) -> list[Result]:
+    out, none = [], 0
+    numbers = _registry_numbers() if numbers is None else numbers
+    for n in range(SC.PLACES):
+        cid, first = f"sidecar-p{n}", d.read(SC.place_sector(n))
+        if first is None:
+            continue
+        if blank(first):
+            none += 1
+            continue
+        hp = SC.header_problems(first)
+        if hp:
+            out.append(Result(FAIL, cid, "; ".join(hp)))
+            continue
+        b = d.bytes_at(SC.place_sector(n), SC.declared_length(first))
+        if b is None:
+            out.append(Result(INFO, cid, "its sectors are not all in the image"))
+            continue
+        probs = SC.problems(b, n, numbers)
+        if probs:
+            out.append(Result(FAIL, cid, "; ".join(probs[:6]) + (f" (+{len(probs) - 6} more)" if len(probs) > 6 else "")))
+            continue
+        sc = SC.parse(b)
+        what = (f"{len(sc.entries)} samples, writer {sc.writer}, saves {sc.saves}"
+                + "".join(f", {k}" for k, bit in (("PENDING", SC.PENDING), ("MORE", SC.MORE), ("REFS", SC.REFS))
+                          if sc.flags & bit))
+        if n == 128:
+            out.append(Result(PASS, cid, f"valid (the temp slot's: readers ignore it): {what}"))
+            continue
+        head = d.read(M.slot_sector(n))
+        if head is None:
+            out.append(Result(PASS, cid, f"valid (slot {n}'s header not in the image): {what}"))
+        elif not M.slot_used(head):
+            out.append(Result(INFO, cid, f"valid, but project slot {n} is empty: not read"))
+        elif M.crc32(head[:512]) != sc.tie:
+            out.append(Result(INFO, cid, f"valid, stale: slot {n} was written since without its sidecar; reads as "
+                                         "unknown"))
+        else:
+            out.append(Result(PASS, cid, f"current, tied to slot {n}: {what}"))
+    return out or [Result(INFO, "sidecar-p", "no sample sidecar")]
+
+
 # -- the cells ----------------------------------------------------------------------------------------------------
 
 def cell_problems(sector: int, p: bytes) -> tuple[list[str], int, bytes | None]:
@@ -310,4 +365,5 @@ def check_cells(d: Drive, every: bool = False) -> list[Result]:
 
 def check(d: Drive, every: bool = False) -> list[Result]:
     """every record of Multitone's on the +Drive image D"""
-    return check_root(d) + check_fw_slots(d) + check_ws_stamp(d) + check_slot_stamps(d) + check_cells(d, every)
+    return (check_root(d) + check_fw_slots(d) + check_ws_stamp(d) + check_slot_stamps(d) + check_sidecars(d)
+            + check_cells(d, every))

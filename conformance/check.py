@@ -10,7 +10,8 @@
 it, and the build's RAM use, against its own line (registry/firmwares.txt, with formats.txt beside it).
 
 --drive reads a +Drive image (sector n at byte n x 512) or a dump starting at sector BASE, and checks the root, the
-firmware slots, the stamps (MTWS) and the cells (DN2W) with the project stamps they carry (spec/envelope.md);
+firmware slots, the stamps (MTWS), the sample sidecars (MTSP, spec/sample-sidecar.md 7: each tied to its project
+slot, or stale) and the cells (DN2W) with the project stamps they carry (spec/envelope.md);
 --all also lists every valid cell.
 
 --boot-drive checks the boot rule (spec/boot-rule.md) over the +Drive images from before and after a firmware's guest

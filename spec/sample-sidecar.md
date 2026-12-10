@@ -212,15 +212,18 @@ loader and its question Q5 are dropped).
   [I], and nothing at any other time.
 - **Where the library's identities live:** `DN2L` is upstream's format, so Wishes may not add fields to it (data rule
   1.2), and nothing is proposed upstream (Q6). So a Wishes-owned table, 16,384 entries x 8 B = 128 KiB (as two u32
-  arrays), in Wishes' own range (from 0x5EF001 [R: dn2-wishes memory map]); its format and registry line come with
-  Wishes' writer (part 2).
+  arrays), in Wishes' own range: format `DN2H` (owner 3, `registry/formats.txt` line 23), sectors 0x5EF100..0x5EF1FF:
+  the hashes at 0x5EF100 + k / 128, the ties at 0x5EF180 + k / 128 (16,384 big-endian u32 each). Entry k holds when its
+  hash has bit 0 set and its tie equals the library entry's tie now (its frames' adler-32, first sector and frame
+  count, mixed: a RENAME or a MOVE keeps it, a refilled entry does not); the hash's sector is written first, the tie's
+  last [R: dn2-wishes `csrc/sampler/ident.c`].
 - **A library sample imported before the table existed** has no identity: listed NOHASH (and the header PENDING)
-  until it gets one (`spec/sample-identity.md` 7, D2).
+  until Wishes' background pass has hashed it (`spec/sample-identity.md` 7, D2: a few sectors a UI pass).
 - **Not an identity:** a float32 slot (format 0): NOTPCM16 | NOHASH, never PENDING for it.
 
 ## 6. The readers
 
-### 6.1 The web manager: 7D 03 command 11, SIDECAR (protocol 4)
+### 6.1 The web manager: 7D 03 command 16, SIDECAR (no protocol bump)
 
 No reader reaches part 0 today: Wishes' sample link READ serves sectors from 0x600000 only, stage 1 has no sample
 link, and 7D 03 has no read command [R: dn2-wishes `sampler.md` "11 READ"; `docs/protocol-7d03.md`]. Stock's file API
@@ -229,15 +232,17 @@ has no route for it. So one new 7D 03 command, answered by every member's receiv
 
 | cmd | name | args | args bytes | reply data |
 |---|---|---|---|---|
-| 11 | SIDECAR | u8 place (0..128), u16 offset | 3 | u8 state, u32 L, then up to 128 bytes of the sidecar from offset |
+| 16 | SIDECAR | u8 place (0..128), u16 offset | 3 | u8 state, u32 L, then up to 128 bytes of the sidecar from offset |
 
 - **state** (from the slot's first sector and the place's first sector, read for every request; nothing is cached):
   0 current (header reads, place byte n, tie equals the slot's first sector now), 1 none (no `MTSP`), 2 stale (tie
   differs), 3 the slot is empty (no stock project there), 4 does not read (layout 0, H < 64, E < 32, L out of bounds).
   L is 0 unless state 0 or 2.
 - The CRC over the whole sidecar is the **host's** check, once it has all L bytes.
-- Status 1 for place > 128; 3 a +Drive read failed; 4 while the receiver is held (as every command). A receiver of
-  protocol 3 or less answers status 2.
+- Status 1 for place > 128; 3 a +Drive read failed; 4 while the receiver is held (as every command). Command 11 is
+  LOCK and 1..15 are taken, so SIDECAR is 16, added as LOG (15) was: no protocol bump, INFO word 12 bit 5 (Wishes), a
+  receiver without it answers status 2. Stage 1 answers SIDECAR from its debug chunk without setting bit 5 (its
+  kernel has no room: dn2-wishes `csrc/multitone/s1sp.c`), so a host asks SIDECAR itself and takes status 2 as "none".
 - Cost: offset 0 alone tells the state and N; a sidecar of 20 samples is 708 B, 6 requests. All 128 slots: about
   128 + 5 per used project requests [I].
 
@@ -309,8 +314,8 @@ two projects; REFERENCED on a p-locked sample; the RAM guard and `rammap` on eve
 - **Q6, upstream:** nothing proposed upstream; `MTSP` is for Multitone members.
 - **DNX** (`third_party/DNX`, NoiseAndMatter's) is not changed; the web manager computes the identity itself.
 
-Still open: `spec/sample-identity.md` 7 (D1, the loop fields of an H64 a member makes; D2, library samples with no
-identity yet).
+- **`spec/sample-identity.md` 7** (2026-12-10): D1, a member's H64 carries loop 0, 0, 0x7F or the sample's real
+  loop; D2, Wishes hashes the library's older samples in a background pass.
 
 ## 10. Size and risk
 

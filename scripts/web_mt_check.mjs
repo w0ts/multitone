@@ -183,8 +183,9 @@ function areaImage(load, edit = () => {}) {
 
 // -- a model of guestrx.c: the same refusals, the same order, the header last --
 function model({ drop = () => false, lose = () => false, corrupt = -1, channel = true, drive = true, proto = 1, oldResend = false,
-  sectors = 48340992, fwNumber = 3, caps = 7, beginReason = 0, endReason = 0, ignorePart = false } = {}) {
+  sectors = 48340992, fwNumber = 3, caps = 7, beginReason = 0, endReason = 0, ignorePart = false, sidecars = null } = {}) {
   const d = { slots: new Map(), root: { pick: 0, pending: 0, tries: 0, flags: 0 }, on: 0, slot: 0, next: 0, len: 0, crc: 0, base: 0,
+    sidecars,
     name: new Uint8Array(32), sent: 0, writes: 0, headerWrites: [], fmt: 1, v2: null,
     // protocol 6 (erase-split2.md): the slots' MTID records, the MTER request, the checkpoint and the result stage 1 left
     mtid: new Map(), mter: null, ckpt: null, result: null, erWrites: 0, cmds: [],
@@ -296,6 +297,15 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
       else { const r = noteRecord(q.slice(7)); if (r.every((b) => b === 0)) d.notes.delete(a); else d.notes.set(a, r); d.noteWrites++; }
     }
     else if (cmd === 11 && proto >= 5) [st, data] = lockReply(q, d);
+    else if (cmd === 16 && d.sidecars) {           // SIDECAR (2026-12-10): u8 place, u16 offset -> state, L, 128 bytes
+      const p = q[3], off = (q[4] << 8) | q[5], sc = d.sidecars.get(p) || { state: 1, bytes: null };
+      if (q.length < 6 || p > 128) st = 1;
+      else {
+        const L = sc.bytes && (sc.state === 0 || sc.state === 2) ? sc.bytes.length : 0;
+        data = [sc.state, ...be(L), ...(L ? Array.from(sc.bytes.subarray(off, Math.min(L, off + 128))) : [])];
+        if (d.changeAt === off) sc.state = 2;     // (a save between two requests)
+      }
+    }
     else st = 2;
     if (drop(cmd, d, a)) return;
     reply(Uint8Array.from([...M.HEADER, ...M.pack7([q[0], q[1], cmd | 0x80, st, ...data]), 0xF7]));
@@ -522,10 +532,51 @@ async function synthetic() {
   await identChecks();
   await eraseChecks();
   await noteChecks();
+  await sidecarChecks();
 }
 
 // -- the slot's note (protocol 7, capabilities bit 3; dn2-wishes claude/slotnote, guestrx.c NOTE 14 and BEGIN2's note):
 //    the MTNT record at the header sector's 192..255 (SLOT part 1's second half), never part of what stage 1 checks --
+/** a sidecar's bytes as spec/sample-sidecar.md 4 writes them (the C's mt_sp_head_put, mt_sp_entry_put, mt_sp_store) */
+function sidecarBytes(tie, place, entries, flags = 3) {
+  const n = entries.length, L = 64 + 32 * n + 4, b = new Uint8Array(L), w = (at, v) => b.set(be(v), at);
+  w(0, 0x4D545350); b[5] = 1; b[7] = 64; w(8, L); w(12, tie); b[17] = 3; b[19] = flags; w(20, 0x01000000); w(32, 1);
+  b[37] = n; b[39] = 32; b[40] = place;
+  entries.forEach((e, k) => { const at = 64 + 32 * k; w(at, e.hash); w(at + 4, e.size); b[at + 8] = e.flags; b[at + 9] = 1; b[at + 11] = k;
+    for (let c = 0; c < e.name.length && c < 20; c++) b[at + 12 + c] = e.name.charCodeAt(c); });
+  w(L - 4, M.crc32(b, 0, L - 4));
+  return b;
+}
+async function sidecarChecks() {
+  const SC = await import(new URL("../site/manager/sidecar.js", import.meta.url).href);
+  const es = Array.from({ length: 20 }, (_, k) => ({ hash: (0x1000 + 2 * k) | 1, size: 66 + 2 * k, flags: 0x21, name: `S${k}` }));
+  const five = sidecarBytes(0xCAFEF00D, 5, es), seven = sidecarBytes(7, 7, es.slice(0, 2), 3 | 8);
+  const sidecars = new Map([[5, { state: 0, bytes: five }], [6, { state: 2, bytes: sidecarBytes(1, 6, es.slice(3, 4)) }],
+    [7, { state: 0, bytes: seven }], [8, { state: 3, bytes: null }], [9, { state: 4, bytes: null }]]);
+  const d = model({ proto: 7, caps: 63, sidecars }), m = manager(d);
+  const r5 = await m.sidecar(5);
+  check("SIDECAR: a current sidecar read whole in 128-byte requests (708 B, 6 requests), its bytes as written",
+    r5.state === 0 && r5.length === 708 && same(r5.bytes, five) && d.cmds.filter((c) => c === 16).length === 6, `${r5.state} ${r5.length}`);
+  const p = SC.parse(r5.bytes);
+  check("sidecar.js parse: the header and 20 entries, the CRC checked", !p.error && p.n === 20 && p.place === 5 && p.tie === 0xCAFEF00D
+    && p.entries[19].hash === es[19].hash && p.entries[19].name === "S19" && p.entries[0].flags === 0x21, JSON.stringify(p.error || p.n));
+  const bad = five.slice(); bad[100] ^= 1;
+  check("sidecar.js parse: a bit off, a short read, another magic: does not read", SC.parse(bad).error === "its CRC fails"
+    && !!SC.parse(five.subarray(0, 600)).error && SC.parse(new Uint8Array(68)).error === "no MTSP");
+  check("SIDECAR: none, stale (its bytes), empty, does not read; place 129 refused before it is sent",
+    (await m.sidecar(4)).state === 1 && (await m.sidecar(6)).state === 2 && (await m.sidecar(6)).bytes.length === 100
+    && (await m.sidecar(8)).state === 3 && (await m.sidecar(9)).state === 4 && (await code(m.sidecar(129))) === "input");
+  const all = await SC.readAll(m, () => {}, 10);
+  const u = SC.usedIn(all, es[3].hash, es[3].size), u0 = SC.usedIn(all, es[0].hash, es[0].size), un = SC.usedIn(all, 3, 66);
+  check("usedIn: listed by a current sidecar; a stale one and a PENDING one without it are unknown; empty slots skipped",
+    same(u0.used, [5, 7]) && same(u.used, [5]) && u.unknown.includes(6) && u.unknown.includes(7) && !u.unknown.includes(8)
+    && same(un.used, []) && u.unknown.includes(9) && u.unknown.includes(0), JSON.stringify({ u, u0 }));
+  check("usedInByName: a library entry by name and size", same(SC.usedInByName(all, "S1", 68).used, [5, 7]) && same(SC.usedInByName(all, "S1", 70).used, []));
+  const old = model({ proto: 7, caps: 31 }), mo = manager(old);
+  check("SIDECAR on a receiver without it (status 2): state null; readAll null", (await mo.sidecar(3)).state === null && (await SC.readAll(mo)) === null);
+  const ch = model({ proto: 7, caps: 63, sidecars: new Map([[5, { state: 0, bytes: five }]]) }); ch.changeAt = 256;
+  check("SIDECAR: a sidecar that changes while it is read is refused (changed)", (await code(manager(ch).sidecar(5))) === "changed");
+}
 async function noteChecks() {
   const ascii = (t) => Array.from(t, (c) => c.charCodeAt(0));
   check("autoNote: version, tag, 6 hex from a test build's name; the version alone; the stem when nothing is known",

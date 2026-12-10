@@ -19,10 +19,10 @@
 # number: conformance/check.py BUILD.syx --registry registry/firmwares.txt checks the build against its line.
 #
 # number | id   | brand      | name      | machine types | +Drive ranges                              | RAM ranges              | formats
-0        | STOK | Elektron   | DN2       | 0..4          | 0x000000..0x4D7FFF                          | 0x40000000..0x466B84D0  | MTRO, MTSL, MTWS, DN2W
+0        | STOK | Elektron   | DN2       | 0..4          | 0x000000..0x4D7FFF                          | 0x40000000..0x466B84D0  | MTRO, MTSL, MTWS, DN2W, MTSP
 1        | MBK1 | w0ts       | Multitone | -             | 0x4D8000..0x5D7FFF, 0x5D8000..0x5EE7FF      | 0x47800000..0x47F10000  | -
 2        | DPAT | De-Pattern | dn2mk2    | 5..49         | 0x600000..0x6FFFFF, 0x700000..CEIL-1        | -                       | -
-3        | WISH | w0ts       | Wishes    | 50..62        | 0x5EE800..0x5FFFFF                          | 0x4670C000..0x47800000  | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2P, DN2B, DN2X, DN2S, DN2F, DN2L
+3        | WISH | w0ts       | Wishes    | 50..62        | 0x5EE800..0x5FFFFF                          | 0x4670C000..0x47800000  | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2P, DN2B, DN2X, DN2S, DN2F, DN2L, MTSP
 #
 # Notes
 # - STOK (0): Elektron's slot store 0x000000..0x457FFF and the factory buffer below Multitone's range; its RAM is

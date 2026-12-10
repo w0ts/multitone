@@ -10,6 +10,7 @@
 import { el, statusLine, bytesText, errorText, multiSelect, ask, linkTransfer } from "./ui.js";
 import { localPane } from "./localdir.js";
 import { twoPanes } from "./twopanes.js";
+import { readAll as readSidecars, usedInByName } from "./sidecar.js";
 
 const AUDIO = [".wav", ".wave", ".aif", ".aiff", ".aifc", ".flac", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".caf"];
 const DRAG = { local: "application/x-multitone-sample", device: "application/x-multitone-libentry" };
@@ -78,9 +79,29 @@ export function mountSamples(panel, ctx) {
   let shownIds = [];
   const dsel = multiSelect("Delete the ticked ones from the +Drive", (ids) => delLib(ids));
   dsel.bind(() => shownIds, () => render());
-  dsel.onchange = () => panes?.sync();
+  dsel.onchange = () => { usedBtn.disabled = !oneSample(); panes?.sync(); };
   const again = el("button", { class: "quiet", title: "Read the +Drive library again", "aria-label": "Read the +Drive library again", onclick: () => read() }, "↻");
   const upBtn = el("button", { class: "quiet", title: "One level up", "aria-label": "One level up", disabled: true, onclick: () => go(parentOf(here)) }, "↑");
+  // USED IN (2026-12-10, spec/sample-sidecar.md 6.1): the projects whose sidecar lists the one ticked sample, read
+  // with 7D 03 SIDECAR (the manager's Multitone session). A +Drive library entry's identity stays on the DN2, so it is
+  // matched by its name and size (the sidecar's LIBRARY entries); "unknown": a project with no current sidecar
+  let sidecars = null;                 // readSidecars' last answer (read again with ↻)
+  const usedBtn = el("button", { class: "quiet", disabled: true, title: "Used in: the projects that use the ticked sample",
+    "aria-label": "Used in", onclick: () => usedIn() }, "Used in");
+  const oneSample = () => (dsel.chosen.size === 1 && lib ? lib.rows.find((e) => dsel.chosen.has(e.k)) || null : null);
+  async function usedIn() {
+    const e = oneSample(), m = ctx.mt?.();
+    if (!e) return;
+    if (!m) { st.set("Used in: no Multitone session (connect the DN2)", "err"); return; }
+    try {
+      if (!sidecars) sidecars = await readSidecars(m, (d, n) => ctx.progress(d, n));
+      if (!sidecars) { st.set("Used in: this firmware has no SIDECAR (Wishes or stage 1 from 2026-12-10)", "err"); return; }
+      const r = usedInByName(sidecars, e.name, 64 + 2 * e.frames);
+      const list = r.used.map((p) => `${p + 1}`).join(", ");
+      st.set(`${e.name}: ${r.used.length ? `used in project${r.used.length > 1 ? "s" : ""} ${list}` : "in no saved project"}`
+        + (r.unknown.length ? `; ${r.unknown.length} unknown (no current sidecar)` : ""), "ok");
+    } catch (x) { st.set(`Used in: ${errorText(x)}`, "err"); }
+  }
   /** show folder F (-1 the top); the folder shown is where Send goes */
   function go(f) { here = f; target = f < 0 ? null : f; render(); panes?.sync(); }
   const libName = (f) => (lib && lib.folders[f]) || `FOLDER ${f + 1}`;
@@ -186,6 +207,7 @@ export function mountSamples(panel, ctx) {
     st.set(`${gone} of ${rows.length} sample${rows.length === 1 ? "" : "s"} deleted${folders.length ? ", their folders removed" : ""}.`, gone === rows.length ? "ok" : "warn");
   }
   async function read() {
+    sidecars = null;                   // (the projects' sidecars read again at the next Used in)
     const link = ctx.link(), why = linkWhy();
     if (why) { st.set(why, "warn"); lib = null; render(); return; }
     await ctx.job("Reading the +Drive library", async () => {
@@ -198,7 +220,7 @@ export function mountSamples(panel, ctx) {
   }
 
   const right = el("div", { class: "pane device" },
-    el("div", { class: "pane-head oneline" }, dsel.head, upBtn, el("span", { class: "where" }, crumb), again, dsel.btn),
+    el("div", { class: "pane-head oneline" }, dsel.head, upBtn, el("span", { class: "where" }, crumb), again, usedBtn, dsel.btn),
     el("div", { class: "pane-body" }, el("table", {}, tbody)));
 
   // ---- sending (stage 2): each sample read, then BEGIN / WRITE / END into its folder; folders made level by level

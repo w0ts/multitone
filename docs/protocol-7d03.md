@@ -329,6 +329,16 @@ changes the command's outcome.
   CRC-32 at 508). Like `MTER`, it is a kernel record that is not a line of `registry/formats.txt` yet; ERASE
   EVERYTHING erases it, nothing else names it. `python scripts/mt_cli.py hdrlog` (dn2-wishes) reads and decodes it.
 
+### 2.11 SIDECAR: a project's sample sidecar (2026-12-10, no protocol bump)
+
+- **SIDECAR (16):** u8 place (0..128), u16 offset -> u8 state (0 current, 1 none, 2 stale, 3 the slot is empty, 4 does
+  not read), u32 L (0 unless current or stale), then up to 128 bytes of place's sidecar from offset (current or stale).
+  Status 1: a place above 128; 3: a +Drive read failed; 4: held, as every command. The format, the states and what each
+  firmware writes: `spec/sample-sidecar.md` (4, 5, 6.1). `site/multitone-fw.js` `sidecar(place)` reads one whole.
+- **INFO word 12** (capabilities) bit 5: Wishes answers SIDECAR. Stage 1 answers it too, from its debug chunk, without
+  the bit (its kernel stays as it was: dn2-wishes `csrc/multitone/s1sp.c`); an older receiver answers status 2
+  (unknown command). A host asks SIDECAR and takes status 2 as "none"; the protocol number stays 7.
+
 ## 3. Constants
 
 <!-- check:constants -->

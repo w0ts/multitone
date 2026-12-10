@@ -54,7 +54,7 @@ The identity is **computed once, where a sample enters** (a library import, a re
 - **The loop fields are part of the identity.** The same frames uploaded by elektroid and recorded on a DT2 get two
   different hashes [E: the vectors "loop 0..99 forward" and "no loop", section 6, differ]. A Multitone member that
   makes an H64 for its own sample uses **the recorder's values (loop 0, 0, 0x7F)** unless it holds a DT2 file whose
-  header it keeps as it is (the User's decision is pending: section 7, D1).
+  header it keeps as it is (the User, 2026-12-10: section 7, D1).
 
 ## 3. Where the DT2 computes it (OS 1.17 MAIN OS) [R]
 
@@ -111,9 +111,10 @@ elektroid upload's file on a DT2 was not read (whether the DT2 appends the same 
 its size rule assumes, is [I]); whether the DT2 rewrites a file's H64 when its loop points change in a sound (they
 are a sound's parameters, not the file's, as far as read [I]).
 
-## 7. Decisions still open
+## 7. Decisions (the User, 2026-12-10)
 
-- **D1, the loop fields of an H64 a member makes:** the recorder's (0, 0, 0x7F), proposed; or elektroid's
-  (0, frames - 1, forward).
-- **D2, a library sample imported before the identity existed:** no identity stored. Proposed: listed with no hash
-  (the sidecar's NOHASH) until it is imported again; or hashed once by a background pass over the library.
+- **D1, the loop fields of an H64 a member makes:** the recorder's: loop 0, 0, 0x7F, or whatever the sample's real
+  loop is (a member that knows one writes it).
+- **D2, a library sample imported before the identity existed:** Wishes hashes it once in a background pass over the
+  library (a few sectors a UI pass), so every library sample gets its identity; until then it is listed NOHASH and the
+  header PENDING.

@@ -39,7 +39,7 @@
 "use strict";
 (function (root) {
   const HEADER = [0xF0, 0x00, 0x20, 0x3C, 0x7D, 0x03];
-  const CMD = { INFO: 1, BEGIN: 2, WRITE: 3, END: 4, PICK: 5, FORGET: 6, SLOT: 7, BEGIN2: 8, ROUTE: 9, RESTART: 10, LOCK: 11, ERASE: 12, ERASE_STATUS: 13, NOTE: 14 };
+  const CMD = { INFO: 1, BEGIN: 2, WRITE: 3, END: 4, PICK: 5, FORGET: 6, SLOT: 7, BEGIN2: 8, ROUTE: 9, RESTART: 10, LOCK: 11, ERASE: 12, ERASE_STATUS: 13, NOTE: 14, SIDECAR: 16 };
   const STATUS = { 0: "ok", 1: "refused", 2: "unknown command", 3: "a +Drive error", 4: "no +Drive, or ERASE MOD DATA running" };
   const C = {
     PAUSE: 0x8000,             // seq bit 15: pause the engine for this transfer (protocol-7d03.md section 1)
@@ -84,6 +84,9 @@
     // bytes 192..255 of the header sector (SLOT part 1's second half), outside everything stage 1 checks
     NOTE_MIN: 7,
     CAP_NOTE: 8,               // INFO word 12, bit 3: NOTE (14) and BEGIN2's note
+    CAP_SIDECAR: 32,           // INFO word 12, bit 5: SIDECAR (16; Wishes). Stage 1 answers it without the bit: ask it, status 2 = none
+    SIDECAR_CHUNK: 128,        // SIDECAR's bytes a reply (spec/sample-sidecar.md 6.1)
+    SIDECAR_PLACES: 129,       // places 0..127 (the project slots) and 128 (stock's temp slot)
     MAGIC_NOTE: 0x4D544E54,    // 'MTNT'
     NOTE_MAX: 32,              // its text: printable ASCII, up to 32 bytes
     PART: 0x4000,              // sectors in one part of Multitone's range (8 MiB): part 0 the root, part n slot n
@@ -655,10 +658,10 @@
   // until then stage 1 answers UNKNOWN_NUMBER, 4.3 rule 4).
   const REGISTRY_LINES = {
     firmwares: [
-      "0 | STOK | Elektron   | DN2       | 0..4   | 0x000000..0x4D7FFF                     | 0x40000000..0x466B84D0 | MTRO, MTSL, MTWS, DN2W",
+      "0 | STOK | Elektron   | DN2       | 0..4   | 0x000000..0x4D7FFF                     | 0x40000000..0x466B84D0 | MTRO, MTSL, MTWS, DN2W, MTSP",
       "1 | MBK1 | w0ts       | Multitone | -      | 0x4D8000..0x5D7FFF, 0x5D8000..0x5EE7FF | 0x47800000..0x47F10000 | -",
       "2 | DPAT | De-Pattern | dn2mk2    | 5..49  | 0x600000..0x6FFFFF, 0x700000..CEIL-1   | -                      | -",
-      "3 | WISH | w0ts       | Wishes    | 50..62 | 0x5EE800..0x5FFFFF                     | 0x4670C000..0x47800000 | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2P, DN2B, DN2X, DN2S, DN2F, DN2L",
+      "3 | WISH | w0ts       | Wishes    | 50..62 | 0x5EE800..0x5FFFFF                     | 0x4670C000..0x47800000 | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2P, DN2B, DN2X, DN2S, DN2F, DN2L, MTSP",
     ],
     formats: [
       "MTRO | 1 | 0x4D8000..0x4D8000", "MTWS | 1 | 0x4D8001..0x4D8082", "MTSL | 1 | 0x4DC000..0x5D7FFF", "DN2W | 1 | 0x5D8000..0x5EE7FF",
@@ -667,7 +670,7 @@
       "DN2Q | 2 | 0x600000..0x6C8000", "DN2J | 2 | 0x6D0000..0x6D0001", "DN2K | 2 | 0x6D0100..0x6E02FF", "DN2T | 2 | 0x6E0400..0x6E04FF",
       "DN2P | 2 | 0x6E0500..0x6E05FF", "DN2B | 2 | 0x6E0600..0x6EEDFF, 0x6F0800..0x6FEFFF", "DN2X | 2 | 0x6F0000..0x6F0700",
       "DN2S | 2 | 0x6FF000..0x6FF000", "DN2F | 2 | 0x6FF800..0x6FF804", "DN2L | 2 | 0x700000..CEIL-1",
-      "MTSP | 1 | 0x4D8100..0x4DA13F",   // added last (2026-12-10): earlier formats keep their kept-bit numbers
+      "MTSP | 1 | 0x4D8100..0x4DA13F", "DN2H | 3 | 0x5EF100..0x5EF1FF",   // format lines 22, 23 (2026-12-10): a line's place is its ERASE kept bit
     ],
   };
   /** a sector value of the registry: hex, or END / CEIL with an optional +/- offset -> {base, off} (conformance/mtkit/registry.py _value) */
@@ -1097,6 +1100,33 @@
       if (r.status !== 0) return { slot: n, used: false, empty: false, error: statusText(r.status) };
       return parseSlot(n, r.data);
     }
+    /** SIDECAR (16, spec/sample-sidecar.md 6.1): place PLACE (0..128) -> {place, state, length, bytes}: state 0 current,
+     *  1 none, 2 stale, 3 the slot empty, 4 does not read; bytes (all LENGTH of them) for 0 and 2, else null. A receiver
+     *  without SIDECAR (status 2): {place, state: null} (stage 1 answers it from 2026-12-10 without INFO's bit 5) */
+    async function sidecar(place) {
+      if (!Number.isInteger(place) || place < 0 || place >= o.SIDECAR_PLACES) throw new MtError("input", `place ${place}: 0..${o.SIDECAR_PLACES - 1}`);
+      aborted = false;
+      let out = null, length = 0, state = null;
+      for (let off = 0; off === 0 || off < length; off += o.SIDECAR_CHUNK) {
+        const r = await request(CMD.SIDECAR, [place, off >> 8, off & 0xFF], o.INFO_TIMEOUT_MS);
+        if (r.status === 2 && off === 0) return { place, state: null, length: 0, bytes: null };
+        device(r, `SIDECAR ${place}`);
+        if (r.data.length < 5) throw new MtError("device", `SIDECAR ${place} answered ${r.data.length} B`);
+        const st = r.data[0], len = get32(r.data, 1);
+        if (off === 0) {
+          state = st; length = len;
+          if ((st !== 0 && st !== 2) || !len) return { place, state, length: 0, bytes: null };
+          if (len > 64 * 512) throw new MtError("device", `SIDECAR ${place}: length ${len}`);
+          out = new Uint8Array(len);
+        } else if (st !== state || len !== length) {
+          throw new MtError("changed", `SIDECAR ${place} changed while it was read`);
+        }
+        const part = r.data.subarray(5, 5 + Math.min(o.SIDECAR_CHUNK, length - off));
+        if (part.length !== Math.min(o.SIDECAR_CHUNK, length - off)) throw new MtError("device", `SIDECAR ${place} at ${off}: ${part.length} B`);
+        out.set(part, off);
+      }
+      return { place, state, length, bytes: out };
+    }
     /** one slot's header -> parseSlot() */
     function slot(n) { aborted = false; return readSlot(n); }
     /** every slot, FIRST..LAST, in order; each() sees each one as it arrives */
@@ -1394,7 +1424,7 @@
     const install = (...a) => transfer(() => installNow(...a));
     const slots = slotsNow, identities = identitiesNow;
     const note = setNote;
-    return { info, slot, slots, install, pick, forget, route, identities, erasePlan, erase, eraseStatus, lock, note, abort, portLost, receive };
+    return { info, slot, slots, install, pick, forget, route, identities, erasePlan, erase, eraseStatus, lock, note, sidecar, abort, portLost, receive };
   }
 
   // -- the panel: mount(panelEl, midi, opts) builds its own DOM in panelEl and talks over MIDI (a MIDIAccess with

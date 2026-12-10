@@ -211,7 +211,7 @@ class Member(unittest.TestCase):
 
     def test_a_range_of_another_owner(self):
         d = I.Descriptor(WISHES.identity, WISHES.own_types, WISHES.types_run, WISHES.opens,
-                         WISHES.ranges + (I.DeclaredRange(0x4D9000, 0x4D9000, "", "", "WISH"),))
+                         WISHES.ranges + (I.DeclaredRange(0x4DB000, 0x4DB000, "", "", "WISH"),))   # (the kernel's, no format Wishes implements)
         self.assertEqual(status(check_registry(image(d.pack()), registry()), "drive"), FAIL)
 
     def test_a_format_it_does_not_implement(self):

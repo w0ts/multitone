@@ -31,4 +31,5 @@ DN2X      | 2     | 0x6F0000..0x6F0700                          | the library's 
 DN2S      | 2     | 0x6FF000..0x6FF000                          | upstream's settings (DIRECT JUMP)
 DN2F      | 2     | 0x6FF800..0x6FF804                          | the library's folders 64..127
 DN2L      | 2     | 0x700000..CEIL-1                            | the sample library, first-fit up to the ceiling
-MTSP      | 1     | 0x4D8100..0x4DA13F                          | the per-project sample sidecars (spec/sample-sidecar.md); last in the file: the formats' order numbers ERASE's kept bits
+MTSP      | 1     | 0x4D8100..0x4DA13F                          | the per-project sample sidecars (spec/sample-sidecar.md); format line 22: its place in this order is its ERASE kept bit (21), so it never moves
+DN2H      | 3     | 0x5EF100..0x5EF1FF                          | the library's sample identities, one per DN2L entry (spec/sample-sidecar.md 5.3; Wishes docs/design/sampling/sample-identity.md)

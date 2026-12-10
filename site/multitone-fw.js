@@ -667,6 +667,7 @@
       "DN2Q | 2 | 0x600000..0x6C8000", "DN2J | 2 | 0x6D0000..0x6D0001", "DN2K | 2 | 0x6D0100..0x6E02FF", "DN2T | 2 | 0x6E0400..0x6E04FF",
       "DN2P | 2 | 0x6E0500..0x6E05FF", "DN2B | 2 | 0x6E0600..0x6EEDFF, 0x6F0800..0x6FEFFF", "DN2X | 2 | 0x6F0000..0x6F0700",
       "DN2S | 2 | 0x6FF000..0x6FF000", "DN2F | 2 | 0x6FF800..0x6FF804", "DN2L | 2 | 0x700000..CEIL-1",
+      "MTSP | 1 | 0x4D8100..0x4DA13F",   // added last (2026-12-10): earlier formats keep their kept-bit numbers
     ],
   };
   /** a sector value of the registry: hex, or END / CEIL with an optional +/- offset -> {base, off} (conformance/mtkit/registry.py _value) */

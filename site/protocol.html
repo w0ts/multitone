@@ -13,6 +13,7 @@
 .st { display: inline-block; font: 600 11px/1.6 var(--font-mono); padding: 0 6px; border-radius: 3px; white-space: nowrap; }
 .st.b { background: var(--accent); color: #000; }
 .st.e { border: 1px solid var(--accent); color: var(--accent); }
+.st.s { border: 1px dashed var(--accent); color: var(--accent); opacity: .75; }
 td, th { vertical-align: top; }
 .wrap { overflow-x: auto; }
 pre { overflow-x: auto; }
@@ -46,6 +47,7 @@ pre { overflow-x: auto; }
         <tr><td>9</td><td>Optional: the healthy report. After 30 s of UI, if stage 1 booted you, clear the root's <code>pending</code> and <code>tries</code> (root: sector <code>0x4D8000</code>, 32 B, <code>'MTRO'</code>, CRC-32).</td><td>after 2 boots without it, 1.12 + Multitone boots until the user picks again</td><td>not on the file</td></tr>
         <tr><td>10</td><td>Optional: the 7D 03 receiver, so the Manager's Firmwares tab can install, pick and forget firmwares while yours runs. Spec: <a href="https://github.com/w0ts/multitone/blob/main/docs/protocol-7d03.md">docs/protocol-7d03.md</a>.</td><td>the user switches to a firmware that has it</td><td><code>receiver</code> (INFO)</td></tr>
         <tr><td>11</td><td>Optional: the boot screen. Booted by the kernel, draw no boot logo of your own and keep the kernel's progress bar until your UI, advancing it (only the bar's row, never a wait). The record and the frame: <a href="https://github.com/w0ts/multitone/blob/main/spec/boot-screen.md">spec/boot-screen.md</a>.</td><td>the bar stops, or your logo shows over it</td><td>not on the file (emulator: <code>scripts/emu_multitone_s1.py</code>)</td></tr>
+        <tr><td>12</td><td>After a project save into a slot, write its sample sidecar (MTSP): the samples the project uses, each by its identity (the Digitakt II's: hash and size, computed once where a sample enters), tied to the slot's first sector, header last. Stock 1.12 writes it empty.</td><td><a href="https://github.com/w0ts/multitone/blob/main/spec/sample-sidecar.md">spec/sample-sidecar.md</a>, <a href="https://github.com/w0ts/multitone/blob/main/spec/sample-identity.md">spec/sample-identity.md</a></td><td><span class="st s">SPEC · kit</span></td><td><code>--drive</code>: <code>sidecar-pN</code></td></tr>
       </tbody>
     </table></div>
 

@@ -11,8 +11,8 @@
     {"copy": ["site/about.html", "site/guide.html", "site/installer.html", "site/protocol.html", "site/multitone.json", "site/multitone.css"]},
     {"copy": "site/stage1/*.zip", "to": "stage1/",
      "why": "the code zips multitone.json lists (made by Wishes' scripts/web_bundle.py --multitone): the installer fetches them"},
-    {"run": "python3 -I scripts/make_page.py site/manager.html site/parts/wishes-samples.html \"$OUT/manager.html\"",
-     "why": "the manager page: site/manager.html with Wishes' Sample import (site/parts/wishes-samples.html) as its Samples tab"},
+    {"run": "python3 -I scripts/make_page.py site/manager.html site/parts/samples.html \"$OUT/manager.html\"",
+     "why": "the manager page: site/manager.html with its Samples tab (site/parts/samples.html)"},
     {"use": ".", "group": "components", "to": ""},
     {"run": "if [ \"$PREVIEW\" = 1 ]; then W=\"${DN2_WISHES:-$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/../dn2-wishes}\"; if [ -f \"$W/scripts/local_bundles.py\" ]; then python3 \"$W/scripts/local_bundles.py\" multitone \"$OUT\"; else echo \"local_bundles: WARNING: no dn2-wishes checkout at $W (set DN2_WISHES): no local stage 1\"; fi; fi",
      "why": "a local preview (make serve) offers stage 1 built from the dn2-wishes checkout beside this one as a LOCAL TEST build (dn2-wishes scripts/local_bundles.py; the User, 2026-11-26); never on Pages"}

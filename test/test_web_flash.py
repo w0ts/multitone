@@ -95,7 +95,7 @@ def test_the_site_carries_the_flasher(tmp_path):
 def test_no_blame_on_overbridge():
     """the User, 2026-11-25: "midi works in overbridge": no component tells the user to close it, ports named
     "Digitone OB" are the Digitone's"""
-    for f in [*SITE.glob("*.js"), *SITE.glob("*.html"), *(SITE / "manager").glob("*.js"), SITE / "parts" / "wishes-samples.html"]:
+    for f in [*SITE.glob("*.js"), *SITE.glob("*.html"), *(SITE / "manager").glob("*.js"), SITE / "parts" / "samples.html"]:
         text = f.read_text(encoding="utf-8")
         for line in text.splitlines():
             if "Overbridge" in line:

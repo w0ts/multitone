@@ -21,8 +21,9 @@
 # number | id   | brand      | name      | machine types | +Drive ranges                              | RAM ranges              | formats
 0        | STOK | Elektron   | DN2       | 0..4          | 0x000000..0x4D7FFF                          | 0x40000000..0x466B84D0  | MTRO, MTSL, MTWS, DN2W, MTSP
 1        | MBK1 | w0ts       | Multitone | -             | 0x4D8000..0x5D7FFF, 0x5D8000..0x5EE7FF      | 0x47800000..0x47F10000  | -
-2        | DPAT | De-Pattern | dn2mk2    | 5..49         | 0x600000..0x6FFFFF, 0x700000..CEIL-1        | -                       | -
+2        | DPAT | De-Pattern | dn2mk2    | 5..34         | 0x600000..0x6FFFFF, 0x700000..CEIL-1        | -                       | -
 3        | WISH | w0ts       | Wishes    | 50..62        | 0x5EE800..0x5FFFFF                          | 0x4670C000..0x47800000  | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2P, DN2B, DN2X, DN2S, DN2F, DN2L, MTSP
+4        | RIFT | w0ts       | RIFT      | 35..49        | END-0x7FF..END                              | 0x4670C000..0x47800000  | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2X, DN2S, DN2F, DN2L
 #
 # Notes
 # - STOK (0): Elektron's slot store 0x000000..0x457FFF and the factory buffer below Multitone's range; its RAM is
@@ -33,6 +34,11 @@
 #   (0x5D8000..0x5EE7FF, the cells, format DN2W, given by Wishes to the kernel 2026-11-25); its RAM: the staging
 #   window, the kernel, the mark.
 # - DPAT (2): upstream dn2mk2 (De-Pattern/dn2mk2-firmware). Its types today: 5, 8..13, 17, 18..20; 6, 7, 14..16 and
-#   21..49 are its block too. Its library runs from 0x700000 to the ceiling; above the ceiling the device's top is
+#   21..34 are its block too (35..49 went to RIFT, line 4, 2026-12-10). Its library runs from 0x700000 to the ceiling; above the ceiling the device's top is
 #   for registered ranges, top down. Its RAM is not declared here.
-# - WISH (3): Wishes uses 50..56 today. It implements upstream's formats at upstream's places (it is a fork).
+# - WISH (3): Wishes uses 51..57 today (50 reserved). It implements upstream's formats at upstream's places (it is a fork).
+# - RIFT (4): De-Pattern's RIFT (De-Pattern/DN2-Rift) ported to stock 1.12 as a member by w0ts. Its own engines on
+#   35..44 and 47 (35 SMEAR, 36 FASCIA, 37 ORGAN, 38 SILT, 39 LIGATURE, 40 JUNCTION, 41 CONTOUR, 42 SPALL,
+#   43 CONTACT, 44 CHORUS, 46 PLATEAU (built, not run: off the DSP), 47 STRATA; 45, 48, 49 spare); it runs
+#   dn2mk2's sample machines (8, 10..13, 17) under dn2mk2's numbers (its 9 is dn2mk2's WERP: not run). It implements
+#   upstream's formats at upstream's places but DN2P and DN2B (it has neither); its own settings (RSET) in its top range.

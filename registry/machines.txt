@@ -1,7 +1,7 @@
 # Machine and FX names per firmware (the manager shows a preset's machine from it)
 #
 # One line per name. Fields separated by " | ":
-#   firmware   the registry number (firmwares.txt): 0 stock, 2 dn2mk2, 3 Wishes
+#   firmware   the registry number (firmwares.txt): 0 stock, 2 dn2mk2, 3 Wishes, 4 RIFT
 #   kind       machine (the stored sound's machine byte) or fx (an insert's number)
 #   id         the number
 #   name       as the firmware shows it
@@ -41,13 +41,13 @@
 3 | machine | 18 | FM+ STAT
 3 | machine | 19 | FM+ PAR
 3 | machine | 20 | FM+ DYN
-3 | machine | 50 | JUNO
 3 | machine | 51 | ANALOG 2
 3 | machine | 52 | DRONE
 3 | machine | 53 | SOPHIE
 3 | machine | 54 | TB-303
 3 | machine | 55 | PLAITS
 3 | machine | 56 | DRUM
+3 | machine | 57 | JUNO
 3 | fx | 0 | OFF
 3 | fx | 1 | FUZZ
 3 | fx | 2 | TAPE
@@ -62,3 +62,20 @@
 3 | fx | 11 | GATR
 3 | fx | 12 | RING
 3 | fx | 13 | JUNO
+4 | machine | 8 | ONESHOT
+4 | machine | 10 | STRETCH
+4 | machine | 11 | REPITCH
+4 | machine | 12 | GRID
+4 | machine | 13 | SLICE
+4 | machine | 17 | FLEX
+4 | machine | 35 | SMEAR
+4 | machine | 36 | FASCIA
+4 | machine | 37 | ORGAN
+4 | machine | 38 | SILT
+4 | machine | 39 | LIGATURE
+4 | machine | 40 | JUNCTION
+4 | machine | 41 | CONTOUR
+4 | machine | 42 | SPALL
+4 | machine | 43 | CONTACT
+4 | machine | 44 | CHORUS
+4 | machine | 47 | STRATA

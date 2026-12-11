@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 
@@ -89,7 +90,10 @@ def test_the_site_carries_the_flasher(tmp_path):
     assert inst.index('<script src="multitone-flash.js"></script>') < inst.index('<script src="multitone-install.js"></script>')
     assert "flasherEl: document.getElementById(\"flasher\")" in inst
     assert not (out / "flash.html").exists() and not (out / "install.html").exists()
-    assert (out / "multitone.json").read_text().strip() == "[]"             # no cleared stage 1 yet: nothing flashes as one
+    # what may be flashed as stage 1: the cleared builds' list, copied as is, each named by its sha256
+    assert (out / "multitone.json").read_bytes() == (SITE / "multitone.json").read_bytes()
+    for b in json.loads((out / "multitone.json").read_text(encoding="utf-8")):
+        assert re.fullmatch(r"[0-9a-f]{64}", b["sha256"]) and b["file"] == f"Multitone_{b['version']}.syx"
 
 
 def test_no_blame_on_overbridge():

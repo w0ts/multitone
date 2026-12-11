@@ -132,8 +132,12 @@ try {
   check("every flasher idle", await b.waitFor("!['fMt', 'fGuest', 'fOther', 'fNone', 'fNoDrive', 'fNoFlash'].some((k) => window[k] && window[k].busy)", 8000));
   // the installer: installing Multitone only, its own flasher (no picker, no +Drive)
   await b.navigate(base + "installer.html");
-  check("installer: no cleared Multitone build yet, Build off", await b.waitFor(`!!window.multitoneInstaller && /No cleared Multitone build yet/.test(document.querySelector('#installer [data-r=release]').textContent)
-    && document.querySelector('#installer [data-r=build]').disabled`, 3000));
+  // the newest cleared build (multitone.json's first) is named with its sha256; Build stays off until stock 1.12 is given
+  const newest = await b.evaluate(`(async () => (await (await fetch('multitone.json', { cache: 'no-cache' })).json())[0] || null)()`);
+  const relText = newest ? `Multitone ${newest.version}: the build must come out as ${newest.sha256.slice(0, 16)}…, the cleared file.` : "No cleared Multitone build yet.";
+  check("installer: the newest cleared build named, Build off without stock 1.12", await b.waitFor(`!!window.multitoneInstaller
+    && document.querySelector('#installer [data-r=release]').textContent === ${JSON.stringify(relText)}
+    && document.querySelector('#installer [data-r=build]').disabled`, 3000), relText);
   const sc = await b.evaluate(`(async () => (await window.multitoneInstaller.setStock(new Uint8Array([1, 2, 3]), "x.syx")).join("; "))()`);
   check("installer: a file that is not stock 1.12 is refused", /not Elektron's Digitone II OS 1\.12/.test(sc), sc);
   check("installer: its flasher takes no picked file and has no +Drive target", await b.evaluate("document.querySelector('#flasher [data-r=filebox]').hidden && document.querySelector('#flasher [data-r=tDriveBox]').hidden"));

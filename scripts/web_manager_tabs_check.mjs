@@ -51,8 +51,8 @@ try {
   check("the page opens on Firmware", await b.waitFor(`(${visible}) === 'p-firmware'`, 2000), await b.evaluate(visible));
   const head = await b.evaluate(`(() => { const h = document.querySelector('header.site');
     return h.querySelector('h1').textContent.trim() + ' | ' + [...h.querySelectorAll('nav.site a')].map((a) => a.getAttribute('href')).join(' '); })()`);
-  check("the header: w0ts / Multitone, About, Installer, Manager and Protocol, GitHub",
-    /^w0ts \/ Multitone.* \| about\.html installer\.html manager\.html protocol\.html https:\/\/github\.com\/w0ts\/multitone$/.test(head), head);   // (switcher.js adds its project list to the h1)
+  check("the header: w0ts / Multitone, About, Installer, Manager, Guide and Protocol, GitHub",
+    /^w0ts \/ Multitone.* \| about\.html installer\.html manager\.html guide\.html protocol\.html https:\/\/github\.com\/w0ts\/multitone$/.test(head), head);   // (switcher.js adds its project list to the h1)
   check("tab order: Firmwares first, then Projects, Presets, Kits, Samples, Backup, System",
     (await b.evaluate("[...document.querySelectorAll('.mtab')].map((t) => t.dataset.panel).join(',')")) === "firmware,projects,presets,kits,samples,backup,system");
   for (const name of TABS) {

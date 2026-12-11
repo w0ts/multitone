@@ -47,10 +47,11 @@ class TheFiles(unittest.TestCase):
 
     def test_the_lines(self):
         r = registry()
-        self.assertEqual([(f.number, f.id) for f in r.firmwares], [(0, "STOK"), (1, "MBK1"), (2, "DPAT"), (3, "WISH")])
+        self.assertEqual([(f.number, f.id) for f in r.firmwares], [(0, "STOK"), (1, "MBK1"), (2, "DPAT"), (3, "WISH"), (4, "RIFT")])
         self.assertEqual(r.firmware(0).types, ((0, 4),))
-        self.assertEqual(r.firmware(2).types, ((5, 49),))
+        self.assertEqual(r.firmware(2).types, ((5, 34),))
         self.assertEqual(r.firmware(3).types, ((50, 62),))
+        self.assertEqual(r.firmware(4).types, ((35, 49),))
         self.assertEqual(r.firmware(1).ram, ((0x47800000, 0x47F10000),))
 
     def test_the_ceiling(self):
@@ -88,7 +89,7 @@ class Refusals(unittest.TestCase):
         self.assertTrue(any("overlaps" in f for f in self.faults(bad)))
 
     def test_a_top_range_above_the_ceiling_is_fine(self):
-        good = swap(FIRMWARES, "| 0x5EE800..0x5FFFFF ", "| 0x5EE800..0x5FFFFF, END-0x3FFFF..END ")
+        good = swap(FIRMWARES, "| 0x5EE800..0x5FFFFF ", "| 0x5EE800..0x5FFFFF, END-0x3FFFF..END-0x800 ")
         self.assertEqual(self.faults(good), [])
 
     def test_a_range_past_the_device(self):
@@ -104,8 +105,8 @@ class Refusals(unittest.TestCase):
         self.assertTrue(any("STOK" in f for f in self.faults(bad)))
 
     def test_members_may_share_ram(self):
-        good = swap(FIRMWARES, "| dn2mk2    | 5..49         | 0x600000..0x6FFFFF, 0x700000..CEIL-1        | - ",
-                    "| dn2mk2    | 5..49         | 0x600000..0x6FFFFF, 0x700000..CEIL-1        | 0x46B00000..0x47000000 ")
+        good = swap(FIRMWARES, "| dn2mk2    | 5..34         | 0x600000..0x6FFFFF, 0x700000..CEIL-1        | - ",
+                    "| dn2mk2    | 5..34         | 0x600000..0x6FFFFF, 0x700000..CEIL-1        | 0x46B00000..0x47000000 ")
         self.assertEqual(self.faults(good), [])
 
     def test_a_format_outside_its_owner(self):
@@ -245,10 +246,10 @@ class Member(unittest.TestCase):
         self.assertEqual(status(check_registry(image(d.pack()), registry()), "opens"), FAIL)
 
     def test_types_run_in_no_line(self):
-        narrow = swap(FIRMWARES, "| dn2mk2    | 5..49  ", "| dn2mk2    | 5..40  ")
+        narrow = swap(FIRMWARES, "| dn2mk2    | 5..34  ", "| dn2mk2    | 5..30  ")
         res = check_registry(image(WISHES.pack()), registry(narrow))
         self.assertEqual(status(res, "types-line"), PASS)
-        d = I.Descriptor(WISHES.identity, WISHES.own_types, WISHES.types_run | {45}, WISHES.opens, WISHES.ranges)
+        d = I.Descriptor(WISHES.identity, WISHES.own_types, WISHES.types_run | {32}, WISHES.opens, WISHES.ranges)
         self.assertEqual(status(check_registry(image(d.pack()), registry(narrow)), "types-line"), FAIL)
 
     def test_stock_line_0(self):

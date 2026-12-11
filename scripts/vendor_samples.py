@@ -46,7 +46,8 @@ TRIMS = (
     (r"<h2>4 · Transfers</h2>", "<h2>Transfers</h2>"),
     (r"\n  <section>\n    <h2>5 · Firmware</h2>.*?</section>\n", ""),
     (r"<h2>6 · Diagnostics</h2>\n    <p class=\"note\" style=\"margin-top:0\">For bug reports:.*?</p>", "<h2>Diagnostics</h2>"),
-    (r"<h2>7 · Erase mod data</h2>\n    <p class=\"note\" style=\"margin-top:0\">Before going back to stock firmware.*?</p>", "<h2>Erase mod data</h2>"),
+    # Wishes cd4fa3cd (2026-12-10): ERASE MOD DATA became "Erase this firmware's data"
+    (r"<h2>7 · Erase this firmware's data</h2>\n    <p class=\"note\" style=\"margin-top:0\">Erases what Wishes keeps.*?</p>", "<h2>Erase this firmware's data</h2>"),
     (r'(lib: dev && dev\.proto < 5 \? "The library needs v0\.31 or later on the instrument\."\n        : )"The \+Drive library is shared by every project;[^"]*"', r'\1""'),
     (r'(\$\("sendNote"\)\.textContent = mode === "lib"\n      \? )"Each sample goes into the \+Drive library[^"]*"', r'\1""'),
     (r'(      : mode === "add"\n      \? )"Sends the new samples and the slot list only\.[^"]*"', r'\1""'),

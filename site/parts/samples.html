@@ -1,7 +1,7 @@
-<!-- Wishes' Sample import page (github.com/w0ts/dn2-wishes tools/web/index.html), commit 0e62ed1d: its style
-     and its marked parts, taken by scripts/vendor_samples.py. Do not edit here: change Wishes, then take it again. -->
+<!-- The manager's Samples tab (Wishes' sample link, 7D 01): its style and its parts, which scripts/make_page.py fills
+     into site/manager.html. Multitone's own source: edit it here. It came from Wishes' Sample import page (dn2-wishes
+     f389866b, 2026-12-11); Wishes' site shows this same tab through its submodule (third_party/multitone). -->
 <style>
-/* shared:style (scripts/make_multitone.py takes this block into multitone.html) */
 /* the sample import's own layout: common.css does the rest */
 section { overflow: visible; }
 .pane-body { flex: none; height: 420px; min-height: 200px; resize: vertical; }
@@ -138,8 +138,8 @@ tr.folder td, tr.up td { cursor: pointer; } tr.up td { color: var(--dim); }
   </section>
 
   <section>
-    <h2>Erase mod data</h2>
-    <div class="row"><button class="quiet" id="eraseBtn" disabled>Erase mod data…</button> <span id="eraseState" class="tag">idle</span></div>
+    <h2>Erase this firmware's data</h2>
+    <div class="row"><button class="quiet" id="eraseBtn" disabled>Erase this firmware's data…</button> <span id="eraseState" class="tag">idle</span></div>
   </section>
 <!-- /shared:samples -->
 <!-- shared:scripts -->
@@ -1297,7 +1297,7 @@ if (typeof module !== "undefined") module.exports = DN2;
   const ERASE_WHY = ["", "refused (outside the mod's regions)", "the card's erase failed 5 times", "a read failed 5 times", "a sector did not erase", "the +Drive is not ready", "the card stayed busy"];
   async function runErase() {
     if (busy || !dev) return;
-    if (!confirm("Erase ALL samples and mod data on the instrument's +Drive?\n\nThe pool, every project's sample list, the +Drive library and the mod's settings. Elektron's projects, sounds and presets are not touched.")) return;
+    if (!confirm("Erase this firmware's data on the instrument's +Drive?\n\nPROJECT RAM, every project's sample list, Wishes' records and settings. The +Drive samples, other firmwares' data and Elektron's projects, sounds and presets stay.")) return;
     if (!confirm("Are you sure? This cannot be undone.")) return;
     busy = true; refresh();
     const st = $("eraseState"), say = (t, c) => { st.textContent = t; st.className = "tag" + (c ? " " + c : ""); };

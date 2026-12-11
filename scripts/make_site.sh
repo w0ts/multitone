@@ -4,8 +4,8 @@
 #
 # usage: scripts/make_site.sh OUT [--no-dnx]
 #   OUT/index.html, about.html   the About page (index.html is a copy, so the site's root opens on it)
-#   OUT/manager.html             the device manager: site/manager.html filled with Wishes' sample import
-#                                (site/parts/wishes-samples.html) by scripts/make_page.py
+#   OUT/manager.html             the device manager: site/manager.html filled with its Samples tab
+#                                (site/parts/samples.html) by scripts/make_page.py
 #   OUT/installer.html           the installer: Multitone built from the user's stock 1.12 (multitone-install.js,
 #                                install-worker.js) and the shared flasher (a .syx to the flash, or to a Multitone slot);
 #                                multitone.json: what may be flashed (cleared stage-1 builds' sha256), nothing else

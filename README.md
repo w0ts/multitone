@@ -35,7 +35,7 @@ and tested in the emulator gates: stamps, checks and questions in Wishes and sta
 | `site/protocol.html` | Protocol: what a firmware must do to run as a Multitone guest and to share projects and data (each rule marked built on the DN2 or in the emulator), how to check a build or a +Drive |
 | `conformance/` | the conformance kit: `check.py` (a firmware file as a guest; `--registry` against its line; `--drive` a +Drive image's root, slots, stamps and cells), `host.py` (a 7D 03 host against a fake DN2), `mtkit/mtdata.py` (the kernel's shared data in Python: `compatible()`, the link, the stamps, the cells), its tests |
 | `site/multitone-fw.js` | the firmware receiver's panel and protocol (the manager's Firmwares tab, the flasher's target (b)) |
-| `site/parts/wishes-samples.html` | Wishes' sample import, taken by `scripts/vendor_samples.py` (the Samples tab) |
+| `site/parts/samples.html` | the manager's Samples tab (Wishes' sample link), filled into `site/manager.html` by `scripts/make_page.py` |
 | `docs/protocol-7d03.md` | the 7D 03 protocol (frames, commands, slot formats v1 and v2) |
 | `docs/embedding.md` | how a site (Multitone's, Wishes') embeds the manager and the flasher |
 | `third_party/DNX` | DNX (NoiseAndMatter, AGPL-3.0), a submodule; `scripts/build_dnx.sh` compiles it for the manager |

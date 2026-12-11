@@ -1,7 +1,7 @@
 # Machine and FX names per firmware (the manager shows a preset's machine from it)
 #
 # One line per name. Fields separated by " | ":
-#   firmware   the registry number (firmwares.txt): 0 stock, 2 dn2mk2, 3 Wishes, 4 RIFT
+#   firmware   the registry number (firmwares.txt): 0 stock, 2 dn2mk2, 3 Wishes, 4 RIFT, 5 Overtone
 #   kind       machine (the stored sound's machine byte) or fx (an insert's number)
 #   id         the number
 #   name       as the firmware shows it
@@ -79,3 +79,7 @@
 4 | machine | 43 | CONTACT
 4 | machine | 44 | CHORUS
 4 | machine | 47 | STRATA
+5 | machine | 31 | THRU
+5 | machine | 32 | SOPHIE
+5 | machine | 33 | LOOP
+5 | machine | 34 | MACHINEDRUM

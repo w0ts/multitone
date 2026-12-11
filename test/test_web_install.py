@@ -8,6 +8,7 @@ build, e.g. Wishes' DN2multitone_s1speed2 test build) and WEB_FLASH_SYX (a Wishe
 from __future__ import annotations
 
 import json
+import re
 import os
 import pathlib
 import shutil
@@ -91,10 +92,17 @@ def test_stock_and_a_wishes_build_are_not_a_stage_1():
     assert not s["stage1"]["ok"] and "no Multitone kernel" in s["stage1"]["why"]
 
 
-def test_the_lists_start_empty():
-    """an empty list refuses everything: no stage 1 flashes from this site until one is cleared; nothing else ever does
-    (no list of Wishes builds: Wishes goes to the +Drive only)"""
-    assert json.loads((SITE / "multitone.json").read_text()) == []
+def test_the_lists_hold_cleared_stage1_only():
+    """multitone.json lists the cleared stage-1 builds only, newest first, each named by its sha256 and its code zip
+    (Wishes' scripts/web_bundle.py --multitone); nothing else ever flashes from this site (no list of Wishes builds:
+    Wishes goes to the +Drive only)"""
+    builds = json.loads((SITE / "multitone.json").read_text())
+    for b in builds:
+        assert set(b) >= {"version", "file", "sha256", "zip", "zipSha"}, b
+        assert re.fullmatch(r"[0-9a-f]{64}", b["sha256"]) and b["file"] == f"Multitone_{b['version']}.syx"
+        assert b["zip"] == f"stage1/code-{b['zipSha'][:12]}.zip"
+    vers = [tuple(int(x) for x in b["version"].split(".")) for b in builds]
+    assert vers == sorted(vers, reverse=True) and len({b["sha256"] for b in builds}) == len(builds)
     assert not (SITE / "wishes-builds.json").exists()
 
 

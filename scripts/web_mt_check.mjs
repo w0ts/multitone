@@ -1297,7 +1297,7 @@ function doc() {
   check("doc: the reason codes (2.8), the module's; beyond the doc's rows only IDENT (12, not in the doc yet)", reasons.length >= 11
     && reasons.every(([n, name]) => M.REASON[name] === Number(n)) && extra.every((k) => k === "IDENT"), JSON.stringify({ doc: reasons.map((r) => r.slice(0, 2)), extra }));
   const sts = docTable(src, "status");
-  check("doc: statuses 0..4, the module's", sts.length === 5 && sts.every(([n]) => n in M.STATUS) && Object.keys(M.STATUS).length === 5);
+  check("doc: statuses 0..5, the module's", sts.length === 6 && sts.every(([n]) => n in M.STATUS) && Object.keys(M.STATUS).length === 6);
   const consts = docTable(src, "constants");
   const bad = consts.filter(([k, v]) => M.C[k] !== Number(v));
   check("doc: constants, the module's C", consts.length >= 15 && bad.length === 0, JSON.stringify(bad));

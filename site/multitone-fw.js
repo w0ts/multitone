@@ -40,7 +40,8 @@
 (function (root) {
   const HEADER = [0xF0, 0x00, 0x20, 0x3C, 0x7D, 0x03];
   const CMD = { INFO: 1, BEGIN: 2, WRITE: 3, END: 4, PICK: 5, FORGET: 6, SLOT: 7, BEGIN2: 8, ROUTE: 9, RESTART: 10, LOCK: 11, ERASE: 12, ERASE_STATUS: 13, NOTE: 14, SIDECAR: 16 };
-  const STATUS = { 0: "ok", 1: "refused", 2: "unknown command", 3: "a +Drive error", 4: "no +Drive, or ERASE MOD DATA running" };
+  const STATUS = { 0: "ok", 1: "refused", 2: "unknown command", 3: "a +Drive error", 4: "no +Drive, ERASE MOD DATA running, or stage 1 held",
+    5: "ROUTE: the jump needs a stage 1 that decides early; nothing written" };
   const C = {
     PAUSE: 0x8000,             // seq bit 15: pause the engine for this transfer (protocol-7d03.md section 1)
     SEQ_MASK: 0x7FFF,          // the seq counter's bits
@@ -660,8 +661,9 @@
     firmwares: [
       "0 | STOK | Elektron   | DN2       | 0..4   | 0x000000..0x4D7FFF                     | 0x40000000..0x466B84D0 | MTRO, MTSL, MTWS, DN2W, MTSP",
       "1 | MBK1 | w0ts       | Multitone | -      | 0x4D8000..0x5D7FFF, 0x5D8000..0x5EE7FF | 0x47800000..0x47F10000 | -",
-      "2 | DPAT | De-Pattern | dn2mk2    | 5..49  | 0x600000..0x6FFFFF, 0x700000..CEIL-1   | -                      | -",
+      "2 | DPAT | De-Pattern | dn2mk2    | 5..34  | 0x600000..0x6FFFFF, 0x700000..CEIL-1   | -                      | -",
       "3 | WISH | w0ts       | Wishes    | 50..62 | 0x5EE800..0x5FFFFF                     | 0x4670C000..0x47800000 | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2P, DN2B, DN2X, DN2S, DN2F, DN2L, MTSP",
+      "4 | RIFT | w0ts       | RIFT      | 35..49 | END-0x7FF..END                         | 0x4670C000..0x47800000 | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2X, DN2S, DN2F, DN2L",
     ],
     formats: [
       "MTRO | 1 | 0x4D8000..0x4D8000", "MTWS | 1 | 0x4D8001..0x4D8082", "MTSL | 1 | 0x4DC000..0x5D7FFF", "DN2W | 1 | 0x5D8000..0x5EE7FF",
@@ -671,6 +673,7 @@
       "DN2P | 2 | 0x6E0500..0x6E05FF", "DN2B | 2 | 0x6E0600..0x6EEDFF, 0x6F0800..0x6FEFFF", "DN2X | 2 | 0x6F0000..0x6F0700",
       "DN2S | 2 | 0x6FF000..0x6FF000", "DN2F | 2 | 0x6FF800..0x6FF804", "DN2L | 2 | 0x700000..CEIL-1",
       "MTSP | 1 | 0x4D8100..0x4DA13F", "DN2H | 3 | 0x5EF100..0x5EF1FF",   // format lines 22, 23 (2026-12-10): a line's place is its ERASE kept bit
+      "RSET | 4 | END-0x7FF..END-0x7FF",                                   // format line 24 (RIFT's settings, 2026-12-11)
     ],
   };
   /** a sector value of the registry: hex, or END / CEIL with an optional +/- offset -> {base, off} (conformance/mtkit/registry.py _value) */

@@ -147,7 +147,7 @@ In order:
 
 1. Any open install is closed (next offset 0).
 2. Refused (1) when the body is shorter than 51 bytes (BEGIN2: 111), the slot is 0 or above 62, or the base is not
-   0x0112; BEGIN: when the length is below 0x20 or above 0x2FFE00 (3 MiB - 512); BEGIN2: when the header's fields
+   0x0112; BEGIN: when the length is below 0x20 or above 0x2EFE00 (3 MiB - 64 KiB - 512; 0x2FFE00 before stage 1 1.1); BEGIN2: when the header's fields
    fail stage 1's bounds (section 5.2). The receiver stores the unused ranges as zeros whatever was sent.
    **Protocol 4: BEGIN (format v1) is always refused** (reason V1): the receiver never unpacks, so it cannot check a
    packed MAIN OS; a host sends BEGIN2 to every receiver of protocol 2 and later. Every refusal answers its reason
@@ -362,11 +362,11 @@ changes the command's outcome.
 | MAGIC_SLOT | 0x4D54534C | 'MTSL', a slot header |
 | VERSION | 1 | format v1 |
 | VERSION2 | 2 | format v2 |
-| ROOM | 0x2FFE00 | the largest v1 container (3 MiB - 512) |
+| ROOM | 0x2EFE00 | the largest v1 container (3 MiB - 64 KiB - 512 since stage 1 1.1; 0x2FFE00 before) |
 | IMAGE | 0x40000400 | where the MAIN OS image runs (every stock version) |
 | IMG_MIN | 0x00100000 | the smallest MAIN OS image stage 1 takes |
 | IMG_MAX | 0x00400000 | the largest MAIN OS image (4 MiB) |
-| V2_ROOM | 0x2FFE00 | the largest sum of a v2 slot's padded ranges |
+| V2_ROOM | 0x2EFE00 | the largest sum of a v2 slot's padded ranges |
 | NOR_SPAN | 0x00380000 | the container's span in the SPI NOR (0x80000..0x400000) |
 | RANGES | 4 | ranges in a v2 header |
 | TRIES_MAX | 2 | boots of a pick without a healthy report before stage 1 goes on as 1.12 + Multitone |

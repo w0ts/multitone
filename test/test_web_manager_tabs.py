@@ -70,6 +70,18 @@ def test_load_in_current_track_preview(site):
     assert "NO sends DISCARD (72, 2) and hides the banner" in names
 
 
+def test_the_lamps_tab_shows_only_with_lamps_status(site):
+    """the Lamps tab (site/parts/lamps.html) against a fake sample link: hidden without LAMPS STATUS (84) and shown with it;
+    the summary, each lamp's state and why, install (BEGIN / WRITE / END with the lamp format), files refused before
+    sending, LAMP ORDER, DELETE after the confirm, and hidden again when the link goes"""
+    url, _ = site
+    rep = run_check("web_lamps_check.mjs", url)
+    names = {c["name"] for c in rep["checks"]}
+    assert "no LAMPS STATUS (command 84 unknown): the Lamps tab stays hidden" in names
+    assert "LAMPS STATUS answers: the Lamps tab shows" in names
+    assert "WRITE: every byte, in 512-byte pieces; END: the bytes' Adler-32" in names
+
+
 def test_tabs_switch_while_dnx_never_answers(site):
     """one DNX module request held unanswered for the whole run: every tab still switches (the User's report)"""
     url, _ = site
@@ -96,6 +108,7 @@ def test_the_built_site(site):
     assert "GNU AFFERO GENERAL PUBLIC LICENSE" in (out / "manager" / "dnx" / "LICENSE").read_text()
     page = (out / "manager.html").read_text(encoding="utf-8")
     assert "include:style" not in page and "<!-- include:" not in page and 'id="xfer"' in page and "window.WishesLink" in page
+    assert 'id="lampsPart"' in page and "DN2Lamps" in page
     for ref in re.findall(r'(?:src|href)="([^"#:]+)"', page):
         assert (out / ref).is_file(), ref
     assert 'href="builder.html"' not in page and "https://w0ts.github.io/dn2-wishes/" in page

@@ -53,8 +53,10 @@ try {
     return h.querySelector('h1').textContent.trim() + ' | ' + [...h.querySelectorAll('nav.site a')].map((a) => a.getAttribute('href')).join(' '); })()`);
   check("the header: w0ts / Multitone, About, Installer, Manager, Guide and Protocol, GitHub",
     /^w0ts \/ Multitone.* \| about\.html installer\.html manager\.html guide\.html protocol\.html https:\/\/github\.com\/w0ts\/multitone$/.test(head), head);   // (switcher.js adds its project list to the h1)
-  check("tab order: Firmwares first, then Projects, Presets, Kits, Samples, Backup, System",
-    (await b.evaluate("[...document.querySelectorAll('.mtab')].map((t) => t.dataset.panel).join(',')")) === "firmware,projects,presets,kits,samples,backup,system");
+  check("tab order: Firmwares first, then Projects, Presets, Kits, Samples, (Lamps), Backup, System",
+    (await b.evaluate("[...document.querySelectorAll('.mtab')].map((t) => t.dataset.panel).join(',')")) === "firmware,projects,presets,kits,samples,lamps,backup,system");
+  check("no link: the Lamps tab is hidden (it shows only while the firmware answers LAMPS STATUS)",
+    await b.evaluate("document.querySelector('.mtab[data-panel=lamps]').hidden"));
   for (const name of TABS) {
     await b.click(`.mtab[data-panel=${name}]`);
     const ok = await b.waitFor(`(${visible}) === 'p-${name}' && document.querySelector('.mtab[aria-selected=true]')?.dataset.panel === '${name}'`, 2000);

@@ -12,6 +12,10 @@
  *   base        where manager/ and its dnx/ are served (default: this script's own folder)
  *   flags       { firmware: true }: false hides the Firmwares tab (a host before Multitone is released)
  *   samples     an element the host owns (its sample import): moved into the Samples tab; none -> no Samples tab
+ *   lamps       an element the host owns (Wishes 2.0 lamps: site/parts/lamps.html's #lampsHold, the default when the
+ *               page holds one; null: none): moved into the Lamps tab. The tab shows only while the running firmware
+ *               answers LAMPS STATUS (the part's "lamps-status" event), or always with lampsShown: true. Never on stock
+ *               or another member: plugins are Wishes' (the User)
  *   link        () -> the host's sample link (Wishes' window.WishesLink), for samples inside projects and backups
  *   midi        a MIDIAccess (with SysEx) the host already holds, or () -> Promise<MIDIAccess>
  *   firmware    the Firmwares tab's flasher options: { stage1(sha), verify(bytes, sha), known(sha) } (what may be flashed)
@@ -26,7 +30,7 @@
 "use strict";
 (function (root) {
   const TABS = [["firmware", "Firmwares"], ["projects", "Projects"], ["presets", "Presets"], ["kits", "Kits"],
-    ["samples", "Samples"], ["backup", "Backup"], ["system", "System"]];
+    ["samples", "Samples"], ["lamps", "Lamps"], ["backup", "Backup"], ["system", "System"]];
   const DNX_TABS = ["projects", "presets", "kits", "backup"];
   const here = root.document && root.document.currentScript ? new URL(".", root.document.currentScript.src).href : "";
   const CSS = `
@@ -121,7 +125,9 @@
     const flags = Object.assign({ firmware: true }, opts.flags || {});
     const key = opts.storageKey || "multitone.manager.tab";
     // System: the host's memory, diagnostics and ERASE MOD DATA (Wishes' sample part), so only with it
-    const tabs = TABS.filter(([n]) => (n !== "firmware" || flags.firmware) && ((n !== "samples" && n !== "system") || opts.samples));
+    const lamps = opts.lamps !== undefined ? opts.lamps : doc.getElementById("lampsHold");
+    const tabs = TABS.filter(([n]) => (n !== "firmware" || flags.firmware) && ((n !== "samples" && n !== "system") || opts.samples)
+      && (n !== "lamps" || (lamps && opts.samples)));
     if (!doc.getElementById("multitone-manager-css")) {
       const st = doc.createElement("style");
       st.id = "multitone-manager-css"; st.textContent = CSS;
@@ -135,7 +141,7 @@
     ${opts.help ? '<button type="button" class="quiet mhelp" popovertarget="mgrPop" aria-label="What each tab needs" title="What each tab needs">?</button>' : ""}
     <span class="spacer"></span>
     <nav class="mtabs" role="tablist" aria-label="Manager">${tabs.map(([n, label]) =>
-      `<a href="#${n}" class="mtab" role="tab" data-panel="${n}" aria-selected="false">${label}</a>`).join("")}</nav>
+      `<a href="#${n}" class="mtab" role="tab" data-panel="${n}" aria-selected="false"${n === "lamps" && !opts.lampsShown ? " hidden" : ""}>${label}</a>`).join("")}</nav>
   </div>
   <p id="mgrState" class="note"></p>
   <div id="mgrPreview" class="mpreview" role="status" hidden></div>
@@ -146,6 +152,7 @@
     if (opts.connection || !connection) el.querySelector(".mconn").remove();
     if (opts.instrument) { el.querySelector(".mbar").after(opts.instrument); opts.instrument.hidden = false; }
     if (opts.samples) { el.querySelector("#p-samples").append(opts.samples); opts.samples.hidden = false; }
+    if (lamps && el.querySelector("#p-lamps")) { el.querySelector("#p-lamps").append(lamps); lamps.hidden = false; }
     if (opts.help) {
       const pop = doc.createElement("div");
       pop.id = "mgrPop"; pop.className = "mgr-pop"; pop.setAttribute("popover", "");
@@ -155,7 +162,7 @@
 
     function show(name) {
       const tab = el.querySelector(`.mtab[data-panel="${name}"]`);
-      if (!tab) return false;
+      if (!tab || tab.hidden) return false;
       for (const b of el.querySelectorAll(".mtab")) {
         b.setAttribute("aria-selected", String(b.dataset.panel === name));
         if (b.dataset.panel === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
@@ -167,6 +174,13 @@
       return true;
     }
     for (const b of el.querySelectorAll(".mtab")) b.addEventListener("click", (e) => { e.preventDefault(); show(b.dataset.panel); });
+    // the Lamps tab: shown while the firmware answers LAMPS STATUS (site/parts/lamps.html says so on each connection)
+    doc.addEventListener("lamps-status", (e) => {
+      const tab = el.querySelector('.mtab[data-panel="lamps"]');
+      if (!tab || opts.lampsShown) return;
+      tab.hidden = !(e.detail && e.detail.ok);
+      if (tab.hidden && tab.getAttribute("aria-selected") === "true") show(tabs[0][0]);
+    });
     let saved = null;
     try { saved = win.localStorage.getItem(key); } catch (_) { /* none */ }
     if (!(saved && show(saved))) show(tabs[0][0]);

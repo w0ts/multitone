@@ -90,7 +90,7 @@ class Refusals(unittest.TestCase):
         self.assertTrue(any("overlaps" in f for f in self.faults(bad)))
 
     def test_a_top_range_above_the_ceiling_is_fine(self):
-        good = swap(FIRMWARES, "| 0x5EE800..0x5FFFFF ", "| 0x5EE800..0x5FFFFF, END-0x3FFFF..END-0x1000 ")
+        good = swap(FIRMWARES, "| 0x5EE800..0x5FFFFF ", "| 0x5EE800..0x5FFFFF, END-0x3FFFF..END-0x1800 ")
         self.assertEqual(self.faults(good), [])
 
     def test_a_range_past_the_device(self):

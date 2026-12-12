@@ -216,7 +216,7 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
       if (ln === 0 || off < next || ln > 0x380000 || off > 0x380000 - ln) return 0;
       next = off + ln;
       const pad = (ln + 3) & ~3;
-      if (pad > 0x300000 - 512 - total) return 0;
+      if (pad > 0x2F0000 - 512 - total) return 0;
       total += pad;
     }
     return len === ((img + 511) & ~511) + total ? total : 0;
@@ -238,7 +238,7 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
       const len = g32(q, 7), base = g32(q, 15), v2 = cmd === 8;
       // protocol 4 (2.8; the kit's fake_dn2 _begin): format v1 refused V1, then the reasons in the receiver's order
       const why = beginReason || (proto >= 4 && !v2 ? R.V1 << 8 | 1 : q.length < (v2 ? 111 : 51) ? R.ROOM << 8 | 1 : a === 0 || a >= 63 ? R.SLOT << 8 | 1
-        : base !== 0x0112 ? R.BASE << 8 | 1 : v2 ? (room2(q) ? 0 : R.ROOM << 8 | 2) : len < 0x20 || len > 0x300000 - 512 ? R.ROOM << 8 | 3 : 0);
+        : base !== 0x0112 ? R.BASE << 8 | 1 : v2 ? (room2(q) ? 0 : R.ROOM << 8 | 2) : len < 0x20 || len > 0x2F0000 - 512 ? R.ROOM << 8 | 3 : 0);
       if (why) st = 1;
       else {
         d.slot = a; d.len = len; d.crc = g32(q, 11); d.base = base; d.name = q.slice(19, 51); d.fmt = v2 ? 2 : 1;

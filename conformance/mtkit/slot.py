@@ -14,7 +14,7 @@ from .syx import be32, crc32
 
 MAGIC_SLOT = 0x4D54534C         # 'MTSL'
 BASE = 0x0112                   # the only stock version stage 1 takes
-CONT_MAX = 0x00300000           # s1.h MT1_CONT_MAX
+CONT_MAX = 0x002F0000           # s1.h MT1_CONT_MAX: MT_WIN_END - MT1_CONT_AT (3 MiB - 64 KiB since 1.1)
 ROOM = CONT_MAX - 512           # the largest v1 container (BEGIN's limit)
 V2_ROOM = CONT_MAX - 512        # s1.h MT1_V2_ROOM: the v2 ranges, each padded to 4
 NOR_SPAN = 0x00400000 - 0x00080000

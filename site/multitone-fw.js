@@ -62,7 +62,7 @@
     FIRST: 1,
     LAST: 62,
     SECTOR: 512,
-    ROOM: 0x300000 - 512,      // s1.h MT1_CONT_MAX - 512 (guestrx.c CONT_ROOM)
+    ROOM: 0x2F0000 - 512,      // s1.h MT1_CONT_MAX (3 MiB - 64 KiB since 1.1) - 512 (guestrx.c CONT_ROOM)
     MIN_LEN: 0x20,
     BASE: 0x0112,              // the guest's stock version: stage 1 takes 1.12 only
     NAME_BYTES: 32,            // 31 characters and a NUL
@@ -73,7 +73,7 @@
     IMAGE: 0x40000400,         // mt.h MT_IMAGE
     IMG_MIN: 0x00100000,       // mt.h MT_IMG_MIN
     IMG_MAX: 0x00400000,       // s1.h MT1_IMG_MAX
-    V2_ROOM: 0x300000 - 512,   // s1.h MT1_V2_ROOM: a v2 slot's ranges, each padded to 4
+    V2_ROOM: 0x2F0000 - 512,   // s1.h MT1_V2_ROOM: a v2 slot's ranges, each padded to 4
     NOR_SPAN: 0x00380000,      // mt.h MT_CONT_HI - MT_CONT_LO
     RANGES: 4,                 // mt.h MT_RANGES
     TRIES_MAX: 2,              // s1.h MT1_TRIES_MAX
@@ -661,9 +661,11 @@
     firmwares: [
       "0 | STOK | Elektron   | DN2       | 0..4   | 0x000000..0x4D7FFF                     | 0x40000000..0x466B84D0 | MTRO, MTSL, MTWS, DN2W, MTSP",
       "1 | MBK1 | w0ts       | Multitone | -      | 0x4D8000..0x5D7FFF, 0x5D8000..0x5EE7FF | 0x47800000..0x47F10000 | -",
-      "2 | DPAT | De-Pattern | dn2mk2    | 5..34  | 0x600000..0x6FFFFF, 0x700000..CEIL-1   | -                      | -",
+      "2 | DPAT | De-Pattern | dn2mk2    | 5..30  | 0x600000..0x6FFFFF, 0x700000..CEIL-1   | -                      | -",
       "3 | WISH | w0ts       | Wishes    | 50..62 | 0x5EE800..0x5FFFFF                     | 0x4670C000..0x47800000 | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2P, DN2B, DN2X, DN2S, DN2F, DN2L, MTSP",
       "4 | RIFT | w0ts       | RIFT      | 35..49 | END-0x7FF..END                         | 0x4670C000..0x47800000 | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2X, DN2S, DN2F, DN2L",
+      "5 | OVTN | w0ts       | Overtone  | 31..34 | END-0x17FF..END-0x1000                 | 0x46800000..0x46920000 | MTRO, MTSL, MTWS, DN2W",
+      "6 | DRST | w0ts       | DigiRust  | -      | END-0xFFF..END-0x800                   | 0x46740000..0x46800000 | MTRO, MTSL, MTWS, DN2W",
     ],
     formats: [
       "MTRO | 1 | 0x4D8000..0x4D8000", "MTWS | 1 | 0x4D8001..0x4D8082", "MTSL | 1 | 0x4DC000..0x5D7FFF", "DN2W | 1 | 0x5D8000..0x5EE7FF",
@@ -674,6 +676,8 @@
       "DN2S | 2 | 0x6FF000..0x6FF000", "DN2F | 2 | 0x6FF800..0x6FF804", "DN2L | 2 | 0x700000..CEIL-1",
       "MTSP | 1 | 0x4D8100..0x4DA13F", "DN2H | 3 | 0x5EF100..0x5EF1FF",   // format lines 22, 23 (2026-12-10): a line's place is its ERASE kept bit
       "RSET | 4 | END-0x7FF..END-0x7FF",                                   // format line 24 (RIFT's settings, 2026-12-11)
+      "DRSS | 6 | END-0xFFF..END-0xFFF",                                   // format line 25 (DigiRust's settings, 2026-12-12)
+      "OVSS | 5 | END-0x17FF..END-0x17FF",                                 // format line 26 (Overtone's settings, 2026-12-12)
     ],
   };
   /** a sector value of the registry: hex, or END / CEIL with an optional +/- offset -> {base, off} (conformance/mtkit/registry.py _value) */

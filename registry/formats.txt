@@ -35,3 +35,4 @@ MTSP      | 1     | 0x4D8100..0x4DA13F                          | the per-projec
 DN2H      | 3     | 0x5EF100..0x5EF1FF                          | the library's sample identities, one per DN2L entry (spec/sample-sidecar.md 5.3; Wishes docs/design/sampling/sample-identity.md)
 RSET      | 4     | END-0x7FF..END-0x7FF                        | RIFT's own settings (the guard, the clip and the other RIFT SETTINGS bits; RIFT csrc/jump/jump.c); format line 24, after DN2H (line 23, claude/sidecar2)
 DRSS      | 6     | END-0xFFF..END-0xFFF                        | DigiRust's own settings (REMOTE CONTROL; w0ts/digirust multitone/); format line 25, after RSET
+OVSS      | 5     | END-0x17FF..END-0x17FF                      | Overtone member's own settings (REMOTE CONTROL; w0ts/overtone multitone/); format line 26, after DRSS

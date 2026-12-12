@@ -25,6 +25,7 @@
 3        | WISH | w0ts       | Wishes    | 50..62        | 0x5EE800..0x5FFFFF                          | 0x4670C000..0x47800000  | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2P, DN2B, DN2X, DN2S, DN2F, DN2L, MTSP
 4        | RIFT | w0ts       | RIFT      | 35..49        | END-0x7FF..END                              | 0x4670C000..0x47800000  | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2X, DN2S, DN2F, DN2L
 5        | OVTN | w0ts       | Overtone  | 31..34        | -                                           | 0x46800000..0x46918000  | MTRO, MTSL, MTWS, DN2W
+6        | DRST | w0ts       | DigiRust  | -             | END-0xFFF..END-0x800                        | 0x46740000..0x46800000  | MTRO, MTSL, MTWS, DN2W
 #
 # Notes
 # - STOK (0): Elektron's slot store 0x000000..0x457FFF and the factory buffer below Multitone's range; its RAM is
@@ -47,3 +48,9 @@
 #   pack (Overtone-1.15-mt). Its machines THRU, SOPHIE, LOOP, MACHINEDRUM run as 5..8 in RAM and on its DSP and are
 #   stored as 31..34 (the load and save boundary); an unstamped project's 5..8 load as Overtone's. No +Drive of its
 #   own; its RAM: its two chunks, a moved stock table and the member chunk.
+# - DRST (6): nzimas' DigiRust (github.com/nzimas/digirust, MIT), "DigiRust for Multitone": DigiRust's own recipe,
+#   then a second recipe (w0ts/digirust multitone/) that adds the member's part. No machine types of its own: it runs
+#   stock's 0..4. Its own code runs in a 2 MiB block stock's allocator gives it (0x4464BBF0..0x4484BBF0, inside
+#   STOK's RAM; DigiRust falls back to plain stock if the block is elsewhere, and the member then stamps as stock),
+#   so only the member layer's RAM is declared here: its chunk 0x46740000..0x4674816C (image and BSS). Its own
+#   settings (DRSS) in its top range: the REMOTE CONTROL row in SETTINGS > SYSTEM > USB CONFIG.

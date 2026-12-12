@@ -47,7 +47,7 @@ class TheFiles(unittest.TestCase):
 
     def test_the_lines(self):
         r = registry()
-        self.assertEqual([(f.number, f.id) for f in r.firmwares], [(0, "STOK"), (1, "MBK1"), (2, "DPAT"), (3, "WISH"), (4, "RIFT"), (5, "OVTN")])
+        self.assertEqual([(f.number, f.id) for f in r.firmwares], [(0, "STOK"), (1, "MBK1"), (2, "DPAT"), (3, "WISH"), (4, "RIFT"), (5, "OVTN"), (6, "DRST")])
         self.assertEqual(r.firmware(0).types, ((0, 4),))
         self.assertEqual(r.firmware(2).types, ((5, 30),))
         self.assertEqual(r.firmware(3).types, ((50, 62),))
@@ -90,7 +90,7 @@ class Refusals(unittest.TestCase):
         self.assertTrue(any("overlaps" in f for f in self.faults(bad)))
 
     def test_a_top_range_above_the_ceiling_is_fine(self):
-        good = swap(FIRMWARES, "| 0x5EE800..0x5FFFFF ", "| 0x5EE800..0x5FFFFF, END-0x3FFFF..END-0x800 ")
+        good = swap(FIRMWARES, "| 0x5EE800..0x5FFFFF ", "| 0x5EE800..0x5FFFFF, END-0x3FFFF..END-0x1000 ")
         self.assertEqual(self.faults(good), [])
 
     def test_a_range_past_the_device(self):

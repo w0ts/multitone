@@ -60,5 +60,5 @@ Planned, not built yet:
 
 ## Licence
 
-AGPL-3.0-or-later (`LICENSE`; the User's answer to the design's Q1, 2026-11-24). DNX is AGPL-3.0
+AGPL-3.0-or-later (`LICENSE`; the User's answer to the design's Q1, 2026-11-24). The firmware kit (`kit/`) alone is AGPL-3.0-or-later OR MIT (`kit/LICENSE`, the User, 2026-12-13). DNX is AGPL-3.0
 (`third_party/DNX/LICENSE`, copied into the built site).

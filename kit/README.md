@@ -55,5 +55,5 @@ gates like any other change to their code.
 
 ## Licence
 
-The kit is part of this repository and under its licence, AGPL-3.0-or-later (`LICENSE` at the top of the repository).
+The kit is offered under AGPL-3.0-or-later OR MIT, at your choice (`kit/LICENSE`; the User, 2026-12-13), so a firmware under either licence (RIFT and Overtone AGPL, DigiRust MIT) can reference it. The rest of this repository stays AGPL-3.0-or-later.
 `mtdata/lookup3_dt2.*` implement Bob Jenkins' lookup3 hash (`hashbig`), which its author placed in the public domain.

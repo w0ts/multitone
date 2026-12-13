@@ -34,6 +34,7 @@ and tested in the emulator gates: stamps, checks and questions in Wishes and sta
 | `site/multitone-midi.js` | the connection component: finds the Digitone II and connects by itself (eject, settings) |
 | `site/protocol.html` | Protocol: what a firmware must do to run as a Multitone guest and to share projects and data (each rule marked built on the DN2 or in the emulator), how to check a build or a +Drive |
 | `conformance/` | the conformance kit: `check.py` (a firmware file as a guest; `--registry` against its line; `--drive` a +Drive image's root, slots, stamps and cells), `host.py` (a 7D 03 host against a fake DN2), `mtkit/mtdata.py` (the kernel's shared data in Python: `compatible()`, the link, the stamps, the cells), its tests |
+| `kit/` | the firmware kit: Multitone's shared C (stage 1, the guest receiver, the shared data rule, the test channel) in one copy, which Wishes and the member ports reference through a submodule (`kit/README.md`: the files, the build switches) |
 | `site/multitone-fw.js` | the firmware receiver's panel and protocol (the manager's Firmwares tab, the flasher's target (b)) |
 | `site/parts/samples.html` | the manager's Samples tab (Wishes' sample link), filled into `site/manager.html` by `scripts/make_page.py` |
 | `docs/protocol-7d03.md` | the 7D 03 protocol (frames, commands, slot formats v1 and v2) |

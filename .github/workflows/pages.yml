@@ -20,12 +20,12 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
+# Two jobs, GitHub's own layout: the site is built and uploaded in one, deployed in the next. With both in one job,
+# deploy-pages looked up the upload right after it was made and found none (2026-12-14, three runs in a row, while
+# the API listed the artifact).
 jobs:
-  deploy:
+  build:
     if: github.repository == 'w0ts/multitone'
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -50,5 +50,12 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
+  deploy:
+    needs: build
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
       - id: deployment
         uses: actions/deploy-pages@v5

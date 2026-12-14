@@ -71,6 +71,13 @@ const FAKE_LINK = `
             return resolve({ status: 0, payload: p });
           }
           if (payload[0] === 1) return payload[1] < st.lamps.length ? resolve({ status: 0, payload: st.lamps[payload[1]] }) : fail(1);
+          if (payload[0] === 3) {          // op 3 I G: lamp 0 has one genie, TRX-SD, a machine, in, loaded
+            if (payload[1] !== 0 || window.fakeLink.noOp3) return fail(1);   // noOp3: a 2.0 build before op 3 refuses it
+            const g0 = payload[2] || 0, m = g0 === 0 ? 1 : 0, p = new Uint8Array(4 + 18 * m);
+            p[0] = 1; p[1] = 1; p[2] = g0; p[3] = m;
+            if (m) { p[4] = 0; p[5] = 2; p[6] = 0; p[7] = 0; p[8] = 2; p[9] = 58; [..."TRX-SD"].forEach((c, i) => { p[10 + i] = c.charCodeAt(0); }); }
+            return resolve({ status: 0, payload: p });
+          }
           return resolve({ status: 0, payload: new Uint8Array([0]) });
         }
         if (cmd === 85) return resolve({ status: 0, payload: new Uint8Array(0) });
@@ -124,6 +131,18 @@ try {
   const rows = await b.evaluate("[...document.querySelectorAll('#lampRows tr')].map((r) => r.innerText.replace(/\\s+/g, ' ').trim())");
   check("TRX-SD's row: entry 919, accepted, 1 of 1", /^919 TRX-SD TEST 0\.1 accepted 1 of 1/.test(rows[0]), rows[0]);
   check("RIFT's row: refused, built for another base, and why", /^920 RIFT 0\.1 built for another base/.test(rows[1]) && /built for base 0x8a423132; this base is 0xfbcf4911/.test(rows[2]), rows.slice(1, 3).join(" | "));
+  await b.click("#lampRows tr:first-child button.gn");
+  check("click 1 of 1: its genies under the lamp (name, kind, in)", await b.waitFor("/TRX-SD machine · in · loaded/.test(document.querySelector('#lampRows td.genies')?.innerText || '')", 3000),
+    await b.evaluate("document.querySelector('#lampRows td.genies')?.innerText || 'none'"));
+  check("... asked LAMPS STATUS op 3 for lamp 0 from genie 0", await b.evaluate("window.fakeLink.calls.some((c) => c[0] === 84 && JSON.stringify(c[1]) === '[3,0,0]')"));
+  await b.click("#lampRows tr:first-child button.gn");
+  check("click again: the list closes", await b.waitFor("!document.querySelector('#lampRows td.genies')", 2000));
+  await b.evaluate("window.fakeLink.noOp3 = true; true");
+  await b.click("#lampRows tr:first-child button.gn");
+  check("a firmware before op 3 (refused): says it does not list genies", await b.waitFor("/does not list a lamp's genies/.test(document.querySelector('#lampRows td.genies')?.innerText || '')", 3000),
+    await b.evaluate("document.querySelector('#lampRows td.genies')?.innerText || 'none'"));
+  await b.click("#lampRows tr:first-child button.gn");
+  await b.evaluate("window.fakeLink.noOp3 = false; true");
 
   // -- install --
   const good = lamp("wishes", "TRX-SD TEST", KEY, Array.from({ length: 1200 }, (_, i) => i & 255));
@@ -151,7 +170,7 @@ try {
   await b.evaluate("(() => { const i = document.querySelector('#lampRows input[type=number]'); i.value = '4'; i.dispatchEvent(new Event('change')); return true; })()");
   check("the order: LAMP ORDER entry 919, 4", await b.waitFor("window.fakeLink.calls.some((c) => c[0] === 85 && JSON.stringify(c[1]) === JSON.stringify([151, 3, 4, 0, 0, 0]))", 2000)
     && await b.waitFor(`/order 4, used at the next power-on/.test(${msg})`, 2000), await b.evaluate(msg));
-  await b.click("#lampRows button");
+  await b.click("#lampRows td.acts button");
   check("Delete asks first", await b.waitFor("document.getElementById('mgrDlg').open && /Delete the lamp TRX-SD TEST \\(entry 919\\)/.test(document.getElementById('mgrDlgBody').textContent)", 2000));
   await b.evaluate("document.getElementById('mgrDlg').close('yes'); true");
   check("... then DELETE entry 919", await b.waitFor("window.fakeLink.calls.some((c) => c[0] === 22 && JSON.stringify(c[1]) === JSON.stringify([151, 3]))", 2000)

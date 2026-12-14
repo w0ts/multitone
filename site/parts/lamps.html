@@ -11,6 +11,11 @@
 #lampsPart .lamptbl .mono, #lampsPart .lampsum .mono { font-family: var(--font-mono); }
 #lampsPart .st-ok { color: var(--accent-text); } #lampsPart .st-bad { color: var(--err); }
 #lampsPart .lampsum { margin: 0 0 var(--sp-2); }
+#lampsPart .lamptbl button.gn { all: unset; cursor: pointer; text-decoration: underline dotted; }
+#lampsPart .lamptbl button.gn:focus-visible { outline: 2px solid var(--accent-text); }
+#lampsPart .lamptbl td.genies { white-space: normal; padding-left: var(--sp-4, 2em); }
+#lampsPart .lamptbl td.genies ul { margin: 0; padding: 0; list-style: none; }
+#lampsPart .lamptbl td.genies .gk { color: var(--dim); }
 </style>
 <!-- shared:lamps -->
   <div id="lampsHold" hidden>
@@ -71,6 +76,26 @@ const DN2Lamps = (() => {
     return { k: u16(p, 0), state: p[2], genies: p[3], in: p[4], libs: p[5], version: `${u16(p, 6)}.${u16(p, 8)}`,
       order: u32(p, 12), id: text(p, 16, 8), name: text(p, 24, 12), key: u32(p, 36), bytes: u32(p, 40), mask: u32(p, 44) };
   }
+  /** LAMPS STATUS op 3 I G -> lamp I's genies from G (Wishes 2.0 on; dn2-wishes docs/design/dsp-load/plugins.md 3.4). The
+   * reply: format, the lamp's genies, G, m (0..8), then 18 bytes a genie: its entry in the lamp file, kind (1 insert,
+   * 2 machine, 3 FX, 0 no description), state (0 in, 1 refused at power-on, 2 in but its description refused), why,
+   * pool (0 not in the pool, 1 copying in, 2 live, 3 refused by the plan: POOL FULL, 0xFF refused at power-on), type,
+   * and its name (12 bytes). Ask again from G + 8 while G + 8 < the lamp's genies. */
+  const KIND = ["no description", "insert", "machine", "FX"];
+  const WHY = ["", "its entry is outside the file or its CRC failed", "its unit record does not check", "a relocation failed",
+    "an earlier lamp has this machine", "no room in the library", "its description does not check",
+    "its machine or place is taken"];
+  const POOL = ["not loaded", "loading", "loaded", "POOL FULL"];
+  function genies(p) {
+    const out = { format: p[0], total: p[1], first: p[2], list: [] };
+    for (let j = 0; j < p[3] && 4 + 18 * (j + 1) <= p.length; j++) {
+      const o = 4 + 18 * j, state = p[o + 2], why = WHY[p[o + 3]] || (p[o + 3] ? `reason ${p[o + 3]}` : "");
+      const stateText = state === 0 ? "in" : state === 2 ? `in, its description refused${why ? `: ${why}` : ""}` : `refused${why ? `: ${why}` : ""}`;
+      out.list.push({ entry: p[o], kind: KIND[p[o + 1]] || `kind ${p[o + 1]}`, state, stateText,
+        pool: p[o + 4] === 0xFF ? "" : POOL[p[o + 4]] || "", type: p[o + 5], name: text(p, o + 6, 12) });
+    }
+    return out;
+  }
   /** LAMPS STATUS op 2 I -> its libs: [{name, major, minor, missing}] */
   function libs(p) {
     const out = [];
@@ -86,7 +111,7 @@ const DN2Lamps = (() => {
     return [...le32(n), C.FMT, 0, ...le32(0), ...nm];
   }
   function adler(b) { let a = 1, h = 0; for (let i = 0; i < b.length; i++) { a = (a + b[i]) % 65521; h = (h + a) % 65521; } return ((h << 16) | a) >>> 0; }
-  return { C, read, summary, record, libs, stateText, begin, adler, crc32, hex, le16, le32 };
+  return { C, read, summary, record, libs, genies, stateText, begin, adler, crc32, hex, le16, le32 };
 })();
 </script>
 <script id="lampsPage">
@@ -95,6 +120,7 @@ const DN2Lamps = (() => {
   const link = () => window.WishesLink;
   const sent = [];                       // lamps sent since the power-on (STATUS lists only what the power-on read)
   let dev = null, sum = null, busy = false;
+  const openG = new Set();               // lamps whose genie list is open: kept open when the table is read again
   const msg = (t, cls = "") => { $("lampMsg").textContent = t; $("lampMsg").className = "note " + cls; };
   const cell = (tr, t, cls = "") => { const td = document.createElement("td"); td.textContent = t; if (cls) td.className = cls; tr.append(td); return td; };
   function ask(text) {
@@ -121,13 +147,46 @@ const DN2Lamps = (() => {
     if (r.state === 9) return "another lamp with the same id is earlier in the order";
     return "";
   }
-  function row(r, why_) {
+  async function genieList(i) {        // every genie of lamp I, 8 a reply
+    const all = [];
+    for (let g0 = 0; ; g0 += 8) {
+      const g = L.genies((await link().call(C.STATUS, [3, i, g0])).payload);
+      all.push(...g.list);
+      if (!g.list.length || g0 + 8 >= g.total) return all;
+    }
+  }
+  async function toggle(i, r, tr) {
+    const open = tr.nextElementSibling && tr.nextElementSibling.dataset.genies === String(r.k);
+    if (open) { tr.nextElementSibling.remove(); openG.delete(r.k); return; }
+    openG.add(r.k);
+    const w = document.createElement("tr"); w.dataset.genies = String(r.k);
+    const c = cell(w, "Reading its genies…", "genies"); c.colSpan = 7; tr.after(w);
+    try {
+      const gs = await genieList(i), ul = document.createElement("ul");
+      for (const g of gs) {
+        const li = document.createElement("li");
+        li.append(`${g.name || `entry ${g.entry}`} `);
+        const k = document.createElement("span"); k.className = "gk"; k.textContent = `${g.kind} · `; li.append(k);
+        const s = document.createElement("span"); s.className = g.state === 0 ? "st-ok" : "st-bad"; s.textContent = g.stateText; li.append(s);
+        if (g.state === 0 && g.pool) { const q = document.createElement("span"); q.className = g.pool === "POOL FULL" ? "st-bad" : "gk"; q.textContent = ` · ${g.pool}`; li.append(q); }
+        ul.append(li);
+      }
+      c.replaceChildren(gs.length ? ul : "No genie listed.");
+    } catch (e) {
+      c.textContent = /refused|unknown command|args|argument/i.test(String(e.message || e)) ? "This firmware does not list a lamp's genies (Wishes 2.0 does)." : `Reading its genies failed: ${e.message || e}`;
+    }
+  }
+  function row(r, why_, i) {
     const tr = document.createElement("tr");
     cell(tr, String(r.k), "num mono");
     cell(tr, r.name || r.id).title = `id ${r.id}, ${r.bytes.toLocaleString("en")} bytes`;
     cell(tr, r.version, "mono");
     cell(tr, L.stateText(r.state), r.state <= 1 ? "st-ok" : "st-bad");
-    cell(tr, r.state <= 1 ? `${r.in} of ${r.genies}` : "", "num");
+    const gc = cell(tr, "", "num");
+    if (r.state <= 1) {
+      const gb = document.createElement("button"); gb.className = "gn"; gb.dataset.k = String(r.k); gb.textContent = `${r.in} of ${r.genies}`;
+      gb.title = "Show its genies"; gb.onclick = () => toggle(i, r, tr); gc.append(gb);
+    }
     const td = cell(tr, "", "num"), inp = document.createElement("input");
     inp.type = "number"; inp.min = "0"; inp.value = String(r.order); inp.setAttribute("aria-label", `order of ${r.name || r.id}`);
     inp.onchange = () => order(r, inp);
@@ -152,9 +211,10 @@ const DN2Lamps = (() => {
       const rows = [];
       for (let i = 0; i < sum.lamps; i++) {
         const r = L.record((await l.call(C.STATUS, [1, i])).payload);
-        rows.push(...row(r, await why(r, i)));
+        rows.push(...row(r, await why(r, i), i));
       }
       $("lampRows").replaceChildren(...rows);
+      for (const t of [...$("lampRows").querySelectorAll("button.gn")]) if (openG.has(Number(t.dataset.k))) t.click();
       if (!rows.length) { const tr = document.createElement("tr"); cell(tr, "No lamp was read at the last power-on.", "why").colSpan = 7; $("lampRows").append(tr); }
       const fresh = sum.now - sum.lamps;
       $("lampNew").textContent = sent.length ? `Sent since the power-on: ${sent.map((s) => `${s.name} (entry ${s.k})`).join(", ")}. Restart the Digitone II to use them.`

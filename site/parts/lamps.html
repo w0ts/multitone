@@ -1,0 +1,211 @@
+<!-- The manager's Lamps tab (Wishes 2.0 lamps: Wishes' sample link, 7D 01, its commands 84 LAMPS STATUS, 85 LAMP ORDER,
+     and the +Drive library's 18 / 19 / 20 BEGIN / WRITE / END with the lamp format 0x4C, and 22 DELETE): its style and its
+     part, which scripts/make_page.py fills into site/manager.html (include:lamps). Multitone's own source: edit it here.
+     The commands and the lamp file are Wishes' (dn2-wishes docs/design/dsp-load/plugins.md 3.2 and 4; tools/dn2lamps.py
+     is the same client on the command line). It uses the Samples part's link (window.WishesLink) and never opens a port.
+     The tab shows only while the running firmware answers LAMPS STATUS (multitone-manager.js). -->
+<style>
+#lampsPart .lamptbl td, #lampsPart .lamptbl th { white-space: nowrap; }
+#lampsPart .lamptbl td.why { white-space: normal; color: var(--dim); }
+#lampsPart .lamptbl input[type=number] { width: 4.5em; min-height: 26px; padding: 2px 6px; font-family: var(--font-mono); }
+#lampsPart .lamptbl .mono, #lampsPart .lampsum .mono { font-family: var(--font-mono); }
+#lampsPart .st-ok { color: var(--accent-text); } #lampsPart .st-bad { color: var(--err); }
+#lampsPart .lampsum { margin: 0 0 var(--sp-2); }
+</style>
+<!-- shared:lamps -->
+  <div id="lampsHold" hidden>
+  <section id="lampsPart">
+    <div class="row">
+      <b>Lamps on the Digitone II</b><span class="spacer"></span>
+      <button class="quiet" id="lampAddBtn">Add a lamp file…</button>
+      <button class="quiet" id="lampReadBtn">Read again</button>
+      <input id="lampFileIn" type="file" accept=".lamp" multiple hidden>
+    </div>
+    <p id="lampSum" class="note lampsum"></p>
+    <table class="lamptbl">
+      <thead><tr><th class="num">Entry</th><th>Name</th><th>Version</th><th>State</th><th class="num">Genies in</th><th class="num">Order</th><th></th></tr></thead>
+      <tbody id="lampRows"></tbody>
+    </table>
+    <p id="lampNew" class="note"></p>
+    <p id="lampMsg" class="note"></p>
+    <p class="note">A lamp is read at power-on: a lamp added, deleted or moved in the order takes effect when the Digitone II
+      is restarted. When two lamps want the same machine or place, the one earlier in the order gets it.</p>
+  </section>
+  </div>
+<script id="lampsCore">
+/* Lamp files and LAMPS STATUS replies, as dn2-wishes' dnfw.waverider.lamp and csrc/sampler/lamps.c define them (all
+ * little-endian). Kept free of the page so a check can run it alone. */
+const DN2Lamps = (() => {
+  const C = { STATUS: 84, ORDER: 85, BEGIN: 18, WRITE: 19, END: 20, DELETE: 22, FMT: 0x4C, MAGIC: 0x504D4C57,
+    HDR: 64, FILE_MAX: 0x10000 };
+  const STATE = ["accepted", "accepted, some genies refused", "the +Drive refused the read", "not a lamp file",
+    "a CRC failed", "built for another base", "too large", "a lib it needs is missing", "not read",
+    "a lamp with this id is in already"];
+  const CRC = (() => { const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+    return t; })();
+  function crc32(b) { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+  const u16 = (p, o) => p[o] | p[o + 1] << 8;
+  const u32 = (p, o) => (p[o] | p[o + 1] << 8 | p[o + 2] << 16 | p[o + 3] << 24) >>> 0;
+  const text = (p, o, n) => { let s = ""; for (let i = 0; i < n && p[o + i]; i++) s += String.fromCharCode(p[o + i]); return s; };
+  const hex = (v) => "0x" + (v >>> 0).toString(16).padStart(8, "0");
+  /** a lamp file's bytes -> {id, name, version, key, genies} or {bad: why}: the checks the Digitone II makes first */
+  function read(b) {
+    if (b.length > C.FILE_MAX) return { bad: `too large (${b.length} bytes, ${C.FILE_MAX} at most)` };
+    if (b.length < C.HDR || u32(b, 0) !== C.MAGIC || u16(b, 4) !== 1 || u16(b, 6) !== C.HDR) return { bad: "not a lamp file" };
+    if (u32(b, 44) !== b.length) return { bad: `cut short or padded (the header says ${u32(b, 44)} bytes, the file has ${b.length})` };
+    if (crc32(b.subarray(0, 52)) !== u32(b, 52)) return { bad: "the header's CRC failed" };
+    if (crc32(b.subarray(C.HDR)) !== u32(b, 48)) return { bad: "the body's CRC failed" };
+    return { id: text(b, 8, 8), version: `${u16(b, 16)}.${u16(b, 18)}`, name: text(b, 20, 12), key: u32(b, 36),
+      libs: b[33], entries: u16(b, 34) };
+  }
+  /** LAMPS STATUS op 0 -> the summary */
+  function summary(p) {
+    const s = { key: u32(p, 0), lamps: p[8], units: p[9], lib: u32(p, 10), format: p.length > 14 ? p[14] : 1,
+      now: p.length > 15 ? p[15] : p[8], abi: null };
+    if (s.format >= 2 && p.length >= 20) { const v = u32(p, 16); s.abi = `${v >>> 16}.${v & 0xFFFF}`; }
+    return s;
+  }
+  /** LAMPS STATUS op 1 I -> lamp I's record */
+  function record(p) {
+    return { k: u16(p, 0), state: p[2], genies: p[3], in: p[4], libs: p[5], version: `${u16(p, 6)}.${u16(p, 8)}`,
+      order: u32(p, 12), id: text(p, 16, 8), name: text(p, 24, 12), key: u32(p, 36), bytes: u32(p, 40), mask: u32(p, 44) };
+  }
+  /** LAMPS STATUS op 2 I -> its libs: [{name, major, minor, missing}] */
+  function libs(p) {
+    const out = [];
+    for (let j = 0; j < p[0]; j++) { const o = 1 + 13 * j; out.push({ name: text(p, o, 8), major: u16(p, o + 8), minor: u16(p, o + 10), missing: p[o + 12] === 1 }); }
+    return out;
+  }
+  function stateText(s) { return STATE[s] || `state ${s}`; }
+  const le16 = (v) => [v & 255, (v >>> 8) & 255];
+  const le32 = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
+  /** BEGIN's payload for a lamp: its bytes as the length, the lamp format, folder 0, rate 0, the name */
+  function begin(n, name) {
+    const nm = [...String(name).toUpperCase().slice(0, 35)].map((ch) => { const c = ch.charCodeAt(0); return c >= 32 && c < 127 ? c : 63; });
+    return [...le32(n), C.FMT, 0, ...le32(0), ...nm];
+  }
+  function adler(b) { let a = 1, h = 0; for (let i = 0; i < b.length; i++) { a = (a + b[i]) % 65521; h = (h + a) % 65521; } return ((h << 16) | a) >>> 0; }
+  return { C, read, summary, record, libs, stateText, begin, adler, crc32, hex, le16, le32 };
+})();
+</script>
+<script id="lampsPage">
+(() => {
+  const L = DN2Lamps, C = L.C, $ = (id) => document.getElementById(id);
+  const link = () => window.WishesLink;
+  const sent = [];                       // lamps sent since the power-on (STATUS lists only what the power-on read)
+  let dev = null, sum = null, busy = false;
+  const msg = (t, cls = "") => { $("lampMsg").textContent = t; $("lampMsg").className = "note " + cls; };
+  const cell = (tr, t, cls = "") => { const td = document.createElement("td"); td.textContent = t; if (cls) td.className = cls; tr.append(td); return td; };
+  function ask(text) {
+    const d = document.getElementById("mgrDlg");
+    if (!d || !d.showModal) return Promise.resolve(window.confirm(text));
+    document.getElementById("mgrDlgBody").textContent = text;
+    return new Promise((res) => { d.addEventListener("close", () => res(d.returnValue === "yes"), { once: true }); d.showModal(); });
+  }
+  function shown(ok) {                   // the tab, through multitone-manager.js
+    document.dispatchEvent(new CustomEvent("lamps-status", { detail: { ok } }));
+  }
+  async function why(r, i) {
+    if (r.state === 1) {
+      const bits = []; for (let j = 0; j < 32; j++) if (r.mask & (1 << j)) bits.push(j + 1);
+      return `entries ${bits.join(", ")} refused: their machine or place is taken, or they do not fit`;
+    }
+    if (r.state === 5) return `built for base ${L.hex(r.key)}; this base is ${L.hex(sum.key)}`;
+    if (r.state === 7) {
+      try {
+        const ls = L.libs((await link().call(C.STATUS, [2, i])).payload);
+        return ls.map((x) => `needs lib ${x.name} ${x.major}.${x.minor}${x.missing ? ": missing" : ""}`).join("; ");
+      } catch (e) { return String(e.message || e); }
+    }
+    if (r.state === 9) return "another lamp with the same id is earlier in the order";
+    return "";
+  }
+  function row(r, why_) {
+    const tr = document.createElement("tr");
+    cell(tr, String(r.k), "num mono");
+    cell(tr, r.name || r.id).title = `id ${r.id}, ${r.bytes.toLocaleString("en")} bytes`;
+    cell(tr, r.version, "mono");
+    cell(tr, L.stateText(r.state), r.state <= 1 ? "st-ok" : "st-bad");
+    cell(tr, r.state <= 1 ? `${r.in} of ${r.genies}` : "", "num");
+    const td = cell(tr, "", "num"), inp = document.createElement("input");
+    inp.type = "number"; inp.min = "0"; inp.value = String(r.order); inp.setAttribute("aria-label", `order of ${r.name || r.id}`);
+    inp.onchange = () => order(r, inp);
+    td.append(inp);
+    const act = cell(tr, "", "acts"), del = document.createElement("button");
+    del.className = "quiet"; del.textContent = "Delete"; del.onclick = () => remove(r.k, r.name || r.id);
+    act.append(del);
+    if (why_) { const w = document.createElement("tr"); const c = cell(w, why_, "why"); c.colSpan = 7; return [tr, w]; }
+    return [tr];
+  }
+  async function read() {
+    const l = link();
+    if (!l || !l.dev || busy) return;
+    busy = true;
+    try {
+      sum = L.summary((await l.call(C.STATUS, [0])).payload);
+      shown(true);
+      $("lampSum").innerHTML = "";
+      const parts = [["Base key ", L.hex(sum.key)], ...(sum.abi ? [[" · lamp ABI ", sum.abi]] : []),
+        [` · at power-on: ${sum.lamps} lamp${sum.lamps === 1 ? "" : "s"}, ${sum.units} DSP unit${sum.units === 1 ? "" : "s"} in, a ${sum.lib.toLocaleString("en")} B library sent`, null]];
+      for (const [t, v] of parts) { $("lampSum").append(t); if (v) { const s = document.createElement("span"); s.className = "mono"; s.textContent = v; $("lampSum").append(s); } }
+      const rows = [];
+      for (let i = 0; i < sum.lamps; i++) {
+        const r = L.record((await l.call(C.STATUS, [1, i])).payload);
+        rows.push(...row(r, await why(r, i)));
+      }
+      $("lampRows").replaceChildren(...rows);
+      if (!rows.length) { const tr = document.createElement("tr"); cell(tr, "No lamp was read at the last power-on.", "why").colSpan = 7; $("lampRows").append(tr); }
+      const fresh = sum.now - sum.lamps;
+      $("lampNew").textContent = sent.length ? `Sent since the power-on: ${sent.map((s) => `${s.name} (entry ${s.k})`).join(", ")}. Restart the Digitone II to use them.`
+        : fresh > 0 ? `${fresh} lamp entr${fresh === 1 ? "y" : "ies"} added since the power-on: restart the Digitone II to use ${fresh === 1 ? "it" : "them"}.` : "";
+    } catch (e) {
+      if (/unknown command/.test(String(e.message || e))) { shown(false); sum = null; }
+      else msg(`Reading the lamps failed: ${e.message || e}`, "bad");
+    } finally { busy = false; }
+  }
+  async function order(r, inp) {
+    const v = Math.max(0, Math.floor(Number(inp.value) || 0));
+    try { await link().call(C.ORDER, [...L.le16(r.k), ...L.le32(v)]); msg(`${r.name || r.id}: order ${v}, used at the next power-on.`); }
+    catch (e) { msg(`The order of ${r.name || r.id} was not set: ${e.message || e}`, "bad"); inp.value = String(r.order); }
+  }
+  async function remove(k, name) {
+    if (!(await ask(`Delete the lamp ${name} (entry ${k}) from the +Drive? Its genies go at the next power-on.`))) return;
+    try {
+      await link().call(C.DELETE, L.le16(k));
+      const s = sent.findIndex((x) => x.k === k); if (s >= 0) sent.splice(s, 1);
+      msg(`${name}: deleted from the +Drive (gone at the next power-on).`);
+    } catch (e) { msg(`${name} was not deleted: ${e.message || e}`, "bad"); }
+    await read();
+  }
+  async function install(file) {
+    const b = new Uint8Array(await file.arrayBuffer()), h = L.read(b), name = file.name.replace(/\.lamp$/i, "");
+    if (h.bad) return msg(`${file.name}: not sent, ${h.bad}.`, "bad");
+    if (sum && h.key !== sum.key) return msg(`${file.name}: not sent, it is built for base ${L.hex(h.key)} and this base is ${L.hex(sum.key)}: the Digitone II would refuse it.`, "bad");
+    const l = link();
+    await l.transfer(async () => {
+      const r = (await l.call(C.BEGIN, L.begin(b.length, name), 10000)).payload;
+      const k = r[0] | r[1] << 8 | r[2] << 16 | (r[3] << 24 >>> 0);
+      for (let o = 0; o < b.length; o += 512) await l.call(C.WRITE, [...L.le32(o), ...b.subarray(o, Math.min(o + 512, b.length))], 5000, 1);
+      await l.call(C.END, L.le32(L.adler(b)), 20000, 1);
+      sent.push({ k, name: h.name || name });
+      msg(`${file.name}: in the +Drive library (entry ${k}), used at the next power-on.`);
+    });
+  }
+  $("lampAddBtn").onclick = () => $("lampFileIn").click();
+  $("lampFileIn").onchange = async (e) => {
+    const files = [...e.target.files]; e.target.value = "";
+    for (const f of files) {
+      try { await install(f); } catch (err) { msg(`${f.name}: sending failed: ${err.message || err}`, "bad"); break; }
+    }
+    await read();
+  };
+  $("lampReadBtn").onclick = () => read();
+  // a new connection (the Samples part's link gives a new dev): read LAMPS STATUS, which also tells whether the tab shows
+  const watch = () => { const l = link(); const d = l && l.dev; if (d && d !== dev) { dev = d; read(); } else if (!d && dev) { dev = null; shown(false); } };
+  setInterval(watch, 1000);
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", watch); else watch();
+  document.addEventListener("manager-tab", (e) => { if (e.detail === "lamps") read(); });
+})();
+</script>
+<!-- /shared:lamps -->

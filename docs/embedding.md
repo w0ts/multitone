@@ -65,6 +65,8 @@ the right end. The tabs switch in this plain script, before and without `manager
 | `base` | this script's folder | where `manager/` is served |
 | `flags.firmware` | `true` | `false` hides the Firmwares tab (a host before Multitone is released) |
 | `samples` | none | the host's sample import element, moved into the Samples tab; none: no Samples tab |
+| `lamps` | the page's `#lampsHold` | Wishes 2.0 lamps (`site/parts/lamps.html`): moved into the Lamps tab (needs `samples`: it uses its link); `null`: no Lamps tab. The tab shows only while the running firmware answers LAMPS STATUS (Wishes' command 84), never on stock or another member |
+| `lampsShown` | false | true: the Lamps tab shows without waiting for LAMPS STATUS |
 | `help` | none | the host's notes element, behind the (?) beside the tabs, in a popover |
 | `link` | `() => window.WishesLink` | the host's sample link `{call, dev, midi, inName}` (Wishes' page) |
 | `firmware` | `{}` | the Firmwares tab's flasher options: `stage1(sha)`, `verify(bytes, sha)`, `known(sha)` |

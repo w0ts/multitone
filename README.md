@@ -37,6 +37,7 @@ and tested in the emulator gates: stamps, checks and questions in Wishes and sta
 | `kit/` | the firmware kit: Multitone's shared C (stage 1, the guest receiver, the shared data rule, the test channel) in one copy, which Wishes and the member ports reference through a submodule (`kit/README.md`: the files, the build switches) |
 | `site/multitone-fw.js` | the firmware receiver's panel and protocol (the manager's Firmwares tab, the flasher's target (b)) |
 | `site/parts/samples.html` | the manager's Samples tab (Wishes' sample link), filled into `site/manager.html` by `scripts/make_page.py` |
+| `site/parts/lamps.html` | the manager's Lamps tab (Wishes 2.0 lamps: LAMPS STATUS, LAMP ORDER, install and delete over Wishes' sample link), filled in the same way; shown only while the firmware answers LAMPS STATUS |
 | `docs/protocol-7d03.md` | the 7D 03 protocol (frames, commands, slot formats v1 and v2) |
 | `docs/embedding.md` | how a site (Multitone's, Wishes') embeds the manager and the flasher |
 | `third_party/DNX` | DNX (NoiseAndMatter, AGPL-3.0), a submodule; `scripts/build_dnx.sh` compiles it for the manager |

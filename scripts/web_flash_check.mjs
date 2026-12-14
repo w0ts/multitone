@@ -214,6 +214,13 @@ function rules() {
   const boot = Uint8Array.from([1, 2, 3, 4]);
   let s = W.stage1FromImage(image(area([["BOOT", boot], ["CODE", code(0x47F00000, 0x4D544B54)]])));
   check("stage 1: the 'MTKT' kernel CODE chunk at 0x47F00000, alone: a stage 1, its build id read", s.ok && s.buildId === 0x12345678, JSON.stringify(s));
+  // stage 1 1.1.0 (4ee36c57): the services table, the kernel and the debug channel, in that order
+  s = W.stage1FromImage(image(area([["CODE", code(0x47EF0000, 0x4D545356)], ["CODE", code(0x47F00000, 0x4D544B54)], ["CODE", code(0x46A40000, 0x4D544442)]])));
+  check("stage 1: 'MTSV' services + 'MTKT' kernel + 'MTDB' debug channel (stage 1 1.1.0's shape): a stage 1", s.ok && s.buildId === 0x12345678, JSON.stringify(s));
+  s = W.stage1FromImage(image(area([["CODE", code(0x47EF0000, 0x4D545356)], ["CODE", code(0x47EF0000, 0x4D545356)], ["CODE", code(0x47F00000, 0x4D544B54)]])));
+  check("stage 1: two services chunks: refused", !s.ok && /alone/.test(s.why), s.why);
+  s = W.stage1FromImage(image(area([["CODE", code(0x47EF0000, 0x11111111)], ["CODE", code(0x47F00000, 0x4D544B54)]])));
+  check("stage 1: code at 0x47EF0000 that is not 'MTSV': refused", !s.ok && /alone/.test(s.why), s.why);
   s = W.stage1FromImage(image(area([["CODE", code(0x47F00000, 0x4D544B54)], ["CODE", code(0x46A00000, 0x11111111)]])));
   check("stage 1: the kernel and another CODE chunk: refused", !s.ok && /alone/.test(s.why), s.why);
   s = W.stage1FromImage(image(area([["BOOT", boot], ["CODE", code(0x46A00000, 0x4E714E71)]])));

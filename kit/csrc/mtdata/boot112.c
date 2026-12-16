@@ -17,13 +17,21 @@
  *   0x40040282  stock's slot write 0x40040190's exit (`lea 52(%sp),%sp ; rts`) -> jmp mt112_slot_tail: the slot's
  *               stamp after a write that succeeded, the result returned as stock's.
  *
- * The question (the User's decision 2, 2026-11-25), on stock's own ConfirmWindow (0x40112d0e, as SAFE MODE's
- * question.c), over MainScreenView:  "MADE WITH <NAME> <M.m>" / "NEW PROJECT? NO: LOAD"; when the held project's
- * header says it has unsaved changes (its byte 0x3E, boot.c mt_ws_unsaved; the User, 2026-11-26):
- * "<NAME> <M.m>: UNSAVED" / "NEW LOSES IT. NO:LOAD". YES and NO do the same in both.
- *   YES  NEW: the hold released, stock's empty project stays and is the working project from now on;
- *   NO   LOAD: the window closes, the hold stays; the user opens stock's own PROJECT menu, and stock's LOAD PROJECT
- *        (or NEW PROJECT) releases it the moment it succeeds (the build's mt112_switched() count moves).
+ * The question (the User's decision 2, 2026-11-25; a list since 2026-12-16, the User: "the popup is confusing. could we
+ * have a popup, with two options, and select up down and yes?"), on stock's own MultiChoiceWindow (0x40118492, the
+ * window SYSEX SEND's "SELECT INTERFACE" uses, 0x400a412a) in its vertical form, over MainScreenView:
+ *     "<NAME> <M.m> LEFT AN" / "UNSAVED PROJECT"   (the held project's header says it has unsaved changes: its byte
+ *                                                   0x3E, boot.c mt_ws_unsaved; the User, 2026-11-26)
+ *     "<NAME> <M.m> PROJECT"                       (saved)
+ *     LOAD A PROJECT          the first row, lit when the window opens
+ *     START NEW (DROPS IT)
+ * UP / DOWN move the lit row (stock's own), YES takes it:
+ *   LOAD A PROJECT  (mt112_asked 3) the window closes, the hold stays; the user opens stock's own PROJECT menu, and
+ *        stock's LOAD PROJECT (or NEW PROJECT) releases it the moment it succeeds (the build's mt112_switched() count);
+ *   START NEW       (mt112_asked 2) the hold released, stock's empty project stays and is the working project from now.
+ * NO does nothing: the window's vtable is a copy of stock's with its key entry ours (mt112_q_key), which drops NO
+ * and hands every other key to stock's; stock's NO would close it with no answer. The question stays until a row is
+ * taken. (Until 2026-12-16 stock's ConfirmWindow, 0x40112d0e: YES = NEW, NO = LOAD, found confusing.)
  * (Opening stock's LOAD list from here, ProjectMenuView's action 0x401ab704 with MainScreenView as its parent, hung
  * the UI task in the emulator, 2026-11-26: its parent must be the PROJECT menu; so the user opens it.)
  * "Save the projects before, if possible": at power-on the other firmware's working project cannot be opened here,
@@ -58,12 +66,19 @@ typedef mt_u8 u8;
 #define Q_STR        ((void (*)(void *, const char *, void *))0x401CEAB8u)
 #define Q_STR_FREE   ((void (*)(void *))0x401CD008u)
 #define Q_FN_FREE    ((void (*)(void *))0x40188366u)
-#define Q_WINDOW     ((void (*)(void *, void *, void *, void *, int))0x40112D0Eu)
+#define Q_LIST       ((void (*)(void *, void *, void *, void *, int))0x40118492u)   /* MultiChoiceWindow(this, &rows,
+                                                                    &title, &fn, vertical): rows a vector<string> */
+#define Q_ROWS_FREE  ((void (*)(void *))0x4018DF60u)    /* ~vector<string> */
+#define Q_KEY        ((u32 (*)(void *, const u32 *))0x401187B8u)   /* MultiChoiceWindow's keys (its vtable slot 2) */
 #define Q_OPEN       ((void (*)(void *, void *, int))0x4011CB9Eu)
 #define Q_COUNT_FREE ((void (*)(void *))0x401883ACu)
 #define Q_MAIN_VIEW  0x44648980u
-#define Q_BLOCK_VT   0x401DD7E4u
-#define Q_BYTES      0x8Cu
+#define Q_BLOCK_VT   0x401EDBA4u        /* make_shared's block for MultiChoiceWindow (0x400a4128) */
+#define Q_BYTES      0xE8u              /* the block (16 B) and the window (0xd8 B), as 0x400a40f2 allocates */
+#define Q_VT_FROM    0x40206DECu        /* its vtable's offset-to-top and typeinfo, then 18 slots (0x40206df4..) */
+#define Q_VT_WORDS   20u
+#define Q_VT_KEY     4u                 /* slot 2 (the keys) in the copy */
+#define Q_CODE_NO    12u                /* a key item's code at +12 (0x401162f8): NO 12 (0x401187b8's switch) */
 
 #define D_ __attribute__((section(".data")))
 volatile u32 mt112_armed D_ = 0;
@@ -78,6 +93,9 @@ volatile u32 mt112_next_held D_ = 0;  /* 0x4002f170's call, held back */
 volatile u32 mt112_loads D_ = 0;      /* releases by stock's own LOAD / NEW (after NO) */
 volatile u32 mt112_ws_writes D_ = 0, mt112_slot_writes D_ = 0, mt112_fails D_ = 0;
 volatile u32 mt112_ws_last D_ = 0;    /* the bank and CRC of the working stamp written last (0: none) */
+u32 mt112_q_vt[Q_VT_WORDS] D_;        /* the question's vtable: stock's MultiChoiceWindow's, the key entry ours; the
+                                         window points at mt112_q_vt + 2 (the checks and Wishes' rec.c know it so) */
+volatile u32 mt112_q_nos D_ = 0;      /* NO presses dropped while the question was up (the checks read it) */
 static volatile u32 ws_crc D_ = 0, ws_at D_ = 0, pending D_ = 0, switched0 D_ = 0, switched_seen D_ = 0;
 static u8 last[MT_ID_BODY] D_;
 static u8 ws_keep[MT_WS_HALF] D_;     /* the stamp of the bank current at power-on, carried by every claim (boot.c) */
@@ -201,11 +219,23 @@ static int ram_ok(u32 a)
     return a >= 0x40000000u && a < 0x48000000u && !(a & 3u);
 }
 
-static void answer(void *functor, u32 yes)          /* the std::function's invoker: the work is done in the poll */
+static void answer(void *functor, u32 row)          /* the std::function<void(int)>'s invoker: the row taken (by
+                                                       value, as 0x4019d452 calls it); the work is done in the poll */
 {
     (void)functor;
-    mt112_asked = (yes & 0xFFu) ? 2u : 3u;
+    mt112_asked = row == 1u ? 2u : 3u;              /* START NEW : LOAD A PROJECT */
     pending = 1;
+}
+
+/* the window's keys (its vtable slot 2): NO dropped (the question stays until a row is taken), every other key
+ * stock's: UP / DOWN move the lit row, YES answers with it and closes the window, the rest is taken and dropped */
+u32 mt112_q_key(void *view, const u32 *item)
+{
+    if (item[3] == Q_CODE_NO) {
+        mt112_q_nos++;
+        return 1;
+    }
+    return Q_KEY(view, item);
 }
 
 static int manage(u32 *dest, const u32 *src, int op)
@@ -236,42 +266,47 @@ static u32 put_num(char *s, u32 n, u32 v)
     return n;
 }
 
-/* the window's first line, at most 21 characters (stock's line): "MADE WITH <NAME> <major>.<minor>", or, when the
- * held project has unsaved changes, "<NAME> <major>.<minor>: UNSAVED" (the name cut to fit) */
+/* the window's title, each line at most 21 characters (stock's line): "<NAME> <major>.<minor> PROJECT", or, when the
+ * held project has unsaved changes, "<NAME> <major>.<minor> LEFT AN" and "UNSAVED PROJECT" on a second line (stock's
+ * window breaks its title at '\n', 0x4015165c); the name cut to fit */
 static void title_of(char *s, u32 unsaved)
 {
-    static const char head[] = "MADE WITH ", tail[] = ": UNSAVED";
+    static const char saved[] = " PROJECT", left[] = " LEFT AN\nUNSAVED PROJECT";
+    const char *tail = unsaved ? left : saved;
     char v[8];
     u32 n = 0, k, vlen = put_num(v, 0, last[4]) + 1u + put_num(v, 0, last[5]);
-    u32 room = unsaved ? 21u - 9u - 1u - vlen : 20u - vlen;  /* where the name stops: the whole line is 21 */
+    u32 room = 21u - 8u - 1u - vlen;                    /* where the name stops: " LEFT AN" and " PROJECT" are 8 */
 
-    for (k = 0; !unsaved && head[k]; k++)
-        s[n++] = head[k];
     for (k = 0; k < 16u && last[24u + k] && n < room; k++)
         s[n++] = upper(last[24u + k]);
     s[n++] = ' ';
     n = put_num(s, n, last[4]);
     s[n++] = '.';
     n = put_num(s, n, last[5]);
-    for (k = 0; unsaved && tail[k]; k++)
+    for (k = 0; tail[k]; k++)
         s[n++] = tail[k];
-    s[n > 21u ? 21u : n] = 0;
+    s[n] = 0;
 }
 
 static void ask(void *screen)
 {
     u32 main_view = *(volatile u32 *)Q_MAIN_VIEW;
-    char title[24];
+    char title[48];
     char alloc = 0;
-    u32 s_title = 0, s_line = 0, fn[4], sp[2], *blk;
+    u32 s_title = 0, rows[3], fn[4], sp[2], *blk, *row, k;
 
     if (!ram_ok(main_view) || *(volatile u32 *)(main_view + 44u) != (u32)screen)
         return;                                          /* not up yet: the next pass tries again */
+    row = (u32 *)Q_NEW(8u);                              /* the rows: a vector<string> of two (0x400a40a0) */
     blk = (u32 *)Q_NEW(Q_BYTES);
-    if (!ram_ok((u32)blk)) {
+    if (!ram_ok((u32)row) || !ram_ok((u32)blk)) {
         mt112_asked = 4;
         return;
     }
+    Q_STR(&row[0], "LOAD A PROJECT", &alloc);
+    Q_STR(&row[1], "START NEW (DROPS IT)", &alloc);
+    rows[0] = (u32)row;
+    rows[1] = rows[2] = (u32)(row + 2);
     blk[0] = Q_BLOCK_VT;
     blk[1] = 1;
     blk[2] = 1;
@@ -282,11 +317,14 @@ static void ask(void *screen)
     fn[3] = (u32)answer;
     title_of(title, mt112_unsaved);
     Q_STR(&s_title, title, &alloc);
-    Q_STR(&s_line, mt112_unsaved ? "NEW LOSES IT. NO:LOAD" : "NEW PROJECT? NO: LOAD", &alloc);
-    Q_WINDOW(blk + 4, &s_title, &s_line, fn, 0);
-    Q_STR_FREE(&s_line);
+    Q_LIST(blk + 4, rows, &s_title, fn, 1);              /* (it copies the rows and the title) */
+    Q_ROWS_FREE(rows);
     Q_STR_FREE(&s_title);
     Q_FN_FREE(fn);
+    for (k = 0; k < Q_VT_WORDS; k++)                     /* stock's vtable, the keys ours */
+        mt112_q_vt[k] = ((const u32 *)Q_VT_FROM)[k];
+    mt112_q_vt[Q_VT_KEY] = (u32)mt112_q_key;
+    blk[4] = (u32)(mt112_q_vt + 2);
     sp[0] = (u32)blk + 16u;
     sp[1] = (u32)blk;
     mt112_asked = 1;
@@ -299,8 +337,8 @@ int mt112_poll(void *screen)
     if (pending) {
         pending = 0;
         if (mt112_asked == 2u)
-            release();                                  /* YES: NEW */
-        return 1;                                       /* (NO: held until stock's own LOAD or NEW succeeds) */
+            release();                                  /* START NEW */
+        return 1;                                       /* (LOAD A PROJECT: held until stock's own LOAD or NEW) */
     }
     if (mt112_armed) {
         u32 now = mt112_switched();

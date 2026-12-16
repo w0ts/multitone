@@ -61,7 +61,7 @@
 #define KIT_SOUNDS  (KITS * TRACKS)
 #define OTHERS      128u                                  /* any other live sound (the pool, a clipboard): a ring */
 
-#define Q_CLASS      0x4020671Cu                         /* ConfirmWindow's vtable */
+#define Q_CLASS      (S1T_QVT + 8u)                      /* the question's vtable (boot112.c mt112_q_vt + 2) */
 #define Q_CLOSE      ((void (*)(u32))0x4011CB3Eu)        /* View::close: +48 = 1, the screen told; it drops the view */
 #define Q_CLOSING    48u
 #define LIST_WALK    32u
@@ -217,10 +217,10 @@ static int ram_ok(u32 a)
     return a >= 0x40000000u && a < 0x48000000u && !(a & 3u);
 }
 
-/* the last ConfirmWindow on SCREEN's list still its top view -> 1. Anything after it (stock draws views in list order:
+/* the last question window (its vtable boot112.c's copy) on SCREEN's list still its top view -> 1. Anything after it (stock draws views in list order:
  * that view would be drawn over the window; 2026-12-04, the DN2's broken picture) -> the window closed (stock's
  * View::close: no answer; the screen drops it and draws again) and 0: s1quest.c asks again once the page is quiet.
- * No ConfirmWindow on the list -> 1, nothing to do. */
+ * No question window on the list -> 1, nothing to do. */
 static int keep_top(void *screen)
 {
     u32 s = (u32)screen, end = s + 20u, n = *(volatile u32 *)end, v = 0, w = 0, k;

@@ -41,6 +41,9 @@ void mt112_slot_written(mt_u32 slot, mt_u32 ok);    /* after stock's slot write 
 extern volatile mt_u32 mt112_armed;     /* 1: the working project is held (stock's power-off write skipped) */
 extern volatile mt_u32 mt112_state;     /* boot112.c's MT112_* */
 extern volatile mt_u32 mt112_unsaved;   /* 1: the held project had unsaved changes (its header's byte) */
-extern volatile mt_u32 mt112_asked;     /* 0 not, 1 open, 2 YES (NEW), 3 NO (LOAD: held until it), 4 could not ask */
+extern mt_u32 mt112_q_vt[];             /* the question's vtable (stock MultiChoiceWindow's, its keys ours): its
+                                           window's class is mt112_q_vt + 2 */
+extern volatile mt_u32 mt112_q_nos;     /* NO presses dropped while the question was up */
+extern volatile mt_u32 mt112_asked;     /* 0 not, 1 open, 2 START NEW, 3 LOAD A PROJECT (held until stock loads), 4 could not ask */
 
 #endif

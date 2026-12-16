@@ -20,9 +20,9 @@
  * The question (the User's decision 2, 2026-11-25; a list since 2026-12-16, the User: "the popup is confusing. could we
  * have a popup, with two options, and select up down and yes?"), on stock's own MultiChoiceWindow (0x40118492, the
  * window SYSEX SEND's "SELECT INTERFACE" uses, 0x400a412a) in its vertical form, over MainScreenView:
- *     "<NAME> <M.m> LEFT AN" / "UNSAVED PROJECT"   (the held project's header says it has unsaved changes: its byte
+ *     "<NAME> <M.m> LEFT AN" / "UNSAVED PROJECT:"  (the held project's header says it has unsaved changes: its byte
  *                                                   0x3E, boot.c mt_ws_unsaved; the User, 2026-11-26)
- *     "<NAME> <M.m> PROJECT"                       (saved)
+ *     "<NAME> <M.m> PROJECT:"                      (saved; the lines closer than stock's 13 px: tighten)
  *     LOAD A PROJECT          the first row, lit when the window opens
  *     START NEW (DROPS IT)
  * UP / DOWN move the lit row (stock's own), YES takes it:
@@ -266,16 +266,16 @@ static u32 put_num(char *s, u32 n, u32 v)
     return n;
 }
 
-/* the window's title, each line at most 21 characters (stock's line): "<NAME> <major>.<minor> PROJECT", or, when the
- * held project has unsaved changes, "<NAME> <major>.<minor> LEFT AN" and "UNSAVED PROJECT" on a second line (stock's
- * window breaks its title at '\n', 0x4015165c); the name cut to fit */
+/* the window's title, each line at most 21 characters (stock's line): "<NAME> <major>.<minor> PROJECT:", or, when the
+ * held project has unsaved changes, "<NAME> <major>.<minor> LEFT AN" and "UNSAVED PROJECT:" on a second line (stock's
+ * window breaks its title at '\n', 0x4015165c); the name cut to fit (the colons: the User, 2026-12-16) */
 static void title_of(char *s, u32 unsaved)
 {
-    static const char saved[] = " PROJECT", left[] = " LEFT AN\nUNSAVED PROJECT";
+    static const char saved[] = " PROJECT:", left[] = " LEFT AN\nUNSAVED PROJECT:";
     const char *tail = unsaved ? left : saved;
     char v[8];
     u32 n = 0, k, vlen = put_num(v, 0, last[4]) + 1u + put_num(v, 0, last[5]);
-    u32 room = 21u - 8u - 1u - vlen;                    /* where the name stops: " LEFT AN" and " PROJECT" are 8 */
+    u32 room = 21u - (unsaved ? 8u : 9u) - 1u - vlen;  /* where the name stops: " LEFT AN" 8, " PROJECT:" 9 */
 
     for (k = 0; k < 16u && last[24u + k] && n < room; k++)
         s[n++] = upper(last[24u + k]);
@@ -286,6 +286,30 @@ static void title_of(char *s, u32 unsaved)
     for (k = 0; tail[k]; k++)
         s[n++] = tail[k];
     s[n] = 0;
+}
+
+/* the lines closer together (the User, 2026-12-16: "why extra spaces between lines ?"). Stock's window puts every line,
+ * title and rows alike, 13 px apart (its pitch at +168, 0x401185c2) and sizes its box for that (+84 = 13 x lines + 9,
+ * 0x4011878e; the box centred on y 31 by 0x4011a524); its draw (0x401182b0) takes each line's y from the table at +180
+ * (title lines first, 8 at most) and lights a row from y - 3 to y + the font's 5 px. Both are the instance's own
+ * fields, filled once by the constructor: here they are filled again, the title lines Q_TITLE_PITCH apart, the rows
+ * Q_ROW_PITCH (stock's menus step 8 px, VerticalMenuView 0x4011bc9c), Q_TITLE_GAP between the two, with stock's own
+ * margins (height = span + 22, the first line at span / 2 + 28, as the constructor's for its 13 px) */
+#define Q_HEIGHT       84u
+#define Q_LINE_Y       180u
+#define Q_TITLE_PITCH  7u
+#define Q_TITLE_GAP    10u
+#define Q_ROW_PITCH    9u
+static void tighten(u32 *w, u32 title_lines)
+{
+    u32 span = (title_lines - 1u) * Q_TITLE_PITCH + Q_TITLE_GAP + Q_ROW_PITCH;   /* (two rows) */
+    u32 *y = w + Q_LINE_Y / 4u, at = (span + 57u) / 2u, k;
+
+    for (k = 0; k < title_lines + 2u; k++) {
+        y[k] = at;
+        at -= k + 1u < title_lines ? Q_TITLE_PITCH : k + 1u == title_lines ? Q_TITLE_GAP : Q_ROW_PITCH;
+    }
+    w[Q_HEIGHT / 4u] = span + 22u;
 }
 
 static void ask(void *screen)
@@ -318,6 +342,7 @@ static void ask(void *screen)
     title_of(title, mt112_unsaved);
     Q_STR(&s_title, title, &alloc);
     Q_LIST(blk + 4, rows, &s_title, fn, 1);              /* (it copies the rows and the title) */
+    tighten(blk + 4, mt112_unsaved ? 2u : 1u);
     Q_ROWS_FREE(rows);
     Q_STR_FREE(&s_title);
     Q_FN_FREE(fn);

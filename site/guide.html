@@ -48,15 +48,35 @@
       <li>It writes only to stock's own store (through stock's own code) and to +Drive ranges registered to it. Presets, projects and samples of other firmwares stay as they are: one sector, one owner (<a href="protocol.html">protocol page, section 2</a>).</li>
     </ul>
     <p>The kit checks this: <code>python3 conformance/check.py BUILD.syx</code> (see the <a href="protocol.html">protocol page</a>).</p>
-    <h3>What is missing without the Multitone protocol</h3>
-    <p>A firmware that meets the list above loads and runs from a slot. Three optional parts are what a firmware without the protocol lacks:</p>
+    <p>A firmware that meets this list but has no Multitone in it loads and runs, with less: <a href="#unaware">Guests without Multitone: what they lose</a>.</p>
+  </section>
+  <section>
+    <h2 id="unaware">Guests without Multitone</h2>
+    <p>A guest without Multitone is a firmware put into a slot as it is, built without the Multitone kit. It starts and plays, and Multitone still guards the flash and the +Drive around it, but it does not talk to Multitone. A guest built with the kit (Wishes, for example) has everything below.</p>
+    <h3>Starting</h3>
     <ul>
-      <li><b>No healthy report.</b> Multitone starts a picked firmware as the default only for 2 power-ons; a firmware that never reports healthy is then dropped, and 1.12 + Multitone starts until you pick again. Pick it from the PLAY list each time.</li>
-      <li><b>No receiver for the Manager.</b> While it runs, the Manager's Firmwares tab cannot install, pick or forget firmwares. Switch to 1.12 + Multitone (STOP held at power-on) to manage the slots.</li>
-      <li><b>No shared data handling.</b> The firmware has no registered identity and does not stamp the projects it saves. Another firmware reads such a project as a stock 1.12 project, and cannot warn that it was made with something else. The Manager cannot tell which data belongs to it, and ERASE MOD DATA has no formats of its own to erase.</li>
+      <li>It starts from its slot, from the PLAY list, like any guest.</li>
+      <li>It never tells Multitone it started well, so after its second start 1.12 + Multitone starts instead. Pick it again from the PLAY list.</li>
     </ul>
-    <p>Firmware authors: the rules are on the <a href="protocol.html">protocol page</a>.</p>
-
+    <h3>Slot management</h3>
+    <ul>
+      <li>The Manager and the Installer do not find Multitone while it runs: they say "no Multitone".</li>
+      <li>So no install, pick, forget or slot note from the computer. Switch off, hold <b>STOP</b>, switch on: 1.12 + Multitone starts (slot 0) and the Manager works again.</li>
+    </ul>
+    <h3>Data on the +Drive</h3>
+    <ul>
+      <li><b>Projects:</b> it opens the last firmware's working project as its own, without asking, and writes its own over it at power-off. Save your project before you switch to it.</li>
+      <li>It does not open another firmware's projects read-only, and the projects it saves do not say which firmware made them: other firmwares see them as Elektron 1.12 projects.</li>
+      <li><b>Samples:</b> its saves do not update the slot's list of samples a project uses, so Wishes' USED IN reads them as unknown.</li>
+      <li><b>Lock and erase:</b> presets and kits cannot be locked from the Manager, and no erase can be scheduled. An erase scheduled before still runs at the next power-on.</li>
+      <li>The Manager's Projects, Presets, Kits and Backup tabs under such a guest: not checked yet.</li>
+    </ul>
+    <h3>What stays protected</h3>
+    <ul>
+      <li>Multitone patches every guest it starts: no OS update can be written to the flash, and the +Drive is never formatted at start-up.</li>
+      <li>Holding STOP at power-on always starts 1.12 + Multitone.</li>
+    </ul>
+    <p>Firmware authors: build with the kit to give your users all of the above (<a href="https://github.com/w0ts/multitone/tree/main/kit">kit</a>, <a href="protocol.html">protocol page</a>).</p>
   </section>
   <section>
     <h2>5 · Switching</h2>
@@ -65,7 +85,7 @@
       <tr><td>PLAY held at power-on</td><td>the firmware list: pick Wishes or another firmware</td></tr>
       <tr><td>STOP held at power-on</td><td>plain 1.12 + Multitone</td></tr>
     </table>
-    <p>A firmware without the Multitone protocol cannot stay the default: pick it from the PLAY list each time (see section 4).</p>
+    <p>A firmware without the Multitone protocol cannot stay the default: pick it from the PLAY list each time (see <a href="#unaware">Guests without Multitone</a>).</p>
   </section>
   <section>
     <h2>If something goes wrong</h2>

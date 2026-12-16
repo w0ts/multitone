@@ -52,31 +52,31 @@
   </section>
   <section>
     <h2 id="unaware">Guests without Multitone</h2>
-    <p>A guest is the firmware Multitone starts from a slot. A guest without Multitone is one built without the Multitone kit (for example another firmware installed into a slot as it is): it never answers Multitone's messages and has none of its checks.</p>
-    <p>What still works and what is lost, next to a guest with Multitone (Wishes, or a firmware built with the kit) and 1.12 + Multitone itself (slot 0):</p>
-    <table>
-      <thead><tr><th>feature</th><th>guest with Multitone</th><th>guest without Multitone</th><th>1.12 + Multitone</th></tr></thead>
-      <tr><td>Starts from its slot, from the PLAY list</td><td>yes</td><td>yes</td><td>yes</td></tr>
-      <tr><td>Stays the firmware that starts with no key</td><td>yes: after 30 s it reports healthy</td><td>no: after its second start without a report, 1.12 + Multitone starts instead</td><td>yes (pick 0)</td></tr>
-      <tr><td>Flash and +Drive guarded: OS updates refused, no +Drive format at start-up</td><td>yes</td><td>yes: Multitone patches every guest it starts</td><td>OS updates allowed (to update Multitone); a format is asked first</td></tr>
-      <tr><td>Manager and Installer find Multitone</td><td>yes</td><td>no: they say "no Multitone"</td><td>yes</td></tr>
-      <tr><td>Firmwares tab: install, pick, forget, slot notes</td><td>yes</td><td>no</td><td>yes</td></tr>
-      <tr><td>Lock presets and kits from the Manager</td><td>yes</td><td>no</td><td>yes</td></tr>
-      <tr><td>Erase from the Manager (System, Erase)</td><td>schedule it</td><td>cannot schedule; one scheduled before still runs at the next power-on, before the guest starts</td><td>schedule it</td></tr>
-      <tr><td>Restart over USB (RESTART)</td><td>yes, with Wishes' REMOTE CONTROL on</td><td>no</td><td>yes, with Wishes' REMOTE CONTROL on</td></tr>
-      <tr><td>Another firmware's working project kept at power-on (MADE WITH ... / UNSAVED, NEW or LOAD)</td><td>yes</td><td>no: it opens the last working project as its own, and its power-off writes its own over it</td><td>yes (not with STOP held)</td></tr>
-      <tr><td>A project made elsewhere opened read-only (OPEN READ-ONLY? Y/N)</td><td>yes</td><td>no</td><td>yes (not with STOP held)</td></tr>
-      <tr><td>Its saved projects say which firmware made them</td><td>yes</td><td>no: other firmwares read them as Elektron 1.12 projects</td><td>yes (not with STOP held)</td></tr>
-      <tr><td>Which samples a saved project uses (the slot's sample list, which Wishes' USED IN reads)</td><td>Wishes writes it</td><td>no: a save leaves the slot's list out of date, read as unknown</td><td>yes: "no samples" (stock plays none; not with STOP held)</td></tr>
-    </table>
-    <p class="note">A firmware built with the kit has each line only when it builds that part of the kit; Wishes builds them all. The Manager's Samples and Lamps tabs need Wishes itself. Projects, Presets, Kits and Backup use stock's own +Drive commands: under a guest without Multitone, not checked.</p>
-    <h3>What to do</h3>
+    <p>A guest without Multitone is a firmware put into a slot as it is, built without the Multitone kit. It starts and plays, and Multitone still guards the flash and the +Drive around it, but it does not talk to Multitone. A guest built with the kit (Wishes, for example) has everything below.</p>
+    <h3>Starting</h3>
     <ul>
-      <li>Start it from the PLAY list. When 1.12 + Multitone starts instead, pick it again.</li>
-      <li>To install, pick, forget or note a slot, or to schedule an erase: switch off, hold STOP, switch on. 1.12 + Multitone starts and answers the Manager. (With STOP held it reads and writes no stamps, and a scheduled erase waits.)</li>
-      <li>Save your project before you switch to it: it opens the working project of the last firmware without asking, and replaces it at power-off.</li>
-      <li>Firmware authors: build with the kit (<a href="https://github.com/w0ts/multitone/tree/main/kit">kit</a>, <a href="protocol.html">protocol page</a>).</li>
+      <li>It starts from its slot, from the PLAY list, like any guest.</li>
+      <li>It never tells Multitone it started well, so after its second start 1.12 + Multitone starts instead. Pick it again from the PLAY list.</li>
     </ul>
+    <h3>Slot management</h3>
+    <ul>
+      <li>The Manager and the Installer do not find Multitone while it runs: they say "no Multitone".</li>
+      <li>So no install, pick, forget or slot note from the computer. Switch off, hold <b>STOP</b>, switch on: 1.12 + Multitone starts (slot 0) and the Manager works again.</li>
+    </ul>
+    <h3>Data on the +Drive</h3>
+    <ul>
+      <li><b>Projects:</b> it opens the last firmware's working project as its own, without asking, and writes its own over it at power-off. Save your project before you switch to it.</li>
+      <li>It does not open another firmware's projects read-only, and the projects it saves do not say which firmware made them: other firmwares see them as Elektron 1.12 projects.</li>
+      <li><b>Samples:</b> its saves do not update the slot's list of samples a project uses, so Wishes' USED IN reads them as unknown.</li>
+      <li><b>Lock and erase:</b> presets and kits cannot be locked from the Manager, and no erase can be scheduled. An erase scheduled before still runs at the next power-on.</li>
+      <li>The Manager's Projects, Presets, Kits and Backup tabs under such a guest: not checked yet.</li>
+    </ul>
+    <h3>What stays protected</h3>
+    <ul>
+      <li>Multitone patches every guest it starts: no OS update can be written to the flash, and the +Drive is never formatted at start-up.</li>
+      <li>Holding STOP at power-on always starts 1.12 + Multitone.</li>
+    </ul>
+    <p>Firmware authors: build with the kit to give your users all of the above (<a href="https://github.com/w0ts/multitone/tree/main/kit">kit</a>, <a href="protocol.html">protocol page</a>).</p>
   </section>
   <section>
     <h2>5 · Switching</h2>

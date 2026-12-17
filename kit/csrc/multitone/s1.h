@@ -60,7 +60,7 @@ struct mt1_slot {
 /* Multitone's own version (the User, 2026-11-28), and its build date: the source commit's (MT1_DATE, YYYY-MM-DD, set
  * by scripts/gen_multitone_code.py and recorded in multitone_code.json, so a rebuild stays byte for byte). Stage 1's
  * boot frame shows "MULTITONE" and "MT1_RELEASE MT1_DATE" (stage1.c show_s1). */
-#define MT1_RELEASE      "1.1.0"
+#define MT1_RELEASE      "1.2.0"
 
 /* a slot's header in format v2 (docs/design/multitone/multiboot.md, "Stage 1 speed, round 2"): the first 128 B of its first
  * sector; the first 56 B as v1's (magic, version, base, len, crc, flags, name). The payload after the header sector:

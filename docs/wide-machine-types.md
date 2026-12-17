@@ -1,6 +1,10 @@
-# Wide machine types: more than 63, backward compatible (design, stage 1)
+# Wide machine types: more than 63, backward compatible
 
-Status: **design for the User's go; nothing is built.** 2026-12-17. Asked by the User after Overtone 2.0's PRISM
+Status: **the format is in Multitone 1.2.0** (2026-12-17): the spec (`spec/envelope.md` 3.1), the kit's library
+(`kit/csrc/mtdata/wtype.c`), the registry (`registry/lamps.txt`) and the conformance kit's checks
+(`conformance/mtkit/wide.py`). Stage 1 is unchanged: it neither reads nor writes wide types. Each firmware reads them
+when it adopts the format; Wishes adopts it in 2.0 (the User, 2026-12-17). No firmware writes them yet (section 4).
+Designed 2026-12-17. Asked by the User after Overtone 2.0's PRISM
 needed a type and every number of 0..62 was assigned (complex-ping/overtone#25; PRISM took RIFT's spare 49 meanwhile).
 **Hard requirement (the User): backward compatible.** Every project, firmware and +Drive that exists today keeps
 working exactly as it does. **The scheme is the User's** (2026-12-17): the type byte's top bit says old or new format; 7 bits + 2 bytes (the
@@ -20,7 +24,7 @@ Marks: **[M]** measured or read in code/spec this session, **[S]** a proposal, *
   [M: machine-types.md]. So 128..254 load as FM TONE on stock and on every firmware built this way. 255 is stock's own
   kept value and stays out.
 
-## 2. The scheme [S]
+## 2. The scheme
 
 **The byte:** top bit 0 = the old format, exactly as today (0..127; the registry's blocks, 0..62 used). Top bit 1 =
 the new format: a **wide type** of 23 bits,
@@ -74,7 +78,7 @@ firmware that loads it: the same machine would get a different type in Wishes an
   DSP and ColdFire jump tables at fixed addresses, `plugins.md` 5). Another firmware needs the same ABI, or the lamp a
   build per host. That is the lamp ABI's design; this one only gives its machines a shared identity.
 
-## 3. Backward compatibility, case by case [S]
+## 3. Backward compatibility, case by case
 
 | the case | what happens |
 |---|---|
@@ -88,7 +92,7 @@ firmware that loads it: the same machine would get a different type in Wishes an
 Nothing that exists today changes meaning. What an older firmware can lose is the wide machine, never the sound.
 No hash or stand-in choice is needed: the older firmware's own load turns the byte into 0, which clears the flag.
 
-## 4. What changes, by part [S]
+## 4. What changes, by part (done in 1.2.0: parts 1, 2, 5 and most of 6)
 
 1. **Spec** (`spec/envelope.md` 3.1, 5): WTYPE (kernel section, sound records, 2 B); a stamp field **WUSES** next to
    USES (its writer, then the wide types the project's sounds use, 4 B each), so USES is unchanged. WUSES names its
@@ -119,7 +123,14 @@ No hash or stand-in choice is needed: the older firmware's own load turns the by
 - Stage 1: whether its own saver (stock 1.12 inside Multitone) keeps sound links.
 - Cell room: a sound's record grows by WTYPE (2 B plus its tag and length: 6 B).
 
-## 6. Next (after the User's go)
+## 6. State and next
 
-Stage 2: the spec change and the kernel library with their conformance tests. Then Wishes' slot table and the signed
-reads. Members follow when they add a wide machine.
+- **Done, Multitone 1.2.0:** part 1 (the spec), part 2 (the kit's library, tested against the conformance kit's own
+  reader and writer: the same bytes both ways), part 5 (the registry: `lamps.txt` and its check; no lamp registered
+  yet) and the conformance kit's WTYPE and WUSES checks (part 6).
+- **The manager's Presets tab** (`site/manager/library.js`) names a preset's machine from its type byte alone: a wide
+  byte shows as "a firmware's wide machine" (0x80..0xBF) or "a lamp's wide machine" (0xC0..0xFE). Naming the machine
+  itself needs the sound's WTYPE, which a preset read does not carry [?: where a preset keeps its envelope].
+- **Next, Wishes 2.0 (the User, 2026-12-17: "adopt it in Wishes 2.0"):** Wishes moves its Multitone submodule to 1.2.0,
+  then part 4: the slot table (stored type and DSP slot apart) and the signed reads of `sound+0xDE`.
+- **Members** (RIFT, DigiRust, Overtone) follow when they add a wide machine (part 3); until then they change nothing.

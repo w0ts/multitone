@@ -112,7 +112,10 @@ export function mountLibrary(panel, ctx, kind) {
   }
   // each occupied preset's machine, read after the list (the list itself carries names only)
   let nameMap = new Map();
-  const machineLabel = (id) => nameMap.get(id) || `machine ${id}`;
+  // a wide type (spec/envelope.md 3.1): top bit set, 255 excepted (stock's own). The byte holds only the owner's top 7
+  // bits (bit 6 = a lamp's owner); the machine itself is in the sound's envelope (WTYPE), which a preset read does not carry
+  const wideLabel = (id) => (id >= 0x80 && id < 0xFF ? (id & 0x40 ? "a lamp's wide machine" : "a firmware's wide machine") : "");
+  const machineLabel = (id) => nameMap.get(id) || wideLabel(id) || `machine ${id}`;
   async function machines(b) {
     nameMap = await names();
     const todo = b.entries.filter((e) => e.occupied && e.machine === undefined);

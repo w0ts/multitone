@@ -55,10 +55,14 @@ A project is **compatible** with this firmware when its stamp (`spec/envelope.md
 - is missing (it counts as `Elektron . DN2 . 1.12`), or its LAST lies inside one of this firmware's open-list entries;
 - and names no MUST section of a firmware whose fields this firmware does not know (it knows the kernel's, 1, and its
   own);
-- and uses only machine types this firmware runs.
+- and uses only machine types this firmware runs;
+- and, when its stamp's WUSES counts (`spec/envelope.md` 5: LAST wrote it), uses only wide types this firmware
+  plays: its own and its installed lamps'. A WUSES listed in part (more than 32) counts as not compatible.
 
 Reference: `mt_compatible` (Wishes `csrc/mtdata/stamp.c`); in Python `compatible(stamp, me)` in
 `conformance/mtkit/mtdata.py`, with the C's test cases.
+Wide types: `mt_wide_compatible` (`kit/csrc/mtdata/wtype.c`, with a callback for what the firmware plays); in
+Python `wide_compatible` in `conformance/mtkit/wide.py`.
 
 ### 5.2 At power-on: the working project
 

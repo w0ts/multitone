@@ -46,6 +46,32 @@ and saves it as it is); bit 14 = tied to the stock part (dropped when the sound'
   is not edited is never spelt again.
 - The whole record is at most **488 B** (one cell). A firmware that cannot fit an edit refuses it.
 
+### 3.1 A sound's wide machine type (WTYPE; 2026-12-17, `docs/wide-machine-types.md`)
+
+A sound's machine is one stored byte (stored byte 244, live `sound+0xDE`). **Top bit 0** (0..127): the machine, as
+always; 255 is stock's own value and is read the same way. **Top bit 1** (0x80..0xFE): a **wide type**,
+`owner (15 bits) : machine (16 bits)`:
+
+- **owner**: a registry number: a firmware (0x0000..0x1FFF, `registry/firmwares.txt`) or a lamp (0x2000..0x3FFF,
+  `registry/lamps.txt`); 0x4000..0x7FFF are reserved. **machine**: the owner's own numbering. A lamp's machine has the
+  same wide type in every firmware that loads the lamp.
+- **The byte** holds `0x80 | owner >> 8` (the owner's bits 14..8, so whether it is a lamp's).
+- **WTYPE**, tag **0x4006** in the kernel's section (1) of the sound's record: 3 B, the owner's low 8 bits, then the
+  machine (u16). Bit 14 is set (tied to the stock part: dropped when the sound's machine changes); it is never MUST.
+- **Reading:** a byte below 0x80 or 255: that machine, WTYPE ignored. A wide byte with a WTYPE of 3 B: the wide type.
+  A wide byte without it (the link lost, a version 1 record): an **unknown machine**: shown "?", silent, its values
+  and its byte saved back as they came.
+- **Writing:** a firmware that saves a sound on a wide machine writes both the byte and WTYPE; one that moves a sound
+  to a narrow machine removes WTYPE (the tie does it).
+- **Older readers:** stock's loader keeps a stored type only when `(type + 1) & 0xFF < 6`, so a wide byte loads as
+  FM TONE with every other value kept (measured on 1.12, `kit/csrc/multitone/s1type.c`), on stock and on every
+  firmware that only widens that bound (Wishes). Its save then writes 0: the flag is gone and the sound is an FM TONE
+  sound. Stage 1's type guard puts the byte back on an untouched save, and a member keeps WTYPE, so such a sound comes
+  back whole. Nothing that existed before has its meaning changed.
+
+Reference: `kit/csrc/mtdata/wtype.c` (`mt_wtype_read`, `mt_wtype_write`, `mt_wtype_clear`); in Python
+`conformance/mtkit/wide.py`, checked against the C by `conformance/tests/test_wide.py`.
+
 ## 4. The cells (format `DN2W`, owner the kernel, sectors 0x5D8000..0x5EE7FF)
 
 92,160 cells of one sector. A record is filed in cell `h0 mod 92,160`, or the next ones (at most 64), the first
@@ -75,6 +101,7 @@ In the project settings' record only. Every member writes it at every project sa
 | 0x0002 | 40 | **MADE**, the identity body (`spec/identity.md` 3.1) of the firmware that first stamped it | at the first stamped save, then kept |
 | 0x0003 | 40 | **LAST**, the identity body of the firmware that saved it last | every save |
 | 0x0004 | 16 + 2n | **USES**: 16 B, one bit per machine type the project's sounds use (type t: byte t / 8, bit 0x80 >> t % 8); then n u16, the firmware numbers whose sections are anywhere in the project, ascending, bit 15 set when one of its fields there is MUST | every save |
+| 0x0005 | 8 + 4n | **WUSES** (3.1): the writer's number (u16) and version (u32), then n (u16; bit 15: more wide types than listed, at most 32 are), then n × (owner u16, machine u16), ascending. Counts only while LAST is its writer: a firmware without WUSES rewrites LAST and keeps it as it was | every save, when the project's sounds use a wide type; removed when they use none |
 
 A field is written only when its value changed, so a project saved twice unchanged keeps its link.
 
@@ -115,3 +142,6 @@ which lands on the same bank again.
   part there) and its next save of that item writes no link. Only the project settings' record is version 2 until
   another firmware writes sections.
 - A record larger than one cell is not defined; a firmware that needs one asks for a chain format first.
+- A firmware without wide types (before 2026-12-17) loads a wide sound as FM TONE (3.1), keeps WTYPE and WUSES
+  byte for byte (neither is MUST), and its stamp says nothing about wide types (WUSES then names another writer than
+  LAST, so it no longer counts).

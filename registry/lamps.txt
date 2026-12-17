@@ -1,0 +1,14 @@
+# Multitone lamp registry (docs/wide-machine-types.md 2.1; spec/envelope.md 3.1)
+#
+# A lamp is a loadable file of genies (machines, filters, inserts, FX) that a firmware loads at run time (Wishes'
+# docs/design/dsp-load/plugins.md). A lamp's machine is stored as a wide type, (the lamp's number : the genie's
+# machine id), whatever firmware loaded the lamp, so a project keeps its lamp machines from one firmware to another.
+#
+# One line per published lamp, assigned first-come by pull request, never reused. Checked by registry/check.py.
+# Fields are separated by " | ":
+#   number      0x2000..0x3FFF (firmwares take 0..0x1FFF, firmwares.txt); also the lamp's section in a record's envelope
+#   lamp id     as in the lamp file's header (WLMP, 8 characters at most, printable ASCII, no space)
+#   publisher   up to 16 ASCII characters
+#   what        a few words
+#
+# number | lamp id  | publisher | what

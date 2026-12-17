@@ -2,11 +2,13 @@
 #
 # One line per firmware, assigned first-come by pull request, never reused. Checked by registry/check.py on every
 # pull request (.github/workflows/registry.yml). Fields are separated by " | ":
-#   number          u16, 0..0x3FFF; 0 = Elektron's stock firmware (a stock project carries no section of its own)
+#   number          u16, 0..0x1FFF (0x2000..0x3FFF are lamps', lamps.txt); 0 = Elektron's stock firmware (a stock
+#                   project carries no section of its own)
 #   id              4 letters or digits, upper case (shown in the directory and logs)
 #   brand           as in the identity (spec/identity.md), up to 16 ASCII characters
 #   name            as in the identity, up to 16 ASCII characters
 #   machine types   the block of machine-type numbers the firmware gives its own engines (0..62), "-" for none
+#                   (narrow types; a firmware's wide types need no block: its number is its block, spec/envelope.md 3.1)
 #   +Drive ranges   sector ranges, both ends included, hex; END = the device's last sector, CEIL = the library
 #                   ceiling ((sectors - 0x200000) rounded down to 0x800, spec/data-rule.md); a top range is
 #                   written from END down, e.g. END-0x3FFFF..END

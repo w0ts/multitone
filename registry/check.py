@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check Multitone's registry: registry/firmwares.txt and registry/formats.txt.
+"""Check Multitone's registry: registry/firmwares.txt, registry/formats.txt and registry/lamps.txt.
 
     python3 registry/check.py [FOLDER]          (default: this file's folder)
 
@@ -28,7 +28,8 @@ def main(argv: list[str]) -> int:
     for f in faults:
         print(f"FAIL  {f}")
     ceils = ", ".join(f"{s:,} sectors: {ceiling(s):#x}" for s in DEVICE_SIZES)
-    print(f"\n{len(reg.firmwares)} firmwares, {len(reg.formats)} formats; library ceiling {ceils}")
+    print(f"\n{len(reg.firmwares)} firmwares, {len(reg.formats)} formats, {len(reg.lamps)} lamps; "
+          f"library ceiling {ceils}")
     print(f"{len(faults)} fault(s)" if faults else "the registry is consistent")
     return 1 if faults else 0
 

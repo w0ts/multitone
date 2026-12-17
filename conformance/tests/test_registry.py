@@ -51,8 +51,8 @@ class TheFiles(unittest.TestCase):
         self.assertEqual(r.firmware(0).types, ((0, 4),))
         self.assertEqual(r.firmware(2).types, ((5, 30),))
         self.assertEqual(r.firmware(3).types, ((50, 62),))
-        self.assertEqual(r.firmware(4).types, ((35, 49),))
-        self.assertEqual(r.firmware(5).types, ((31, 34),))
+        self.assertEqual(r.firmware(4).types, ((35, 48),))
+        self.assertEqual(r.firmware(5).types, ((31, 34), (49, 49)))
         self.assertEqual(r.firmware(1).ram, ((0x47800000, 0x47F10000),))
 
     def test_the_ceiling(self):

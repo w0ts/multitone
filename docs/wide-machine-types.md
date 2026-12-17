@@ -24,13 +24,13 @@ Marks: **[M]** measured or read in code/spec this session, **[S]** a proposal, *
 **The byte:** top bit 0 = the old format, exactly as today (0..127; the registry's blocks, 0..62 used). Top bit 1 =
 the new format: a **wide type** of 31 bits,
 
-    wide type = firmware (15 bits) : machine (16 bits)
+    wide type = owner (15 bits) : machine (16 bits)
 
-- **firmware**: the registry number of the firmware that defines the machine (the registry's numbers are already
-  0..0x3FFF [M: firmwares.txt header]): 32,768 firmwares.
-- **machine**: that firmware's own numbering, 65,536 machines each. Nobody hands out type blocks again; a firmware's
+- **owner**: the registry number of whoever defines the machine, **a firmware or a lamp** (section 2.1):
+  0..0x3FFF firmwares (the registry's numbers today [M: firmwares.txt header]), 0x4000..0x7FFF lamps.
+- **machine**: the owner's own numbering, 65,536 machines each. Nobody hands out type blocks again; an owner's
   number is its block.
-- **Where the bits go:** the byte holds `1` and the firmware number's top 7 bits; the other 24 bits (the firmware
+- **Where the bits go:** the byte holds `1` and the owner number's top 7 bits; the other 24 bits (the owner
   number's low 8 bits and the 16-bit machine) are 3 bytes in a field **WTYPE** of the kernel's section (number 1) of
   the sound's envelope (`spec/envelope.md`). WTYPE is never MUST (an older member keeps it byte for byte and does not go
   read-only) and is tied to the stock part (dropped when the sound's machine changes) [M: `spec/envelope.md` 3].
@@ -41,6 +41,32 @@ the new format: a **wide type** of 31 bits,
   index and the stored type become separate numbers.
 - **Narrow types stay valid forever.** 0..62 keep their meaning; no machine is renumbered. A new machine may still take
   a narrow number while there is room.
+
+### 2.1 Lamps: one machine id whatever firmware loads the lamp (the User, 2026-12-17)
+
+The User: a lamp must be loadable and usable by another firmware. So a lamp's machine cannot be numbered by the
+firmware that loads it: the same machine would get a different type in Wishes and in RIFT.
+
+- **Today [M: Wishes' `docs/design/dsp-load/plugins.md` 3.1, 7]:** a lamp has an 8-character id in its `WLMP`
+  header; a project keeps (lamp id, genie id, the genie's version) in the sound's **Wishes** record (section 3, which
+  only Wishes reads); the type byte holds a narrow registry number (TRX-SD 58 from Wishes' block; RIFT's engines run as
+  genies under RIFT's 35..47).
+- **Proposed [S]:** each published lamp gets a registry number of its own, from 0x4000..0x7FFF, in a new file
+  `registry/lamps.txt` (number, lamp id as in its header, publisher), never reused. Its machine genies' wide type is
+  (the lamp's number : the genie's machine id), written in WTYPE by **whatever firmware** loaded the lamp. A project
+  saved in Wishes with the MD lamp's TRX-SD opens with TRX-SD in RIFT when RIFT has the MD lamp installed, and as an
+  unknown machine ("?", silent, kept) when it has not.
+- **Owner bit 14 = a lamp:** it is one of the 7 bits in the byte, so even a sound whose WTYPE was lost still says
+  "a lamp's machine" or "a firmware's machine".
+- **The genie's version** stays in the owner's own section of the sound's record (a lamp's section, keyed by its
+  number), not in WTYPE.
+- **Genies that already have a narrow number** (TRX-SD 58, RIFT's) keep it for good; the lamp's description maps it.
+  New genies take wide types.
+- **Whether a project can play** (`spec/data-rule.md` 5.1) then depends on the lamps installed, not only on the
+  firmware's descriptor: a lamp owner's wide type counts as "runs" when that lamp is installed.
+- **Not this document [?]:** running a lamp's code in another firmware. A lamp is built against Wishes' base ABI (the
+  DSP and ColdFire jump tables at fixed addresses, `plugins.md` 5). Another firmware needs the same ABI, or the lamp a
+  build per host. That is the lamp ABI's design; this one only gives its machines a shared identity.
 
 ## 3. Backward compatibility, case by case [S]
 
@@ -69,8 +95,9 @@ No hash or stand-in choice is needed: the older firmware's own load turns the by
 4. **Wishes:** stored type and DSP slot become separate numbers (a small table of the machines loaded); the PERC slot
    loop, the pages and the preset ENGINE filter look at the slot [?: each site to list]. Every place that reads
    `sound+0xDE` signed (`mvs.b`) must treat 128..254 as "wide", never as a negative index [?: list them].
-5. **Registry:** no blocks for wide types. `registry/machines.txt` gets wide entries (firmware, machine, name) for the
-   manager's Presets tab.
+5. **Registry:** no blocks for wide types. A new `registry/lamps.txt` (2.1) with its check (no number or lamp id
+   twice; numbers 0x4000..0x7FFF). `registry/machines.txt` gets wide entries (owner, machine, name) for the manager's
+   Presets tab, lamps' machines included.
 6. **The web manager and the conformance kit:** read the flag and WTYPE in presets and projects; the kit checks
    layout 3.
 

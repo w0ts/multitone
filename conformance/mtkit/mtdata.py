@@ -345,7 +345,8 @@ def section_problems(ksec: bytes, project: bool) -> list[str]:
             out.append("USES' section numbers are not strictly ascending")
         if SEC_KERNEL in nums:
             out.append("USES names section 1 (the kernel's own is not counted)")
-    return out
+    from . import wide                          # (wide.py builds on this module)
+    return out + wide.wuses_problems(ksec)
 
 
 def uses_sections(ksec: bytes) -> dict[int, bool]:

@@ -102,6 +102,40 @@ int mt_stamp(mt_u8 *rec, mt_u32 len, mt_u32 *version, mt_u32 max, const mt_u8 *m
 #define MT_TYPES 3                      /* machine types this firmware runs no engine for */
 int mt_compatible(const struct mt_self *s, const mt_u8 *ksec, mt_u32 klen, mt_u8 *last_out);
 
+/* -- wide machine types (wtype.c; spec/envelope.md 3.1, 5) ---------------------------------------------------- */
+
+#define MT_WIDE_FLAG 0x80u              /* the stored machine byte's top bit: a wide type (0x80..0xFE; 0xFF is stock's) */
+#define MT_OWNER_LAMP 0x2000u           /* owners 0..0x1FFF are firmwares, 0x2000..0x3F7F lamps */
+#define MT_OWNER_MAX 0x3F7Fu            /* an envelope section (14 bits); 0x3F80.. would make the byte stock's 0xFF */
+#define MT_MACHINE_MAX 0x1FFu           /* 9 bits: 512 machines an owner */
+#define MT_K_WTYPE 0x4006u              /* a sound's record, kernel section: u16 = owner's low 7 bits << 9 | machine (tied) */
+#define MT_K_WUSES 0x0005u              /* the stamp: writer number u16, version u32, count u16, count x (owner, machine) */
+#define MT_WUSES_MAX 32u
+
+#define MT_NARROW 0                     /* the byte is the machine */
+#define MT_WIDE 1                       /* OWNER : MACHINE */
+#define MT_WIDE_LOST 2                  /* a wide byte whose WTYPE is gone: an unknown machine (OWNER's bits 13..7 only) */
+int mt_wtype_read(mt_u32 byte, const mt_u8 *rec, mt_u32 len, mt_u32 version, mt_u32 *owner, mt_u32 *machine);
+/* WTYPE set in the sound's record and BYTE given its stored byte -> the record's new length, or -1 */
+int mt_wtype_write(mt_u8 *rec, mt_u32 len, mt_u32 *version, mt_u32 max, mt_u32 owner, mt_u32 machine,
+                   mt_u8 *byte);
+int mt_wtype_clear(mt_u8 *rec, mt_u32 len, mt_u32 *version, mt_u32 max);  /* a narrow machine again */
+
+struct mt_wuses {
+    mt_u32 t[MT_WUSES_MAX];             /* owner << 16 | machine, ascending */
+    mt_u32 n;
+    mt_u32 more;                        /* more than MT_WUSES_MAX: listed in part */
+};
+void mt_wuses_clear(struct mt_wuses *w);
+void mt_wuses_add(struct mt_wuses *w, mt_u32 owner, mt_u32 machine);
+mt_u32 mt_wuses_bytes(const struct mt_wuses *w, const mt_u8 *me, mt_u8 *out);   /* WUSES' value, its length */
+/* WUSES in a project settings' record, written by ME (none when W is empty) -> the new length, or -1 */
+int mt_wuses_put(mt_u8 *rec, mt_u32 len, mt_u32 *version, mt_u32 max, const mt_u8 *me, const struct mt_wuses *w);
+/* mt_compatible, then WUSES (when LAST wrote it): every wide type must be one RUNS says this firmware plays (its own
+ * and its installed lamps') */
+int mt_wide_compatible(const struct mt_self *s, const mt_u8 *ksec, mt_u32 klen, mt_u8 *last_out,
+                       int (*runs)(mt_u32 owner, mt_u32 machine));
+
 /* -- the +Drive stamps, format MTWS (spec/envelope.md 6) ------------------------------------------------------- */
 
 #define MT_STAMP_WS 0x4D8001u           /* the working project */

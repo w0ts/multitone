@@ -51,8 +51,8 @@ class TheFiles(unittest.TestCase):
         self.assertEqual(r.firmware(0).types, ((0, 4),))
         self.assertEqual(r.firmware(2).types, ((5, 30),))
         self.assertEqual(r.firmware(3).types, ((50, 62),))
-        self.assertEqual(r.firmware(4).types, ((35, 49),))
-        self.assertEqual(r.firmware(5).types, ((31, 34),))
+        self.assertEqual(r.firmware(4).types, ((35, 48),))
+        self.assertEqual(r.firmware(5).types, ((31, 34), (49, 49)))
         self.assertEqual(r.firmware(1).ram, ((0x47800000, 0x47F10000),))
 
     def test_the_ceiling(self):
@@ -131,6 +131,39 @@ class Refusals(unittest.TestCase):
             registry(swap(FIRMWARES, "| WISH |", "| wish |"))
         with self.assertRaises(R.RegistryError):
             registry(swap(FIRMWARES, "| 0x5EE800..0x5FFFFF ", "| 0x5EE800-0x5FFFFF "))
+
+    def test_a_firmware_number_in_the_lamps_range(self):
+        self.assertTrue(any("above 0x1fff" in f
+                            for f in self.faults(swap(FIRMWARES, "\n6        | DRST", "\n0x2000   | DRST"))))
+
+
+class Lamps(unittest.TestCase):
+    """registry/lamps.txt: numbers 0x2000..0x3FFF, each number and lamp id once (spec/envelope.md 3.1)"""
+
+    def lamps(self, text: str) -> list[str]:
+        return R.check(R.Registry(R.parse_firmwares(FIRMWARES), R.parse_formats(FORMATS), R.parse_lamps(text)))
+
+    def test_the_real_file_reads(self):
+        R.parse_lamps((REG / "lamps.txt").read_text(encoding="utf-8"))
+        self.assertEqual(R.check(R.load(REG)), [])
+
+    def test_good_lines(self):
+        self.assertEqual(self.lamps("0x2000 | md | w0ts | Machinedrum\n0x2001 | rift | w0ts | RIFT's engines"), [])
+
+    def test_a_number_twice(self):
+        self.assertTrue(any("number" in f for f in self.lamps("0x2000 | md | w0ts | a\n0x2000 | rift | w0ts | b")))
+
+    def test_a_lamp_id_twice(self):
+        self.assertTrue(any("lamp id" in f for f in self.lamps("0x2000 | md | w0ts | a\n0x2001 | md | w0ts | b")))
+
+    def test_a_number_outside_the_lamps_range(self):
+        for n in ("0x1FFF", "0x3F80", "0x4000"):
+            self.assertTrue(any("outside" in f for f in self.lamps(f"{n} | md | w0ts | a")), n)
+
+    def test_a_bad_lamp_id(self):
+        for bad in ("toolongid", "two words", ""):
+            with self.assertRaises(R.RegistryError):
+                R.parse_lamps(f"0x2000 | {bad} | w0ts | a")
 
 
 WISHES = I.Descriptor(

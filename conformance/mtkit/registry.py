@@ -1,4 +1,4 @@
-"""The registry (registry/firmwares.txt, registry/formats.txt): read, and checked for overlaps.
+"""The registry (registry/firmwares.txt, registry/formats.txt, registry/lamps.txt): read, and checked for overlaps.
 
 Used by registry/check.py (every pull request) and by conformance/check.py --registry (a build against its own line).
 Standard library only. The rules are in the files' headers and in spec/data-rule.md.
@@ -15,7 +15,9 @@ DEVICE_SIZES = (48_340_992, 61_120_512)
 TOP_RESERVE = 0x200000          # 1 GiB of 512 B sectors above the library ceiling
 CEIL_ALIGN = 0x800              # the ceiling is rounded down to 1 MiB
 TYPES_MAX = 62                  # the DSP's machine lookup holds types 0..62
-NUMBER_MAX = 0x3FFF
+NUMBER_MAX = 0x3FFF             # an envelope section's number: 14 bits (spec/envelope.md 3)
+FIRMWARE_MAX = 0x1FFF           # firmwares 0..0x1FFF, lamps 0x2000..0x3FFF (spec/envelope.md 3.1, wide types)
+LAMP_MIN, LAMP_MAX = 0x2000, 0x3F7F   # 0x3F80..: a wide type's byte would be stock's 0xFF
 STOCK, KERNEL = 0, 1
 
 
@@ -70,9 +72,19 @@ class Format:
 
 
 @dataclass(frozen=True)
+class Lamp:
+    number: int
+    id: str                                 # as in the lamp file's header (8 characters at most)
+    publisher: str
+    what: str
+    line: int
+
+
+@dataclass(frozen=True)
 class Registry:
     firmwares: tuple[Firmware, ...]
     formats: tuple[Format, ...]
+    lamps: tuple[Lamp, ...] = ()
 
     def firmware(self, number: int) -> Firmware | None:
         return next((f for f in self.firmwares if f.number == number), None)
@@ -193,11 +205,46 @@ def parse_formats(text: str, name: str = "formats.txt") -> tuple[Format, ...]:
     return tuple(out)
 
 
+_LAMP_ID = re.compile(r"^[!-~]{1,8}$")
+
+
+def parse_lamps(text: str, name: str = "lamps.txt") -> tuple[Lamp, ...]:
+    out = []
+    for n, f in _rows(text, 4, name):
+        where = f"{name}:{n}"
+        try:
+            number = int(f[0], 0)
+        except ValueError:
+            raise RegistryError(f"{where}: number {f[0]!r} is not a number") from None
+        if not _LAMP_ID.match(f[1]):
+            raise RegistryError(f"{where}: lamp id {f[1]!r} must be 1..8 printable ASCII characters, no space")
+        out.append(Lamp(number, f[1], _ascii(f[2], "publisher", where), f[3], n))
+    return tuple(out)
+
+
 def load(folder: pathlib.Path) -> Registry:
     fw = folder / "firmwares.txt"
     fm = folder / "formats.txt"
+    lp = folder / "lamps.txt"
     return Registry(parse_firmwares(fw.read_text(encoding="utf-8"), fw.name),
-                    parse_formats(fm.read_text(encoding="utf-8"), fm.name) if fm.exists() else ())
+                    parse_formats(fm.read_text(encoding="utf-8"), fm.name) if fm.exists() else (),
+                    parse_lamps(lp.read_text(encoding="utf-8"), lp.name) if lp.exists() else ())
+
+
+def _lamp_faults(reg: Registry) -> list[str]:
+    out = []
+    for key, label in ((lambda x: x.number, "number"), (lambda x: x.id, "lamp id")):
+        seen: dict = {}
+        for x in reg.lamps:
+            k = key(x)
+            if k in seen:
+                out.append(f"lamps line {x.line}: {label} {k} is line {seen[k]}'s already")
+            seen.setdefault(k, x.line)
+    out += [f"lamps line {x.line}: number {x.number:#x} outside {LAMP_MIN:#x}..{LAMP_MAX:#x}"
+            for x in reg.lamps if not LAMP_MIN <= x.number <= LAMP_MAX]
+    out += [f"line {f.line} ({f.id}): number {f.number:#x} above {FIRMWARE_MAX:#x} (lamps take {LAMP_MIN:#x}..)"
+            for f in reg.firmwares if f.number > FIRMWARE_MAX]
+    return out
 
 
 def _overlap(a: tuple[int, int], b: tuple[int, int]) -> bool:
@@ -245,7 +292,7 @@ def _ram_faults(fw: tuple[Firmware, ...]) -> list[str]:
 
 def check(reg: Registry) -> list[str]:
     """every rule of the files' headers -> the faults, one line each (empty: the registry is good)"""
-    out = []
+    out = _lamp_faults(reg)
     fw, fm = reg.firmwares, reg.formats
     for key, label in ((lambda f: f.number, "number"), (lambda f: f.id, "id")):
         seen: dict = {}

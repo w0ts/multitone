@@ -3,89 +3,85 @@
 Status: **design for the User's go; nothing is built.** 2026-12-17. Asked by the User after Overtone 2.0's PRISM
 needed a type and every number of 0..62 was assigned (complex-ping/overtone#25; PRISM took RIFT's spare 49 meanwhile).
 **Hard requirement (the User): backward compatible.** Every project, firmware and +Drive that exists today keeps
-working exactly as it does.
+working exactly as it does. **The scheme is the User's** (2026-12-17): the type byte's top bit says old or new format.
 
 Marks: **[M]** measured or read in code/spec this session, **[S]** a proposal, **[?]** not checked yet.
 
-## 1. Why the byte cannot grow
+## 1. What is fixed
 
-- A stored sound is 359 B, a size compiled into stock 1.12 and every firmware built on it; its machine type is one
-  byte, stored byte 244 (live 222) [M: `kit/csrc/multitone/s1type.c`].
-- Stock's loader reads it signed and keeps only 0..4 and 255; any other type loads as 0 (FM TONE) with the values
-  kept [M: s1type.c, measured on 1.12]. Stage 1's type guard B2 puts the stored type back when an untouched sound is
-  saved [M].
-- The registry stops at 62 because Wishes' DSP machine lookup holds 63 words (`TYPES_MAX`,
-  `conformance/mtkit/registry.py`) [M]. The protocol's own bitmaps already hold 128 types: the descriptor's
-  "types run" and the stamp's USES are 16 B each [M: `spec/identity.md` 3.4, `spec/envelope.md` 5].
-- So the byte gives at most ~126 types for all firmwares together. A byte of 2 or 4 would change Elektron's format:
-  every other firmware reads one byte there, so every existing project would break. **The byte stays as it is.**
+- A stored sound is 359 B, a size compiled into stock 1.12 and every firmware built on it. Its machine is one byte,
+  stored byte 244 (live `sound+0xDE`) [M: `kit/csrc/multitone/s1type.c`; Wishes' `docs/design/machines/machine-types.md`].
+  The bytes beside it are taken: 245 is the filter type (`sound+0xDF`), 246 another per-track setting (`sound+0xE0`)
+  [M: Wishes' `scripts/emu_boot_engine.py`, `docs/design/machines/machine-list.md`]. The byte cannot grow.
+- Every type ever registered is 0..62 [M: `registry/firmwares.txt`], so **the byte's top bit has always been 0**.
+- Stock's loader keeps a stored type only when `(type + 1) & 0xFF < 6` (0..4 and 255); any other loads as 0, FM TONE,
+  with every other value kept [M: s1type.c, measured on 1.12]. Wishes patches only that bound (`TYPES_LAST + 2`)
+  [M: machine-types.md]. So 128..254 load as FM TONE on stock and on every firmware built this way. 255 is stock's own
+  kept value and stays out.
 
-## 2. The idea: a wide type in the envelope, the byte as a stand-in [S]
+## 2. The scheme [S]
 
-Each saved sound already has one link to a shared record, the envelope, with one section per firmware number
-(`spec/envelope.md` 2-3) [M]. A wide type goes there:
+**The byte:** top bit 0 = the old format, exactly as today (0..127; the registry's blocks, 0..62 used). Top bit 1 =
+the new format: a **wide type** of 31 bits,
 
-- **WIDE** = (owner u16, id u16): the owner is the registry number of the firmware that defines the machine, the id is
-  that firmware's own numbering. Each firmware gets 65,536 types of its own and nobody hands out blocks again.
-- **Where:** a field of the kernel's section (number 1) of the sound's envelope, so every member reads it the same
-  way, whoever the owner is. **Never MUST** (bit 15 clear): an older member keeps it byte for byte and does not go
-  read-only. **Tied to the stock part** (bit 14 set): it is dropped when the sound's machine changes, a rule every
-  member already follows [M: `spec/envelope.md` 3].
-- **A check against edits by firmwares that do not know it:** WIDE also holds the stand-in byte and a hash of the
-  stored values (bytes 94..241, the bytes a stock round trip keeps, as B2 does [M]). A reader honours WIDE only if
-  both still match; otherwise the sound is what its byte says. A sound edited elsewhere stays a valid, playable sound.
-- **The byte** keeps a narrow type, the stand-in, that older firmwares show and play (choice in section 6).
-- **Narrow types stay valid forever.** 0..62 keep their meaning; no machine is ever renumbered. A new machine may still
-  take a narrow number while there is room; wide is for the rest.
+    wide type = firmware (15 bits) : machine (16 bits)
 
-At run time each firmware maps a wide type to one of its own engine slots, as Overtone already does (its machines
-run as 5..8 and are stored as 31..34) [M: `registry/firmwares.txt` note]. Wishes' DSP lookup stays 0..62: the runtime
-index and the stored type become separate numbers.
+- **firmware**: the registry number of the firmware that defines the machine (the registry's numbers are already
+  0..0x3FFF [M: firmwares.txt header]): 32,768 firmwares.
+- **machine**: that firmware's own numbering, 65,536 machines each. Nobody hands out type blocks again; a firmware's
+  number is its block.
+- **Where the bits go:** the byte holds `1` and the firmware number's top 7 bits; the other 24 bits (the firmware
+  number's low 8 bits and the 16-bit machine) are 3 bytes in a field **WTYPE** of the kernel's section (number 1) of
+  the sound's envelope (`spec/envelope.md`). WTYPE is never MUST (an older member keeps it byte for byte and does not go
+  read-only) and is tied to the stock part (dropped when the sound's machine changes) [M: `spec/envelope.md` 3].
+- **Reading a sound:** byte < 128: as today. Byte >= 128 with WTYPE: the wide type (the byte's 7 bits + WTYPE's 24).
+  Byte >= 128 without WTYPE (the link was lost): an unknown machine, shown "?", silent, saved back as it came.
+- **At run time** each firmware maps a wide type to one of its own engine slots, as Overtone already does (its
+  machines run as 5..8 and are stored as 31..34) [M: firmwares.txt note]. Wishes' DSP lookup stays 0..62: the runtime
+  index and the stored type become separate numbers.
+- **Narrow types stay valid forever.** 0..62 keep their meaning; no machine is renumbered. A new machine may still take
+  a narrow number while there is room.
 
 ## 3. Backward compatibility, case by case [S]
 
 | the case | what happens |
 |---|---|
-| a project saved before this (no WIDE anywhere) | read exactly as today, by every firmware |
-| a project with only narrow types, saved by a new firmware | the same bytes as today; no WIDE is written |
-| a wide sound on a member that knows WIDE | its machine |
-| a wide sound on an older member (knows envelopes, not WIDE) | the stand-in; WIDE is kept byte for byte; untouched, saved back unchanged; edited, the hash no longer matches and the sound is the stand-in from then on |
-| a wide sound on stock 1.12 inside stage 1 | the stand-in; [?] whether its saver keeps the sound's link (if not, WIDE is lost at the next save, as below) |
-| a wide sound on a non-member (plain stock, upstream without the kernel library), or a Wishes build before 2026-11-25 (link version 1 only) | the stand-in; its save writes no link, so WIDE is lost and the sound stays the stand-in. The same loss every per-item record has there today (`docs/design.md` 2.4) |
-| a project from a new firmware opened by an older one | opens; the open-list and USES checks are unchanged (WIDE adds a field, see 4) |
+| a project saved before this | read exactly as today, by every firmware (every byte < 128) |
+| a project with only narrow types, saved by a new firmware | the same bytes as today; no WTYPE is written |
+| a wide sound on a firmware that knows WTYPE | its machine |
+| a wide sound on an older firmware (stock, Wishes, any member or not) | loads as FM TONE with its other values (section 1). Saved: the byte becomes 0, so the flag is gone and the sound is an FM TONE sound from then on. Stage 1's type guard B2 puts the byte back on an untouched save [M: s1type.c]; WTYPE is then still there on a member, lost on a firmware that drops links |
+| a flagged byte whose WTYPE was lost | "?", silent, kept as it came (section 2) |
+| a project from a new firmware opened by an older one | opens; its open-list and USES checks are unchanged (WUSES below is a new field) |
 
-Nothing that exists today changes meaning; what is lost on older firmwares is only the wide machine, never the sound.
+Nothing that exists today changes meaning. What an older firmware can lose is the wide machine, never the sound.
+No hash or stand-in choice is needed: the older firmware's own load turns the byte into 0, which clears the flag.
 
 ## 4. What changes, by part [S]
 
-1. **Spec** (`spec/envelope.md`): the WIDE field (kernel section, sound records); a new stamp field **WUSES** next to
-   USES (the wide types the project's sounds use, as (owner, id) pairs), so USES itself is unchanged.
-   (`spec/identity.md`): a descriptor layout 3 that adds **wide types run** at the end (fields only grow at the end,
-   and a reader of an older layout reads what it knows [M: 3.5]). `spec/data-rule.md` 5.1: "runs no engine for" also
-   counts WUSES.
-2. **Kernel library** (`kit/csrc/mtdata`): read and write WIDE at sound LOAD/SAVE, WUSES in the stamp,
-   `mt_compatible` with wide types.
-3. **Each member's LOAD/SAVE hooks:** map WIDE to its engine slot at load and back at save. Members that do not add
-   wide machines change nothing (they keep the field byte for byte already).
+1. **Spec** (`spec/envelope.md`): WTYPE (kernel section, sound records, 3 B); a stamp field **WUSES** next to USES
+   (the wide types the project's sounds use, 4 B each), so USES is unchanged. (`spec/identity.md`): descriptor layout 3
+   adds **wide types run** at the end (fields only grow at the end; a reader of an older layout reads what it knows
+   [M: 3.5]). `spec/data-rule.md` 5.1: "runs no engine for" also counts WUSES.
+2. **Kernel library** (`kit/csrc/mtdata`): WTYPE at sound LOAD/SAVE, WUSES in the stamp, `mt_compatible` with wide
+   types.
+3. **Each member's LOAD/SAVE hooks:** map a wide type to its engine slot at load and back at save. Members with no wide
+   machine change nothing.
 4. **Wishes:** stored type and DSP slot become separate numbers (a small table of the machines loaded); the PERC slot
-   loop, the pages and the preset ENGINE filter look at the slot, not the stored byte [?: each site to list].
-5. **Registry:** no blocks for wide types (the owner's number is the block). `registry/machines.txt` gets wide entries
-   (owner, id, name) for the manager's Presets tab.
-6. **The web manager and the conformance kit:** read WIDE in presets and projects; the kit checks layout 3.
+   loop, the pages and the preset ENGINE filter look at the slot [?: each site to list]. Every place that reads
+   `sound+0xDE` signed (`mvs.b`) must treat 128..254 as "wide", never as a negative index [?: list them].
+5. **Registry:** no blocks for wide types. `registry/machines.txt` gets wide entries (firmware, machine, name) for the
+   manager's Presets tab.
+6. **The web manager and the conformance kit:** read the flag and WTYPE in presets and projects; the kit checks
+   layout 3.
 
 ## 5. Not covered yet [?]
 
-- Sounds in other places: the kit's sounds, the sound pool, sound locks in patterns, SysEx sound dumps and
-  Overbridge. Each needs a look at where its record lives.
+- Sounds in other places: the kit's sounds, the sound pool, sound locks in patterns, SysEx sound dumps, Overbridge,
+  stock's preset index (it keeps byte 244 per preset [M: Wishes' `csrc/presets/engfilt.c`]).
 - Stage 1: whether its own saver (stock 1.12 inside Multitone) keeps sound links.
-- Cell room: WIDE is about 12 B per sound; a kit of 16 sounds adds 16 records, not 16 fields to one record.
+- Cell room: a sound's record grows by WTYPE (3 B plus its tag and length).
 
-## 6. Decisions for the User
+## 6. Next (after the User's go)
 
-1. **The stand-in byte.** (a) one shared reserved narrow type, e.g. 62 "WIDE": older members show "?" and play
-   silence, as they do for any reserved type today (stock still loads it as FM TONE, and B2 keeps it on an untouched
-   save); (b) the owner picks a stock machine (0..4) per wide machine: older firmwares play something, but foreign
-   values on FM TONE may sound wrong. Claude's leaning: (a).
-2. **Where the first wide machine comes from:** the next machine that does not fit 0..62. Nothing has to move.
-3. **Stage 2 (after the go):** the spec change and the kernel library with their conformance tests; then Wishes'
-   slot table; members follow when they add a wide machine.
+Stage 2: the spec change and the kernel library with their conformance tests. Then Wishes' slot table and the signed
+reads. Members follow when they add a wide machine.

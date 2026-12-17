@@ -1,10 +1,11 @@
 /* Wide machine types (spec/envelope.md 3.1 and 5; docs/wide-machine-types.md; the User's scheme, 2026-12-17).
  *
  * A sound's machine is one stored byte. Top bit 0: a narrow type, as always (0..127; 255 is stock's own value). Top
- * bit 1 (0x80..0xFE): a WIDE type, owner (15 bits) : machine (16 bits). The byte holds the owner's bits 14..8; the
- * owner's low 8 bits and the machine are WTYPE, a field of the kernel's section (1) of the sound's envelope, tied to
- * the stock part. The owner is a registry number: a firmware (0..0x1FFF, registry/firmwares.txt) or a lamp
- * (0x2000..0x3FFF, registry/lamps.txt), so a lamp's machine has one id in every firmware that loads the lamp.
+ * bit 1 (0x80..0xFE): a WIDE type, owner (14 bits) : machine (9 bits). The byte holds the owner's bits 13..7; WTYPE,
+ * a u16 field of the kernel's section (1) of the sound's envelope, tied to the stock part, holds the owner's low 7
+ * bits and the machine (owner & 0x7F) << 9 | machine. The owner is a registry number: a firmware (0..0x1FFF,
+ * registry/firmwares.txt) or a lamp (0x2000..0x3F7F, registry/lamps.txt), so a lamp's machine has one id in every
+ * firmware that loads the lamp. Owners 0x3F80.. are never given: their byte would be stock's 0xFF.
  *
  * The project's stamp names the wide types its sounds use (WUSES), with the firmware that wrote it: a firmware that
  * does not know WUSES rewrites LAST and USES at its save and keeps WUSES as it was, so WUSES counts only while LAST is
@@ -39,30 +40,29 @@ int mt_wtype_read(mt_u32 byte, const mt_u8 *rec, mt_u32 len, mt_u32 version, mt_
     byte &= 0xFFu;
     if (byte < MT_WIDE_FLAG || byte == 0xFFu)
         return MT_NARROW;
-    hi = (byte & 0x7Fu) << 8;
+    hi = (byte & 0x7Fu) << 7;
     *owner = hi;
     *machine = 0;
     if (!len || !mt_rec_valid(rec, len, version)
-        || !mt_field_find(rec, len, version, MT_SEC_KERNEL, MT_K_WTYPE, &at, &n) || n != 3u)
+        || !mt_field_find(rec, len, version, MT_SEC_KERNEL, MT_K_WTYPE, &at, &n) || n != 2u)
         return MT_WIDE_LOST;
-    *owner = hi | rec[at];
-    *machine = be16(rec + at + 1u);
+    *owner = hi | be16(rec + at) >> 9;
+    *machine = be16(rec + at) & MT_MACHINE_MAX;
     return MT_WIDE;
 }
 
 int mt_wtype_write(mt_u8 *rec, mt_u32 len, mt_u32 *version, mt_u32 max, mt_u32 owner, mt_u32 machine,
                    mt_u8 *byte)
 {
-    mt_u8 v[3];
+    mt_u8 v[2];
     int r;
 
-    if (owner > MT_OWNER_MAX || machine > 0xFFFFu || (len && !mt_rec_valid(rec, len, *version)))
+    if (owner > MT_OWNER_MAX || machine > MT_MACHINE_MAX || (len && !mt_rec_valid(rec, len, *version)))
         return -1;
-    v[0] = (mt_u8)owner;
-    put16(v + 1, machine);
-    r = mt_field_put(rec, len, version, MT_SEC_KERNEL, MT_K_WTYPE, v, 3u, max);
+    put16(v, (owner & 0x7Fu) << 9 | machine);
+    r = mt_field_put(rec, len, version, MT_SEC_KERNEL, MT_K_WTYPE, v, 2u, max);
     if (r >= 0)
-        *byte = (mt_u8)(MT_WIDE_FLAG | owner >> 8);
+        *byte = (mt_u8)(MT_WIDE_FLAG | owner >> 7);
     return r;
 }
 

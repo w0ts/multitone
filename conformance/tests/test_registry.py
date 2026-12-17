@@ -157,7 +157,7 @@ class Lamps(unittest.TestCase):
         self.assertTrue(any("lamp id" in f for f in self.lamps("0x2000 | md | w0ts | a\n0x2001 | md | w0ts | b")))
 
     def test_a_number_outside_the_lamps_range(self):
-        for n in ("0x1FFF", "0x4000"):
+        for n in ("0x1FFF", "0x3F80", "0x4000"):
             self.assertTrue(any("outside" in f for f in self.lamps(f"{n} | md | w0ts | a")), n)
 
     def test_a_bad_lamp_id(self):

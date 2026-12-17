@@ -3,7 +3,8 @@
 Status: **design for the User's go; nothing is built.** 2026-12-17. Asked by the User after Overtone 2.0's PRISM
 needed a type and every number of 0..62 was assigned (complex-ping/overtone#25; PRISM took RIFT's spare 49 meanwhile).
 **Hard requirement (the User): backward compatible.** Every project, firmware and +Drive that exists today keeps
-working exactly as it does. **The scheme is the User's** (2026-12-17): the type byte's top bit says old or new format.
+working exactly as it does. **The scheme is the User's** (2026-12-17): the type byte's top bit says old or new format; 7 bits + 2 bytes (the
+User, the same day).
 
 Marks: **[M]** measured or read in code/spec this session, **[S]** a proposal, **[?]** not checked yet.
 
@@ -22,23 +23,22 @@ Marks: **[M]** measured or read in code/spec this session, **[S]** a proposal, *
 ## 2. The scheme [S]
 
 **The byte:** top bit 0 = the old format, exactly as today (0..127; the registry's blocks, 0..62 used). Top bit 1 =
-the new format: a **wide type** of 31 bits,
+the new format: a **wide type** of 23 bits,
 
-    wide type = owner (15 bits) : machine (16 bits)
+    wide type = owner (14 bits) : machine (9 bits)
 
 - **owner**: the registry number of whoever defines the machine, **a firmware or a lamp** (section 2.1):
-  0x0000..0x1FFF firmwares, 0x2000..0x3FFF lamps, 0x4000..0x7FFF reserved (0 for now). An owner is a section of the
-  envelope (its own fields, e.g. a lamp's genie versions), and an envelope's section number is 14 bits
-  (`MT_TAG_NUMBER` 0x3FFF [M: `kit/csrc/mtdata/mtdata.h`]); the registry's numbers are 0..0x3FFF already [M].
-  The byte's 7 bits are the owner's bits 14..8, so owner bit 13 (a lamp) is in the byte. The byte 255 is stock's:
-  no owner of 0x7F00..0x7FFF is ever given.
-- **machine**: the owner's own numbering, 65,536 machines each. Nobody hands out type blocks again; an owner's
+  0x0000..0x1FFF firmwares, 0x2000..0x3F7F lamps. An owner is a section of the envelope (its own fields, e.g. a
+  lamp's genie versions), and an envelope's section number is 14 bits (`MT_TAG_NUMBER` 0x3FFF [M:
+  `kit/csrc/mtdata/mtdata.h`]); the registry's numbers are 0..0x3FFF already [M]. The byte's 7 bits are the owner's
+  bits 13..7, so owner bit 13 (a lamp) is in the byte. The byte 255 is stock's: no owner of 0x3F80..0x3FFF is given.
+- **machine**: the owner's own numbering, 512 machines each (a lamp file holds 64 entries at most [M: plugins.md 3.2]). Nobody hands out type blocks again; an owner's
   number is its block.
-- **Where the bits go:** the byte holds `1` and the owner number's top 7 bits; the other 24 bits (the owner
-  number's low 8 bits and the 16-bit machine) are 3 bytes in a field **WTYPE** of the kernel's section (number 1) of
+- **Where the bits go:** the byte holds `1` and the owner number's top 7 bits; the other 16 bits (the owner
+  number's low 7 bits and the 9-bit machine) are a u16 field **WTYPE** of the kernel's section (number 1) of
   the sound's envelope (`spec/envelope.md`). WTYPE is never MUST (an older member keeps it byte for byte and does not go
   read-only) and is tied to the stock part (dropped when the sound's machine changes) [M: `spec/envelope.md` 3].
-- **Reading a sound:** byte < 128: as today. Byte >= 128 with WTYPE: the wide type (the byte's 7 bits + WTYPE's 24).
+- **Reading a sound:** byte < 128: as today. Byte >= 128 with WTYPE: the wide type (the byte's 7 bits + WTYPE's 16).
   Byte >= 128 without WTYPE (the link was lost): an unknown machine, shown "?", silent, saved back as it came.
 - **At run time** each firmware maps a wide type to one of its own engine slots, as Overtone already does (its
   machines run as 5..8 and are stored as 31..34) [M: firmwares.txt note]. Wishes' DSP lookup stays 0..62: the runtime
@@ -55,7 +55,7 @@ firmware that loads it: the same machine would get a different type in Wishes an
   header; a project keeps (lamp id, genie id, the genie's version) in the sound's **Wishes** record (section 3, which
   only Wishes reads); the type byte holds a narrow registry number (TRX-SD 58 from Wishes' block; RIFT's engines run as
   genies under RIFT's 35..47).
-- **Proposed [S]:** each published lamp gets a registry number of its own, from 0x2000..0x3FFF, in a new file
+- **Proposed [S]:** each published lamp gets a registry number of its own, from 0x2000..0x3F7F, in a new file
   `registry/lamps.txt` (number, lamp id as in its header, publisher), never reused. Its machine genies' wide type is
   (the lamp's number : the genie's machine id), written in WTYPE by **whatever firmware** loaded the lamp. A project
   saved in Wishes with the MD lamp's TRX-SD opens with TRX-SD in RIFT when RIFT has the MD lamp installed, and as an
@@ -90,7 +90,7 @@ No hash or stand-in choice is needed: the older firmware's own load turns the by
 
 ## 4. What changes, by part [S]
 
-1. **Spec** (`spec/envelope.md` 3.1, 5): WTYPE (kernel section, sound records, 3 B); a stamp field **WUSES** next to
+1. **Spec** (`spec/envelope.md` 3.1, 5): WTYPE (kernel section, sound records, 2 B); a stamp field **WUSES** next to
    USES (its writer, then the wide types the project's sounds use, 4 B each), so USES is unchanged. WUSES names its
    writer (number and version): a reader honours it only when the stamp's LAST is that writer, because an older
    firmware's save rewrites LAST and USES but keeps WUSES as it was. `spec/data-rule.md` 5.1: a wide type the firmware
@@ -107,7 +107,7 @@ No hash or stand-in choice is needed: the older firmware's own load turns the by
    loop, the pages and the preset ENGINE filter look at the slot [?: each site to list]. Every place that reads
    `sound+0xDE` signed (`mvs.b`) must treat 128..254 as "wide", never as a negative index [?: list them].
 5. **Registry:** no blocks for wide types. Firmware numbers 0..0x1FFF; a new `registry/lamps.txt` (2.1) with its check
-   (no number or lamp id twice; numbers 0x2000..0x3FFF). `registry/machines.txt` gets wide entries (owner, machine, name) for the manager's
+   (no number or lamp id twice; numbers 0x2000..0x3F7F). `registry/machines.txt` gets wide entries (owner, machine, name) for the manager's
    Presets tab, lamps' machines included.
 6. **The web manager and the conformance kit:** read the flag and WTYPE in presets and projects; the kit checks
    WTYPE and WUSES.
@@ -117,7 +117,7 @@ No hash or stand-in choice is needed: the older firmware's own load turns the by
 - Sounds in other places: the kit's sounds, the sound pool, sound locks in patterns, SysEx sound dumps, Overbridge,
   stock's preset index (it keeps byte 244 per preset [M: Wishes' `csrc/presets/engfilt.c`]).
 - Stage 1: whether its own saver (stock 1.12 inside Multitone) keeps sound links.
-- Cell room: a sound's record grows by WTYPE (3 B plus its tag and length).
+- Cell room: a sound's record grows by WTYPE (2 B plus its tag and length: 6 B).
 
 ## 6. Next (after the User's go)
 

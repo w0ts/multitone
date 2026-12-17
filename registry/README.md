@@ -6,7 +6,7 @@ Two files, read by every Multitone firmware's build and by the conformance kit:
   `spec/identity.md`), the machine-type block it gives its own engines, its +Drive ranges, its RAM ranges, and the
   formats of others it implements;
 - `formats.txt`: one line per +Drive format: its magic, its owner (a number), its ranges.
-- `lamps.txt`: one line per published lamp: its number (0x2000..0x3FFF), its lamp id as in its header, its
+- `lamps.txt`: one line per published lamp: its number (0x2000..0x3F7F), its lamp id as in its header, its
   publisher. A lamp's machines are stored as wide types under that number (`spec/envelope.md` 3.1), in every
   firmware that loads it.
 
@@ -17,7 +17,7 @@ implements.
 
 ## Submit your lamp, by pull request
 
-Add one line to `lamps.txt`: the next free number of 0x2000..0x3FFF, the lamp id exactly as in your lamp file's header
+Add one line to `lamps.txt`: the next free number of 0x2000..0x3F7F, the lamp id exactly as in your lamp file's header
 (a free one), your name as publisher, a few words. Run `python3 registry/check.py`. Your lamp's machines are then
 (that number : the genie's own machine id) in every firmware.
 

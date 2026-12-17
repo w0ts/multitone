@@ -6,7 +6,8 @@
 #
 # One line per published lamp, assigned first-come by pull request, never reused. Checked by registry/check.py.
 # Fields are separated by " | ":
-#   number      0x2000..0x3FFF (firmwares take 0..0x1FFF, firmwares.txt); also the lamp's section in a record's envelope
+#   number      0x2000..0x3F7F (firmwares take 0..0x1FFF, firmwares.txt; 0x3F80.. never: a wide type's byte would
+#               be stock's 0xFF); also the lamp's section in a record's envelope
 #   lamp id     as in the lamp file's header (WLMP, 8 characters at most, printable ASCII, no space)
 #   publisher   up to 16 ASCII characters
 #   what        a few words

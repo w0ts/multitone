@@ -51,11 +51,12 @@ class Python(unittest.TestCase):
             self.assertEqual(W.wtype_read(b, b"", 2)[0], W.NARROW, b)
 
     def test_owner_bits_in_the_byte(self):
-        self.assertEqual(W.wtype_value(*OVERTONE_PRISM), (0x80, bytes([5, 0, 9])))
-        self.assertEqual(W.wtype_value(*MD_TRXSD), (0xA0, bytes([1, 0, 3])))   # bit 13: a lamp, in the byte
-        self.assertEqual(W.wtype_value(0x3FFF, 0xFFFF)[0], 0xBF)               # never stock's 0xFF
-        with self.assertRaises(ValueError):
-            W.wtype_value(0x4000, 0)
+        self.assertEqual(W.wtype_value(*OVERTONE_PRISM), (0x80, bytes([0x0A, 0x09])))   # 5 << 9 | 9
+        self.assertEqual(W.wtype_value(*MD_TRXSD), (0xC0, bytes([0x02, 0x03])))   # bit 13: a lamp, in the byte
+        self.assertEqual(W.wtype_value(0x3F7F, 0x1FF), (0xFE, bytes([0xFF, 0xFF])))   # never stock's 0xFF
+        for owner, machine in ((0x3F80, 0), (0x4000, 0), (5, 0x200)):
+            with self.assertRaises(ValueError):
+                W.wtype_value(owner, machine)
 
     def test_read_back(self):
         for owner, machine in (OVERTONE_PRISM, MD_TRXSD):
@@ -63,8 +64,8 @@ class Python(unittest.TestCase):
             self.assertEqual(W.wtype_read(byte, rec, 2), (W.WIDE, owner, machine))
 
     def test_lost(self):
-        self.assertEqual(W.wtype_read(0xA0, b"", 2), (W.WIDE_LOST, 0x2000, 0))
-        self.assertEqual(W.wtype_read(0xA0, M.tlv({0x0010: b"w"}), 1), (W.WIDE_LOST, 0x2000, 0))   # Wishes' alone
+        self.assertEqual(W.wtype_read(0xC0, b"", 2), (W.WIDE_LOST, 0x2000, 0))
+        self.assertEqual(W.wtype_read(0xC0, M.tlv({0x0010: b"w"}), 1), (W.WIDE_LOST, 0x2000, 0))   # Wishes' alone
 
     def test_wuses_counts_only_for_its_writer(self):
         ksec = M.kernel_section(RIFT, types=(0,))
@@ -121,8 +122,8 @@ class C(unittest.TestCase):
         return n, (bytes(b[:n]) if n >= 0 else b""), v.value, byte.value
 
     def test_read_agrees(self):
-        cases = [(b, b"", 2) for b in (0, 57, 127, 128, 0xA0, 0xFE, 255)]
-        for owner, machine in (OVERTONE_PRISM, MD_TRXSD, (0x3FFF, 0xFFFF)):
+        cases = [(b, b"", 2) for b in (0, 57, 127, 128, 0xC0, 0xFE, 255)]
+        for owner, machine in (OVERTONE_PRISM, MD_TRXSD, (0x3F7F, 0x1FF)):
             byte, rec = W.sound_record(owner, machine, {3: M.tlv({0x10: b"x"})})
             cases.append((byte, rec, 2))
         cases.append((0x80, M.tlv({0x10: b"x"}), 1))
@@ -138,8 +139,9 @@ class C(unittest.TestCase):
         n2 = self.lib.mt_wtype_clear(b, U32(n), ctypes.byref(v), U32(M.REC_MAX))
         self.assertEqual((bytes(b[:n2]), v.value), (wishes, 1))     # spelt as before: version 1, the same bytes
 
-    def test_write_refuses_owner_past_14_bits(self):
-        self.assertEqual(self.write(b"", 2, 0x4000, 1)[0], -1)
+    def test_write_refuses_what_does_not_fit(self):
+        for owner, machine in ((0x3F80, 1), (0x4000, 1), (5, 0x200)):
+            self.assertEqual(self.write(b"", 2, owner, machine)[0], -1, (owner, machine))
 
     def test_wuses_bytes_agree(self):
         w = (U32 * (W.WUSES_MAX + 2))()

@@ -2,7 +2,7 @@
 #
 # One line per firmware, assigned first-come by pull request, never reused. Checked by registry/check.py on every
 # pull request (.github/workflows/registry.yml). Fields are separated by " | ":
-#   number          u16, 0..0x1FFF (0x2000..0x3FFF are lamps', lamps.txt); 0 = Elektron's stock firmware (a stock
+#   number          u16, 0..0x1FFF (0x2000..0x3F7F are lamps', lamps.txt); 0 = Elektron's stock firmware (a stock
 #                   project carries no section of its own)
 #   id              4 letters or digits, upper case (shown in the directory and logs)
 #   brand           as in the identity (spec/identity.md), up to 16 ASCII characters

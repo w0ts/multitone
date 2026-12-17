@@ -7,7 +7,7 @@ import struct
 from . import mtdata as M
 
 WIDE_FLAG = 0x80                    # the stored machine byte's top bit (0x80..0xFE; 0xFF is stock's own value)
-OWNER_LAMP, OWNER_MAX = 0x2000, 0x3FFF
+OWNER_LAMP, OWNER_MAX, MACHINE_MAX = 0x2000, 0x3F7F, 0x1FF   # owner 14 bits (0x3F80..: byte 0xFF), machine 9
 K_WTYPE, K_WUSES = 0x4006, 0x0005   # a sound's kernel field (tied to the stock part); the stamp's field
 WUSES_MAX = 32
 NARROW, WIDE, WIDE_LOST = 0, 1, 2
@@ -18,25 +18,27 @@ def is_wide(byte: int) -> bool:
 
 
 def wtype_value(owner: int, machine: int) -> tuple[int, bytes]:
-    """(the stored byte, WTYPE's value) for OWNER : MACHINE"""
-    if not 0 <= owner <= OWNER_MAX or not 0 <= machine <= 0xFFFF:
+    """(the stored byte, WTYPE's value) for OWNER : MACHINE: the byte holds the owner's bits 13..7, WTYPE a u16,
+    (owner & 0x7F) << 9 | machine"""
+    if not 0 <= owner <= OWNER_MAX or not 0 <= machine <= MACHINE_MAX:
         raise ValueError(f"owner {owner:#x} : machine {machine:#x} is not a wide type")
-    return WIDE_FLAG | owner >> 8, struct.pack(">BH", owner & 0xFF, machine)
+    return WIDE_FLAG | owner >> 7, struct.pack(">H", (owner & 0x7F) << 9 | machine)
 
 
 def wtype_read(byte: int, rec: bytes, version: int) -> tuple[int, int, int]:
-    """mt_wtype_read -> (NARROW / WIDE / WIDE_LOST, owner, machine); for WIDE_LOST the owner's bits 14..8 only"""
+    """mt_wtype_read -> (NARROW / WIDE / WIDE_LOST, owner, machine); for WIDE_LOST the owner's bits 13..7 only"""
     byte &= 0xFF
     if not is_wide(byte):
         return NARROW, 0, 0
-    hi = (byte & 0x7F) << 8
+    hi = (byte & 0x7F) << 7
     if not rec or not M.rec_valid(rec, version):
         return WIDE_LOST, hi, 0
     sec = M.sections(rec, version).get(M.SEC_KERNEL)
     found, at, n = M.tlv_find(sec[1], K_WTYPE) if sec else (False, 0, 0)
-    if not found or n != 3:
+    if not found or n != 2:
         return WIDE_LOST, hi, 0
-    return WIDE, hi | sec[1][at], M.be16(sec[1], at + 1)
+    v = M.be16(sec[1], at)
+    return WIDE, hi | v >> 9, v & MACHINE_MAX
 
 
 def sound_record(owner: int, machine: int, others: dict[int, bytes] | None = None) -> tuple[int, bytes]:
@@ -99,7 +101,9 @@ def wuses_problems(ksec: bytes) -> list[str]:
     if any(a >= b for a, b in zip(p[3], p[3][1:])):
         out.append("WUSES' wide types are not strictly ascending")
     if any(o > OWNER_MAX for o, _ in p[3]):
-        out.append("WUSES names an owner above 0x3FFF")
+        out.append(f"WUSES names an owner above {OWNER_MAX:#x}")
+    if any(m > MACHINE_MAX for _, m in p[3]):
+        out.append(f"WUSES names a machine above {MACHINE_MAX:#x}")
     if not p[3] and not p[2]:
         out.append("WUSES is empty (a project with no wide type carries none)")
     return out

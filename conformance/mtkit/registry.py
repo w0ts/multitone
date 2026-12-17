@@ -17,7 +17,7 @@ CEIL_ALIGN = 0x800              # the ceiling is rounded down to 1 MiB
 TYPES_MAX = 62                  # the DSP's machine lookup holds types 0..62
 NUMBER_MAX = 0x3FFF             # an envelope section's number: 14 bits (spec/envelope.md 3)
 FIRMWARE_MAX = 0x1FFF           # firmwares 0..0x1FFF, lamps 0x2000..0x3FFF (spec/envelope.md 3.1, wide types)
-LAMP_MIN = 0x2000
+LAMP_MIN, LAMP_MAX = 0x2000, 0x3F7F   # 0x3F80..: a wide type's byte would be stock's 0xFF
 STOCK, KERNEL = 0, 1
 
 
@@ -240,8 +240,8 @@ def _lamp_faults(reg: Registry) -> list[str]:
             if k in seen:
                 out.append(f"lamps line {x.line}: {label} {k} is line {seen[k]}'s already")
             seen.setdefault(k, x.line)
-    out += [f"lamps line {x.line}: number {x.number:#x} outside {LAMP_MIN:#x}..{NUMBER_MAX:#x}"
-            for x in reg.lamps if not LAMP_MIN <= x.number <= NUMBER_MAX]
+    out += [f"lamps line {x.line}: number {x.number:#x} outside {LAMP_MIN:#x}..{LAMP_MAX:#x}"
+            for x in reg.lamps if not LAMP_MIN <= x.number <= LAMP_MAX]
     out += [f"line {f.line} ({f.id}): number {f.number:#x} above {FIRMWARE_MAX:#x} (lamps take {LAMP_MIN:#x}..)"
             for f in reg.firmwares if f.number > FIRMWARE_MAX]
     return out

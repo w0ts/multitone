@@ -50,15 +50,16 @@ and saves it as it is); bit 14 = tied to the stock part (dropped when the sound'
 
 A sound's machine is one stored byte (stored byte 244, live `sound+0xDE`). **Top bit 0** (0..127): the machine, as
 always; 255 is stock's own value and is read the same way. **Top bit 1** (0x80..0xFE): a **wide type**,
-`owner (15 bits) : machine (16 bits)`:
+`owner (14 bits) : machine (9 bits)`:
 
-- **owner**: a registry number: a firmware (0x0000..0x1FFF, `registry/firmwares.txt`) or a lamp (0x2000..0x3FFF,
-  `registry/lamps.txt`); 0x4000..0x7FFF are reserved. **machine**: the owner's own numbering. A lamp's machine has the
-  same wide type in every firmware that loads the lamp.
-- **The byte** holds `0x80 | owner >> 8` (the owner's bits 14..8, so whether it is a lamp's).
-- **WTYPE**, tag **0x4006** in the kernel's section (1) of the sound's record: 3 B, the owner's low 8 bits, then the
-  machine (u16). Bit 14 is set (tied to the stock part: dropped when the sound's machine changes); it is never MUST.
-- **Reading:** a byte below 0x80 or 255: that machine, WTYPE ignored. A wide byte with a WTYPE of 3 B: the wide type.
+- **owner**: a registry number (an envelope section's 14 bits): a firmware (0x0000..0x1FFF, `registry/firmwares.txt`)
+  or a lamp (0x2000..0x3F7F, `registry/lamps.txt`); 0x3F80..0x3FFF are never given (their byte would be stock's 0xFF).
+  **machine**: the owner's own numbering, 0..511. A lamp's machine has the same wide type in every firmware that loads
+  the lamp.
+- **The byte** holds `0x80 | owner >> 7` (the owner's bits 13..7, so whether it is a lamp's).
+- **WTYPE**, tag **0x4006** in the kernel's section (1) of the sound's record: a u16, `(owner & 0x7F) << 9 | machine`.
+  Bit 14 is set (tied to the stock part: dropped when the sound's machine changes); it is never MUST.
+- **Reading:** a byte below 0x80 or 255: that machine, WTYPE ignored. A wide byte with a WTYPE of 2 B: the wide type.
   A wide byte without it (the link lost, a version 1 record): an **unknown machine**: shown "?", silent, its values
   and its byte saved back as they came.
 - **Writing:** a firmware that saves a sound on a wide machine writes both the byte and WTYPE; one that moves a sound

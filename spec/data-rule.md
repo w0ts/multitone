@@ -68,19 +68,22 @@ Python `wide_compatible` in `conformance/mtkit/wide.py`.
 
 Before stock reads the working project, the firmware reads the working project's stamp. Not compatible: stock is told
 to start with an empty project (it does not read the working project) and not to write anything over it; at the
-first screen the firmware asks, with stock's own YES/NO window:
+first screen the firmware asks, with a two-row list in stock's own window (UP/DOWN and YES; the kit since Multitone
+1.2.1, a YES/NO question before):
 
-    MADE WITH <NAME> <VERSION>
-    NEW PROJECT? NO: LOAD
+    <NAME> <VERSION> PROJECT:
+      LOAD A PROJECT
+      START NEW (DROPS IT)
 
-or, when the held project has unsaved changes (its bank's header says so):
+or, when the held project has unsaved changes (its bank's header says so), with the title:
 
-    <NAME> <VERSION>: UNSAVED
-    NEW LOSES IT. NO:LOAD
+    <NAME> <VERSION> LEFT AN
+    UNSAVED PROJECT:
 
-YES: the empty project is the working project from now on. NO: the window closes and the project stays held until
-the user loads or creates a project from stock's PROJECT menu. Until then nothing is written over the held project:
-power off, and it is still there for its own firmware.
+LOAD A PROJECT (lit first): the window closes and the project stays held until the user loads or creates a project from
+stock's PROJECT menu. Until then nothing is written over the held project: power off, and it is still there for its own
+firmware. START NEW: the empty project is the working project from now on. NO does nothing: the question stays until a
+row is taken.
 
 ### 5.3 Loading a project from a slot
 

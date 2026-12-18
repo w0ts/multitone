@@ -1,12 +1,14 @@
 /* Stage 1's LOAD / NEW question on stock 1.12's screen (2026-11-29, the User: "keep the question, show it cleanly").
  *
- * The question itself is boot112.c's (shared with Wishes, byte for byte): mt112_poll opens stock's ConfirmWindow over
+ * The question itself is boot112.c's (shared with Wishes, byte for byte): mt112_poll opens its window (stock's
+ * MultiChoiceWindow as a two-row list since 2026-12-16; stock's ConfirmWindow before) over
  * MainScreenView and returns 1 on every pass while it is up. Wishes turns that 1 into stock's dirty byte (page.c:
  * SET_DIRTY), so the window is drawn again each pass. Stage 1's mt1_poll returned the 1 as the redraw test's answer
  * without the byte: stock's UI loop (0x4002e46c) then takes the other buffer and pushes it, but its draw 0x4011d60a
  * draws only when the byte (screen + 32) is set, so every pass put an UNDRAWN buffer on the glass: the two last frames
  * alternated (the flashing top row, pages over each other; page.c's RECORDER note of v0.15..v0.19 is the same
- * mechanism). The window being modal (YES / NO only), every other key did nothing.
+ * mechanism). The window being modal, every other key did nothing. (The list's UP / DOWN redraw it themselves: stock's
+ * MultiChoiceWindow marks the screen dirty when its lit row moves, 0x401188dc.)
  *
  * Here, for stage 1 only:
  *   - the question waits for stock's UI to be up and idle on its main page: MainScreenView this screen's, the
@@ -15,8 +17,8 @@
  *     drawn its page and has nothing pending), over at least IDLE_PASSES passes. If that never happens, the question still opens after
  *     LATE_TICKS of passes with MainScreenView this screen's (a hold with no question would leave only stock's own
  *     PROJECT menu to release it);
- *   - the screen is marked dirty ONCE when the window opens (mt112_asked 0 -> 1) and once when it closes (1 -> 2 YES
- *     or 3 NO; the window's own close draws too), never on the passes in between: then stock's own isDirty decides,
+ *   - the screen is marked dirty ONCE when the window opens (mt112_asked 0 -> 1) and once when it closes (1 -> 2
+ *     START NEW or 3 LOAD A PROJECT; the window's own close draws too), never on the passes in between: then stock's own isDirty decides,
  *     as for its own questions (SAVE ...?).
  * mt112_poll still runs every pass once the question may open (the hold's release by stock's LOAD / NEW, the stamps). */
 #include "../mtdata/boot.h"

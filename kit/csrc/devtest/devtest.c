@@ -34,7 +34,18 @@
  * dt_inv it takes the new state and sends the whole frame once (stock's 0x40131f54: every group, the 0xB8,
  * the swap), else stock's diff. dt_poll asks for a redraw while they differ, so an idle screen turns too.
  * The two buffers are never touched: SCREEN reads the normal image, STATE says whether the glass is
- * inverted. Nothing is saved: a reboot starts disarmed and upright; the auto-disarm turns it back. */
+ * inverted. Nothing is saved: a reboot starts disarmed and upright; the auto-disarm turns it back.
+ *
+ * Remote turns past stock's knob rest (2026-12-17, the User: "fix it once for all. this problem comes back every 2
+ * days"). Stock's knob step 0x4011364e(state, encoder, counts, table, pushed) keeps a rest per encoder (+16 of the
+ * encoder's 20 bytes from state + 32; its tick 0x40113594 adds 1 up to 48): while the rest is above 24 a record only
+ * takes 3 x its counts off it and moves nothing, stock's guard against a knob nudged after a pause. A hand's turn is
+ * ~15 records a second and gets past it; a remote turn is one or two records after a pause, so it was eaten whole and
+ * `dn2ui turn B +5` moved nothing (2026-11-14, 12-14, 12-15, 12-17 on the DN2; scripts/emu_remote_turn.py). So the
+ * knob step's entry jumps to dt_knob (Wishes' edit, dnfw.waverider.coldfire KNOB_STEP_SITE): while armed, a step on
+ * an encoder the channel turned within TURN_MS starts with that encoder's rest at 0, then stock's step runs as ever
+ * (glass.S dt_knob_stock). The panel's own turns and every other path keep stock's guard. BUILDINFO's CAP_TURN says
+ * the entry is ours (read from the code, so a build without the edit never claims it); the tool warns without it. */
 #include "devtest.h"
 #ifndef DT_STAGE1                                /* (stage 1, csrc/multitone/s1dbg.c: MOD_VERSION by -D) */
 #include "wr_gen.h"                              /* MOD_VERSION (dnfw.modversion) */
@@ -70,6 +81,9 @@
 #define TRACE_N 64u                              /* the trace ring (a power of two) */
 #define MAX_MS 10000u                            /* the longest delay or hold an event may ask */
 #define ENC_MAX 30                               /* the firmware clamps a flushed delta to +-30 */
+#define KNOB_STEP_AT 0x4011364Eu                 /* stock's knob step; Wishes' edit puts a jmp to dt_knob there */
+#define TURN_MS 1500u                            /* a knob step this soon after a remote record of its encoder is ours */
+#define KNOB_REST 16u                            /* the rest's place in an encoder's 20 bytes of knob state */
 
 /* capability bits (BUILDINFO): which commands this build answers */
 #define CAP_TLM      (1u << 0)
@@ -86,6 +100,7 @@
 #define CAP_INVERT   (1u << 11)                  /* the glass inverted while armed; STATE's byte 88 */
 #define CAP_USBCFG   (1u << 12)                  /* REMOTE CONTROL in USB CONFIG (usbcfg.c); BUILDINFO's last byte */
 #define CAP_MON      (1u << 13)                  /* the debug monitor, command 80 (monitor.c) */
+#define CAP_TURN     (1u << 14)                  /* remote turns past stock's knob rest (dt_knob; set at run time) */
 #ifdef DT_STAGE1                                 /* stage 1's stock 1.12 (s1dbg.c): no profiler, glass, USB CONFIG or monitor */
 #define CAPS (CAP_INFO | CAP_SWITCH | CAP_PEEK | CAP_COUNTERS | CAP_TRACE | CAP_STATE | CAP_SCREEN | CAP_ARM | CAP_KEY)
 #else
@@ -166,6 +181,9 @@ static u16 p_val[PEND] D;
 static u32 p_order[PEND] D, p_next D = 0;        /* the order the events came in */
 static u32 rel_at[CODES] D;                      /* each injected key's release tick, 0 not held */
 static u32 held_lo D = 0, held_hi D = 0;         /* injected keys down: codes 1..32, 33..54 */
+#ifndef DT_STAGE1
+static u32 turn_at[10] D;                        /* each knob-step encoder: the tick of its last remote record | 1, 0 none */
+#endif
 /* counters (COUNTERS; RESET zeroes them) */
 #define C_CMDS 0
 #define C_REFUSED 1
@@ -386,6 +404,42 @@ static void disarm(u32 why)
     trace(TR_DISARM, why, 0);
 }
 
+#ifndef DT_STAGE1
+/* a remote record of the panel's encoder CODE (0..7 A..H, 8 LEVEL) marked for the knob step's encoders: A..H are its
+ * 0..7; LEVEL/DATA is 8 on a parameter page (measured in the stock 1.12 emulator, 2026-12-17, scripts/emu_remote_turn.py)
+ * and 9 on a menu's rows (0x4011c304 hands it on as 9: knobs/knob.h), so both */
+static void turn_mark(u32 code)
+{
+    u32 now = clock_now() | 1u;
+    turn_at[code < 8u ? code : 8u] = now;
+    if (code >= 8u)
+        turn_at[9] = now;
+}
+
+/* stock's knob step's entry (0x4011364e, by jmp; KNOB_STEP_AT): the rest emptied for a remote record, then stock's */
+int dt_knob(u8 *state, u32 enc, int counts, const void *table, u32 pushed)
+{
+    extern int dt_knob_stock(u8 *state, u32 enc, int counts, const void *table, u32 pushed);   /* glass.S */
+    if (armed && enc < 10u) {
+        u32 t = turn_at[enc];
+        if (t && (int)(clock_now() - t) < (int)ms_ticks(TURN_MS))
+            *(volatile int *)(state + 32u + 20u * enc + KNOB_REST) = 0;
+    }
+    return dt_knob_stock(state, enc, counts, table, pushed);
+}
+#endif
+
+static u32 caps_now(void)                        /* CAPS, and CAP_TURN when the knob step's entry jumps to dt_knob */
+{
+#ifdef DT_STAGE1
+    return CAPS;
+#else
+    const volatile u8 *e = (const volatile u8 *)KNOB_STEP_AT;
+    u32 to = (u32)e[2] << 24 | (u32)e[3] << 16 | (u32)e[4] << 8 | e[5];
+    return CAPS | (e[0] == 0x4Eu && e[1] == 0xF9u && to == (u32)dt_knob ? CAP_TURN : 0u);
+#endif
+}
+
 static void play(u32 k)                          /* one queued event, due now */
 {
     u32 kind = p_kind[k], code = p_code[k], val = p_val[k];
@@ -404,6 +458,9 @@ static void play(u32 k)                          /* one queued event, due now */
         }
     } else if (kind == 2) {                      /* encoder: VAL a signed delta */
         int d = (int)(short)val;
+#ifndef DT_STAGE1
+        turn_mark(code);                         /* (before the record exists: dt_knob looks back TURN_MS) */
+#endif
         u32 sr = irq_off();
         PANEL_ENCODER(code, d);
         irq_restore(sr);
@@ -634,7 +691,7 @@ NOJT u32 dt_rx(u32 cmd, const u8 *rq, u32 n, u8 *rp, u32 r, u8 *st)
         put32(rp + r, 0x44544231u); r += 4;      /* 'DTB1' */
         rp[r++] = 0; rp[r++] = DT_PROTO;
         rp[r++] = 0x01; rp[r++] = 0x12;          /* OS 1.12 */
-        put32(rp + r, CAPS); r += 4;
+        put32(rp + r, caps_now()); r += 4;
         rp[r++] = DT_SW_N;
         rp[r++] = 128; rp[r++] = 64;             /* the screen, 1 bpp */
         rp[r++] = NCHUNK;

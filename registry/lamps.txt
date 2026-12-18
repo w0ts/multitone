@@ -18,3 +18,4 @@
 0x2002 | md       | w0ts | Machinedrum-style machines (MACHINEDRUM, TRX-SD)
 0x2003 | wish-ins | w0ts | WISHES INS: the small track inserts
 0x2004 | wish-fx  | w0ts | WISHES FX: FDN8, XDLY, CHOR, WIDE, JUNO, the A2 filter models, FILTER 2
+0x3F7F | widetest | w0ts | TEST ONLY, never published: the wide machine checks of Wishes' gate (the last number)

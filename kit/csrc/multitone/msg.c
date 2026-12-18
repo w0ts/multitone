@@ -222,7 +222,10 @@ void mt1_show_bar(const char *const *lines, u32 n, u32 pct)
 
 /* room for N more bytes in stock's 4 KiB UART ring, by stock's own test (0x4000220c: it waits while 4096 - the
  * bytes in flight < the bytes queued + N), with a margin: a bar update is skipped rather than ever waited for */
-static int ring_room(u32 n)
+#ifndef MT1_KERNEL                                   /* (stage 1's kernel: menu.c asks it too) */
+static
+#endif
+int mt1_ring_room(u32 n)
 {
 #ifdef MT1_EARLY
     if (mt1_io_early)
@@ -237,7 +240,7 @@ void mt1_bar(u32 pct)
 {
     if (pct > 100u)
         pct = 100u;
-    if (mt1_msg.bar == NO_BAR || pct <= mt1_msg.bar || !ring_room(BAR_BYTES))
+    if (mt1_msg.bar == NO_BAR || pct <= mt1_msg.bar || !mt1_ring_room(BAR_BYTES))
         return;
     volatile u8 *fb = back();
     u32 c0 = BAR_X0 & ~7u, c1 = BAR_X1;

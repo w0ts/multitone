@@ -60,7 +60,7 @@ struct mt1_slot {
 /* Multitone's own version (the User, 2026-11-28), and its build date: the source commit's (MT1_DATE, YYYY-MM-DD, set
  * by scripts/gen_multitone_code.py and recorded in multitone_code.json, so a rebuild stays byte for byte). Stage 1's
  * boot frame shows "MULTITONE" and "MT1_RELEASE MT1_DATE" (stage1.c show_s1). */
-#define MT1_RELEASE      "1.1.0"
+#define MT1_RELEASE      "1.2.1"
 
 /* a slot's header in format v2 (docs/design/multitone/multiboot.md, "Stage 1 speed, round 2"): the first 128 B of its first
  * sector; the first 56 B as v1's (magic, version, base, len, crc, flags, name). The payload after the header sector:
@@ -332,6 +332,10 @@ uint32_t mt_fg_state(void *fs);              /* the boot task's state call, 0x40
 #define MT1_FM_DEBOUNCE_MS 20u
 #define MT1_FM_TIMEOUT_MS  60000u
 #define MT1_FM_NOTE_MS     300u              /* the bottom line (the cursor's note) once no press for this long */
+/* 1.2.1 (the User, 2026-12-18: "can the up down keys repeat after a bit, like normal ones"): stock's own repeat, 24
+ * panel ticks after the press (0.2 s), then one every 8 (docs/design/effects/inserts.md in dn2-wishes, measured) */
+#define MT1_FM_REPEAT_MS       200u
+#define MT1_FM_REPEAT_EVERY_MS 67u
 #define MT1_FM_SPINS       0x40000000u
 
 enum { MT1_FM_IDLE = 0, MT1_FM_HELD = 1, MT1_FM_OPEN = 2, MT1_FM_DONE = 3 };
@@ -370,6 +374,9 @@ extern uint16_t mt1_font_s[64];                                       /* menu.c:
 void mt1_show(const char *const *lines, uint32_t n);
 void mt1_show_bar(const char *const *lines, uint32_t n, uint32_t pct);   /* the bar on top, the lines under it */
 void mt1_bar(uint32_t pct);
+#ifdef MT1_KERNEL
+int mt1_ring_room(uint32_t n);                /* msg.c: stock's UART ring has room for N more bytes (early: always) */
+#endif
 void mt1_panel_quiet(void);                                           /* (guest.h) before our soft reset */
 void mt1_name(char *out, const char *name, uint32_t slot);
 void mt1_slot_lines(char *out3, char *out4, const char *name, uint32_t slot);  /* BOOTING SLOT n, NAME */

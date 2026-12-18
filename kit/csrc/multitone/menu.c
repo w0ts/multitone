@@ -9,7 +9,7 @@
  * (drawn once the cursor rests; 2026-12-02) (the valid slots: number, identity and note, list.c; the root's pick
  * marked '*', then 1.12 + MULTITONE), the cursor row inverted, scrolled to keep the cursor in view. Whole frame first, then
  * only the pages that change, and only while stock's UART ring has room for them (stock's own test, as msg.c's
- * ring_room): a draw that does not fit waits for a later pass, never blocks.
+ * mt1_ring_room): a draw that does not fit waits for a later pass, never blocks.
  *
  * The keys come from stock's button state (0x445A2E30, a byte a panel channel), which stock's panel interrupt keeps
  * (eDMA channel 34's interrupt 0x40001f1a -> 0x4011ffbc -> 0x4011fc8c, interrupt level 3; nothing of it runs in a
@@ -24,10 +24,11 @@
  * path's, on stock's button state.
  *
  * Time is DMA timer 0's counter (132 MHz, free running; it wraps every 32.5 s, so the menu adds up the differences of
- * successive reads). A key counts once its state stayed the same for MT1_FM_DEBOUNCE_MS; only presses act (one move a
- * press, however the contact bounces). The menu waits for PLAY's release before it reads a key. No key for
- * MT1_FM_TIMEOUT_MS after the release, or PLAY never released for that long: stock goes on. A bounded count of polls
- * (MT1_FM_SPINS) ends it too, should the counter ever stand still: it never hangs.
+ * successive reads). A key counts once its state stayed the same for MT1_FM_DEBOUNCE_MS; a press acts once (one move a
+ * press, however the contact bounces), and UP or DOWN held repeats as stock's arrows do (1.2.1: MT1_FM_REPEAT_MS, then
+ * every MT1_FM_REPEAT_EVERY_MS, while the key reads down). The menu waits for PLAY's release before it reads a key. No
+ * key for MT1_FM_TIMEOUT_MS after the release, or PLAY never released for that long: stock goes on. A bounded count of
+ * polls (MT1_FM_SPINS) ends it too, should the counter ever stand still: it never hangs.
  *
  *   YES on a firmware        -> the root written (pick = its slot, pending 0, tries 0, last why PLAY); mt1_late chains
  *                               it at once (the same code as a normal chain: no extra boot of stock);
@@ -53,11 +54,6 @@ typedef uint8_t u8;
 #define TICKS_MS    132000u
 #define P_GROUP     ((void (*)(u32, u32, const u8 *))0x40131F04u)   /* stock: one group (column, page, 8 bytes) */
 #define P_SHOW      ((void (*)(void))0x40131EECu)                    /* stock: the panel's show (0xB8) */
-#define P_QUEUED    (*(volatile const u32 *)0x4058E5D8u)              /* stock's UART ring (msg.c ring_room) */
-#define P_CITER     (*(volatile const uint16_t *)0xFC045474u)
-#define P_BITER     (*(volatile const uint16_t *)0xFC04547Cu)
-#define P_HEAD      (*(volatile const u32 *)0x4058E5D0u)
-#define P_SENT      (*(volatile const u32 *)0x4058E5DCu)
 #define PAGE_BYTES  (16u * 10u)                                      /* a page on the wire: 16 groups of 10 bytes */
 #define W           128u
 #define ADV         6u
@@ -143,18 +139,22 @@ static u32 text_at(const char *s, u32 x0, u32 x, u32 small)
     return s[i] ? glyph((u8)s[i], (x - x0) % adv, small) : 0;
 }
 
+/* V (0..99) in decimal at S + N -> the next place */
+static u32 number(char *s, u32 n, u32 v)
+{
+    if (v >= 10u)
+        s[n++] = (char)('0' + v / 10u);
+    s[n++] = (char)('0' + v % 10u);
+    return n;
+}
+
 /* "N/T": the cursor's row and the rows, right-aligned to column 126 of the title page */
 static u32 counter_at(u32 x)
 {
     char s[8];
-    u32 n = 0, a = mt1_fm.cursor + 1u, t = mt1_fm.rows + 1u;
-    if (a >= 10u)
-        s[n++] = (char)('0' + a / 10u);
-    s[n++] = (char)('0' + a % 10u);
+    u32 n = number(s, 0, mt1_fm.cursor + 1u);
     s[n++] = '/';
-    if (t >= 10u)
-        s[n++] = (char)('0' + t / 10u);
-    s[n++] = (char)('0' + t % 10u);
+    n = number(s, n, mt1_fm.rows + 1u);
     s[n] = 0;
     u32 x0 = W - 1u - (n * ADV - 1u);
     return text_at(s, x0, x, 0);
@@ -179,15 +179,6 @@ static u32 cell(u32 page, u32 x)
 static volatile u8 *back(void)
 {
     return mt1_p_back();
-}
-
-/* stock's 4 KiB UART ring has room for N more bytes (msg.c ring_room: stock's own test 0x4000220c, a margin) */
-static int ring_room(u32 n)
-{
-    if (mt1_io_early)
-        return 1;
-    u32 used = ((u32)P_CITER - (u32)P_BITER + P_HEAD - P_SENT) & 0xFFFu;
-    return 4096u - used >= P_QUEUED + n + 64u;
 }
 
 /* the pages in MASK (bit p = page p), composed (or blank) into BACK and sent, then one show */
@@ -225,7 +216,7 @@ static u32 flush(u32 dirty)
 {
     if (!dirty)
         return 0;
-    if (!ring_room(count(dirty) * PAGE_BYTES + 1u)) {
+    if (!mt1_ring_room(count(dirty) * PAGE_BYTES + 1u)) {
         mt1_fm.deferred++;
         return dirty;
     }
@@ -263,23 +254,21 @@ static u32 sample(void)
     return mt1_keys12() & K_MASK;
 }
 
-/* the root with PICK (pending 0, tries 0, last why PLAY), from the scan's copy or new -> 0 written, into OUT */
-static int write_pick(u32 pick, struct mt1_root *out)
+/* the root with PICK (pending 0, tries 0, last why PLAY), from the scan's copy or new, made in R -> 0 written (R is
+ * the root to chain only then) */
+static int write_pick(u32 pick, struct mt1_root *r)
 {
-    struct mt1_root r;
-    for (u32 i = 0; i < sizeof r / 4u; i++)
-        ((u32 *)&r)[i] = mt1_list.root_ok ? ((const u32 *)&mt1_list.root)[i] : 0;
-    r.magic = MT1_MAGIC_ROOT;
-    r.version = MT1_VERSION;
-    r.pick = pick;
-    r.pending = 0;
-    r.tries = 0;
-    r.last_why = MT1_WHY_PLAY;
-    r.spare &= ~MT1_ROOT_GONE;                            /* (the User's choice made) */
-    if (!mt1_drive_ok() || mt1_root_write(&r))
+    for (u32 i = 0; i < sizeof *r / 4u; i++)
+        ((u32 *)r)[i] = mt1_list.root_ok ? ((const u32 *)&mt1_list.root)[i] : 0;
+    r->magic = MT1_MAGIC_ROOT;
+    r->version = MT1_VERSION;
+    r->pick = pick;
+    r->pending = 0;
+    r->tries = 0;
+    r->last_why = MT1_WHY_PLAY;
+    r->spare &= ~MT1_ROOT_GONE;                           /* (the User's choice made) */
+    if (!mt1_drive_ok() || mt1_root_write(r))
         return -1;
-    for (u32 i = 0; i < sizeof r / 4u; i++)
-        ((u32 *)out)[i] = ((const u32 *)&r)[i];
     mt1_fm.wrote++;
     return 0;
 }
@@ -288,14 +277,10 @@ static int write_pick(u32 pick, struct mt1_root *out)
  * draw covers it) */
 static void clear(void)
 {
-    u32 last = DTCN0, ticks = 0;
-    for (u32 i = 0; i < MT1_FM_SPINS && !ring_room(8u * PAGE_BYTES + 1u); i++) {
-        u32 now = DTCN0;
-        ticks += now - last;
-        last = now;
-        if (ticks > CLEAR_MS * TICKS_MS)
+    u32 from = DTCN0;
+    for (u32 i = 0; i < MT1_FM_SPINS && !mt1_ring_room(8u * PAGE_BYTES + 1u); i++)
+        if (DTCN0 - from > CLEAR_MS * TICKS_MS)
             return;
-    }
     send(0xFFu, 1);
     mt1_fm.cleared = 1;
 }
@@ -367,48 +352,62 @@ u32 mt1_menu(struct mt1_root *r)
     move_to(first_row());
     mt1_fm.moves = 0;
     u32 last = DTCN0, cand = sample(), stable = cand;
-    u32 held_ticks = 0, idle_ms = 0, ms_ticks = 0;
+    u32 ticks = 0, ms = 0;                                /* the menu's clock: whole ms since it opened */
+    u32 cand_at = 0, act_at = 0, rep_at = 0, rep_ms = 0;  /* when the key state last changed, a key last did something,
+                                                           * the held arrow last moved; its wait to the next (0: none) */
     mt1_fm.t_open = last;
     send(0xFFu, 0);                                       /* the whole frame first (its bottom line too) */
     note_due = 0;
     u32 dirty = 0;
     for (u32 spin = 0; spin < MT1_FM_SPINS; spin++) {
         mt1_fm.polls++;
-        u32 now = DTCN0, d = now - last;                  /* (successive reads: far less than a wrap apart) */
+        u32 now = DTCN0;                                  /* (successive reads: far less than a wrap apart) */
+        for (ticks += now - last; ticks >= TICKS_MS; ticks -= TICKS_MS)
+            ms++;
         last = now;
-        for (ms_ticks += d; ms_ticks >= TICKS_MS; ms_ticks -= TICKS_MS)
-            idle_ms++;
         u32 raw = sample();
         if (raw != cand) {
             cand = raw;
-            held_ticks = 0;
-        } else if (held_ticks < MT1_FM_DEBOUNCE_MS * TICKS_MS) {
-            held_ticks += d;
+            cand_at = ms;
         }
-        u32 edges = 0;
-        if (cand != stable && held_ticks >= MT1_FM_DEBOUNCE_MS * TICKS_MS) {   /* early and late alike: the level,
+        u32 edges = 0, rep = 0, end = 0;
+        if (cand != stable && ms - cand_at >= MT1_FM_DEBOUNCE_MS) {   /* early and late alike: the level,
                                                           * debounced (early: the panel's full state, asked again) */
             edges = cand & ~stable;
             stable = cand;
+        }
+        /* UP or DOWN, alone and held since its press, is due to move again (REP). One move at most a pass: after a
+         * slow redraw it goes on from the key as it reads then, no moves are made up for */
+        if (cand != stable || (stable != K_UP && stable != K_DOWN)) {
+            rep_ms = 0;
+        } else if (edges) {
+            rep_ms = MT1_FM_REPEAT_MS;
+            rep_at = ms;
+        } else if (rep_ms && ms - rep_at >= rep_ms) {
+            rep_ms = MT1_FM_REPEAT_EVERY_MS;
+            rep_at = ms;
+            rep = act(stable, &end);                      /* (0 at the list's end: the menu's timeout runs) */
         }
         if (mt1_fm.state == MT1_FM_HELD) {
             if (!(stable & K_PLAY)) {                     /* PLAY let go: the keys count from now */
                 mt1_fm.state = MT1_FM_OPEN;
                 mt1_fm.t_release = now;
-                idle_ms = 0;
-            } else if (idle_ms >= MT1_FM_TIMEOUT_MS) {
+                act_at = ms;
+            } else if (ms - act_at >= MT1_FM_TIMEOUT_MS) {
                 return finish(MT1_FM_END_HELD, r);
             }
         } else if (edges & (K_YES | K_UP | K_NO | K_DOWN)) {
             mt1_fm.presses++;
-            idle_ms = 0;
-            u32 end = 0;
+            act_at = ms;
             dirty |= act(edges, &end);
             if (end)
                 return finish(end, r);
-        } else if (idle_ms >= MT1_FM_TIMEOUT_MS) {
+        } else if (rep) {
+            act_at = ms;
+            dirty |= rep;
+        } else if (ms - act_at >= MT1_FM_TIMEOUT_MS) {
             return finish(MT1_FM_END_TIMEOUT, r);
-        } else if (note_due && idle_ms >= MT1_FM_NOTE_MS) {
+        } else if (note_due && ms - act_at >= MT1_FM_NOTE_MS) {
             note_due = 0;
             dirty |= 1u;                                  /* the bottom line: the cursor's note */
         }

@@ -13,3 +13,8 @@
 #   what        a few words
 #
 # number | lamp id  | publisher | what
+0x2000 | wishes   | w0ts | Wishes' own synth engines: PLAITS, DRUM, ANALOG 2, TB303, SOPHIE, DRONE, JUNO
+0x2001 | dn2mk2   | w0ts | upstream De-Pattern's FM+ engines (AGPL-3.0), packed for Wishes
+0x2002 | md       | w0ts | Machinedrum-style machines (MACHINEDRUM, TRX-SD)
+0x2003 | wish-ins | w0ts | WISHES INS: the small track inserts
+0x2004 | wish-fx  | w0ts | WISHES FX: FDN8, XDLY, CHOR, WIDE, JUNO, the A2 filter models, FILTER 2

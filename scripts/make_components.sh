@@ -18,7 +18,7 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 site="$here/site"
 
 mkdir -p "$out/manager"
-cp "$site/multitone-midi.js" "$site/multitone-fw.js" "$site/multitone-manager.js" "$site/multitone-flash.js" "$site/multitone-install.js" "$site/install-worker.js" "$out/"
+cp "$site/multitone-midi.js" "$site/multitone-fw.js" "$site/multitone-manager.js" "$site/multitone-flash.js" "$site/multitone-install.js" "$site/install-worker.js" "$site/multitone-lamps.js" "$out/"
 cp "$site/manager/"*.js "$out/manager/"
 rm -rf "$out/manager/dnx"
 if [ "${2:-}" != "--no-dnx" ]; then

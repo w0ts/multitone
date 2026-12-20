@@ -1,0 +1,272 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later
+ * multitone-lamps.js: Wishes 2.0 lamps over Wishes' sample link (7D 01), shared by the manager's Lamps tab
+ * (site/parts/lamps.html) and any host that installs a release's lamps (dn2-wishes' builder page, site/wishes-lamps.js).
+ * The commands and the lamp file are Wishes' (dn2-wishes docs/design/dsp-load/plugins.md 3.2 and 4; csrc/sampler/lamps.c
+ * and lib.c; tools/dn2lamps.py is the same client on the command line). Nothing here opens a port.
+ *
+ *   DN2Lamps                      the lamp file and LAMPS STATUS parsers (also the global DN2Lamps in a page)
+ *   createLink({send})            a sample-link client on a host's port: {call, transfer, receive}
+ *   readStatus(link)              LAMPS STATUS: {sum, recs} (every lamp the last power-on read)
+ *   plan(sum, recs, release)      what installing RELEASE's lamps takes (pure)
+ *   apply(link, p, files, hooks)  runs a plan: deletes, sends, LAMP ORDER (ours first)
+ *   verify(sum, recs, release)    after the restart: one row a lamp of the release
+ *
+ * A lamp is read at power-on only, so a release's lamps are installed with the DN2 restarted before (STATUS then lists
+ * every lamp in the library) and after (the lamps sent are read). An unfinished send leaves nothing: lib.c writes the
+ * library entry last, at END, and a new BEGIN replaces an open one (2026-12-20, read in lib.c w_begin / cmd 20).
+ */
+"use strict";
+(function (root) {
+  /* Lamp files and LAMPS STATUS replies, as dn2-wishes' dnfw.waverider.lamp and csrc/sampler/lamps.c define them (all
+   * little-endian). Kept free of the page so a check can run it alone. */
+  const DN2Lamps = (() => {
+    const C = { STATUS: 84, ORDER: 85, BEGIN: 18, WRITE: 19, END: 20, DELETE: 22, FMT: 0x4C, MAGIC: 0x504D4C57,
+      HDR: 64, FILE_MAX: 0x10000 };
+    const STATE = ["accepted", "accepted, some genies refused", "the +Drive refused the read", "not a lamp file",
+      "a CRC failed", "built for another base", "too large", "a lib it needs is missing", "not read",
+      "a lamp with this id is in already"];
+    const CRC = (() => { const t = new Uint32Array(256);
+      for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+      return t; })();
+    function crc32(b) { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+    const u16 = (p, o) => p[o] | p[o + 1] << 8;
+    const u32 = (p, o) => (p[o] | p[o + 1] << 8 | p[o + 2] << 16 | p[o + 3] << 24) >>> 0;
+    const text = (p, o, n) => { let s = ""; for (let i = 0; i < n && p[o + i]; i++) s += String.fromCharCode(p[o + i]); return s; };
+    const hex = (v) => "0x" + (v >>> 0).toString(16).padStart(8, "0");
+    /** a lamp file's bytes -> {id, name, version, key, genies} or {bad: why}: the checks the Digitone II makes first */
+    function read(b) {
+      if (b.length > C.FILE_MAX) return { bad: `too large (${b.length} bytes, ${C.FILE_MAX} at most)` };
+      if (b.length < C.HDR || u32(b, 0) !== C.MAGIC || u16(b, 4) !== 1 || u16(b, 6) !== C.HDR) return { bad: "not a lamp file" };
+      if (u32(b, 44) !== b.length) return { bad: `cut short or padded (the header says ${u32(b, 44)} bytes, the file has ${b.length})` };
+      if (crc32(b.subarray(0, 52)) !== u32(b, 52)) return { bad: "the header's CRC failed" };
+      if (crc32(b.subarray(C.HDR)) !== u32(b, 48)) return { bad: "the body's CRC failed" };
+      return { id: text(b, 8, 8), version: `${u16(b, 16)}.${u16(b, 18)}`, name: text(b, 20, 12), key: u32(b, 36),
+        libs: b[33], entries: u16(b, 34) };
+    }
+    /** LAMPS STATUS op 0 -> the summary */
+    function summary(p) {
+      const s = { key: u32(p, 0), lamps: p[8], units: p[9], lib: u32(p, 10), format: p.length > 14 ? p[14] : 1,
+        now: p.length > 15 ? p[15] : p[8], abi: null };
+      if (s.format >= 2 && p.length >= 20) { const v = u32(p, 16); s.abi = `${v >>> 16}.${v & 0xFFFF}`; }
+      return s;
+    }
+    /** LAMPS STATUS op 1 I -> lamp I's record */
+    function record(p) {
+      return { k: u16(p, 0), state: p[2], genies: p[3], in: p[4], libs: p[5], version: `${u16(p, 6)}.${u16(p, 8)}`,
+        order: u32(p, 12), id: text(p, 16, 8), name: text(p, 24, 12), key: u32(p, 36), bytes: u32(p, 40), mask: u32(p, 44) };
+    }
+    /** LAMPS STATUS op 3 I G -> lamp I's genies from G (Wishes 2.0 on; dn2-wishes docs/design/dsp-load/plugins.md 3.4). The
+     * reply: format, the lamp's genies, G, m (0..8), then 18 bytes a genie: its entry in the lamp file, kind (1 insert,
+     * 2 machine, 3 FX, 0 no description), state (0 in, 1 refused at power-on, 2 in but its description refused), why,
+     * pool (0 not in the pool, 1 copying in, 2 live, 3 refused by the plan: POOL FULL, 0xFF refused at power-on), type,
+     * and its name (12 bytes). Ask again from G + 8 while G + 8 < the lamp's genies. */
+    const KIND = ["no description", "insert", "machine", "FX"];
+    const WHY = ["", "its entry is outside the file or its CRC failed", "its unit record does not check", "a relocation failed",
+      "an earlier lamp has this machine", "no room in the library", "its description does not check",
+      "its machine or place is taken"];
+    const POOL = ["not loaded", "loading", "loaded", "POOL FULL"];
+    function genies(p) {
+      const out = { format: p[0], total: p[1], first: p[2], list: [] };
+      for (let j = 0; j < p[3] && 4 + 18 * (j + 1) <= p.length; j++) {
+        const o = 4 + 18 * j, state = p[o + 2], why = WHY[p[o + 3]] || (p[o + 3] ? `reason ${p[o + 3]}` : "");
+        const stateText = state === 0 ? "in" : state === 2 ? `in, its description refused${why ? `: ${why}` : ""}` : `refused${why ? `: ${why}` : ""}`;
+        out.list.push({ entry: p[o], kind: KIND[p[o + 1]] || `kind ${p[o + 1]}`, state, stateText,
+          pool: p[o + 4] === 0xFF ? "" : POOL[p[o + 4]] || "", type: p[o + 5], name: text(p, o + 6, 12) });
+      }
+      return out;
+    }
+    /** LAMPS STATUS op 2 I -> its libs: [{name, major, minor, missing}] */
+    function libs(p) {
+      const out = [];
+      for (let j = 0; j < p[0]; j++) { const o = 1 + 13 * j; out.push({ name: text(p, o, 8), major: u16(p, o + 8), minor: u16(p, o + 10), missing: p[o + 12] === 1 }); }
+      return out;
+    }
+    function stateText(s) { return STATE[s] || `state ${s}`; }
+    const le16 = (v) => [v & 255, (v >>> 8) & 255];
+    const le32 = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
+    /** BEGIN's payload for a lamp: its bytes as the length, the lamp format, folder 0, rate 0, the name */
+    function begin(n, name) {
+      const nm = [...String(name).toUpperCase().slice(0, 35)].map((ch) => { const c = ch.charCodeAt(0); return c >= 32 && c < 127 ? c : 63; });
+      return [...le32(n), C.FMT, 0, ...le32(0), ...nm];
+    }
+    function adler(b) { let a = 1, h = 0; for (let i = 0; i < b.length; i++) { a = (a + b[i]) % 65521; h = (h + a) % 65521; } return ((h << 16) | a) >>> 0; }
+    return { C, read, summary, record, libs, genies, stateText, begin, adler, crc32, hex, le16, le32 };
+  })();
+
+  // -- Wishes' sample link (7D 01): the framing of site/parts/samples.html's DN2.request / DN2.parse --
+  const LINK = { HEADER: [0xF0, 0x00, 0x20, 0x3C, 0x7D, 0x01],
+    STATUS: ["ok", "refused", "unknown command", "the +Drive refused the write"] };
+  function pack7(data) {
+    const out = [];
+    for (let i = 0; i < data.length; i += 7) {
+      const g = data.slice(i, i + 7);
+      let h = 0;
+      g.forEach((b, k) => { if (b & 0x80) h |= 1 << (6 - k); });
+      out.push(h, ...Array.from(g, (b) => b & 0x7F));
+    }
+    return out;
+  }
+  function unpack7(data) {
+    const out = [];
+    for (let i = 0; i < data.length;) {
+      const h = data[i++];
+      for (let k = 1; k < 8 && i < data.length; k++) out.push(data[i++] | ((h << k) & 0x80));
+    }
+    return out;
+  }
+  function frame(seq, cmd, payload) {
+    return Uint8Array.from([...LINK.HEADER, ...pack7([(seq >> 8) & 0xFF, seq & 0xFF, cmd, ...payload]), 0xF7]);
+  }
+  /** a reply's bytes -> {seq, cmd, status, payload} or null (not the sample link's) */
+  function parseReply(sx) {
+    const b = Array.from(sx);
+    if (b.length < 8 || LINK.HEADER.some((x, k) => b[k] !== x) || b[b.length - 1] !== 0xF7) return null;
+    const m = unpack7(b.slice(LINK.HEADER.length, -1));
+    return m.length < 4 ? null : { seq: (m[0] << 8) | m[1], cmd: m[2], status: m[3], payload: Uint8Array.from(m.slice(4)) };
+  }
+  class LinkError extends Error {
+    constructor(code, message, status) { super(message); this.code = code; this.status = status; }
+  }
+  /** a sample-link client: SEND(bytes) writes to the DN2's output; the host hands every input message to receive(). One
+   *  request at a time. call() rejects with a LinkError: code "timeout" (no answer after TRIES), "device" (a status, its
+   *  .status: 1 refused, 2 unknown command, 3 the +Drive refused), "send" (the port refused the message) */
+  function createLink({ send, setT = setTimeout, clearT = clearTimeout }) {
+    let seq = 0, waiting = null, transferring = 0;
+    function receive(bytes) {
+      const r = parseReply(bytes);
+      if (!r || !waiting || r.seq !== waiting.seq || r.cmd !== (waiting.cmd | 0x80)) return;
+      const w = waiting; waiting = null; clearT(w.timer); w.done(r);
+    }
+    function call(cmd, payload = [], timeout = 3000, tries = 3) {
+      return new Promise((resolve, reject) => {
+        const go = (left) => {
+          seq = ((seq + 1) & 0x7FFF) || 1;
+          const s = seq | (transferring ? 0x8000 : 0);           // PAUSE on a transfer's messages (samples.html)
+          const timer = setT(() => {
+            waiting = null;
+            if (left > 1) go(left - 1); else reject(new LinkError("timeout", `no answer to command ${cmd}`));
+          }, timeout);
+          waiting = { seq: s, cmd, timer, done: (r) => (r.status
+            ? reject(new LinkError("device", `command ${cmd}: ${LINK.STATUS[r.status] || `status ${r.status}`}`, r.status))
+            : resolve(r)) };
+          try { send(frame(s, cmd, payload)); } catch (e) {
+            clearT(timer); waiting = null; reject(new LinkError("send", "the MIDI port refused the message"));
+          }
+        };
+        go(tries);
+      });
+    }
+    async function transfer(fn) { transferring++; try { return await fn(); } finally { transferring--; } }
+    return { call, transfer, receive };
+  }
+
+  const L = DN2Lamps, C = L.C;
+  const LIB_LAMPS_MAX = 32;               // lib.c LIB_LAMPS_MAX: lamp entries the +Drive library holds
+  const CHUNK = 512;
+
+  /** LAMPS STATUS: op 0 (the summary), then op 1 for every lamp the last power-on read */
+  async function readStatus(link) {
+    const sum = L.summary((await link.call(C.STATUS, [0])).payload);
+    const recs = [];
+    for (let i = 0; i < sum.lamps; i++) recs.push(L.record((await link.call(C.STATUS, [1, i])).payload));
+    return { sum, recs };
+  }
+
+  /** what installing RELEASE ({key, lamps: [{id, name, bytes}] in its order}) takes, from LAMPS STATUS. Pure.
+   *  -> {error, text} when it cannot start; else
+   *  {drop: our lamps' entries (every one: ours are always sent again, the record has no CRC to tell them the same),
+   *   dead: other lamps built for another base (refused at power-on): the user is asked, one by one,
+   *   others: other lamps that work: kept, asked only when the library has no room,
+   *   send: the release's lamps, need: entries to free among dead and others before sending (0: room enough)} */
+  function plan(sum, recs, release) {
+    if (sum.key >>> 0 !== release.key >>> 0)
+      return { error: "key", text: `the Digitone II runs base ${L.hex(sum.key)}, these lamps are for ${L.hex(release.key)}: it does not run this Wishes build` };
+    if (sum.now !== sum.lamps)
+      return { error: "unlisted", text: `${sum.now - sum.lamps} lamp entr${Math.abs(sum.now - sum.lamps) === 1 ? "y" : "ies"} changed since the power-on: restart the Digitone II first` };
+    if (release.lamps.length > LIB_LAMPS_MAX)
+      return { error: "count", text: `${release.lamps.length} lamps: the library holds ${LIB_LAMPS_MAX}` };
+    const ids = new Set(release.lamps.map((l) => l.id));
+    const drop = recs.filter((r) => ids.has(r.id));
+    const dead = recs.filter((r) => !ids.has(r.id) && r.state === 5);
+    const others = recs.filter((r) => !ids.has(r.id) && r.state !== 5);
+    const need = Math.max(0, sum.now - drop.length + release.lamps.length - LIB_LAMPS_MAX);
+    return { drop, dead, others, send: release.lamps.slice(), need };
+  }
+
+  /** LAMP ORDER after the sends (the User, 2026-12-20: ours first): our lamps 0..n-1 in the release's order; every other
+   *  lamp kept whose order is below n moves after them, its rank among the others kept. Pure. -> [{k, order}] to send */
+  function orders(sent, kept) {
+    const n = sent.length, out = sent.map((s, i) => ({ k: s.k, order: i }));
+    const rest = kept.slice().sort((a, b) => a.order - b.order || a.k - b.k);
+    if (rest.some((r) => r.order < n)) rest.forEach((r, j) => out.push({ k: r.k, order: n + j }));
+    return out.filter((o) => !kept.some((r) => r.k === o.k && r.order === o.order));
+  }
+
+  /** one lamp into the library: BEGIN, WRITE in order, END -> its entry k. A refused BEGIN (status 2: no room on the
+   *  +Drive, or the library's lamps are full) stops; nothing is kept of a send that does not reach END */
+  async function sendOne(link, bytes, name, onBytes) {
+    let r;
+    try { r = (await link.call(C.BEGIN, L.begin(bytes.length, name), 10000)).payload; } catch (e) {
+      if (e.status === 2) throw new LinkError("room", `${name}: the +Drive has no room for it, or its lamp library is full`, 2);
+      throw e;
+    }
+    const k = (r[0] | r[1] << 8 | r[2] << 16 | (r[3] << 24)) >>> 0;
+    for (let o = 0; o < bytes.length; o += CHUNK) {
+      await link.call(C.WRITE, [...L.le32(o), ...bytes.subarray(o, Math.min(o + CHUNK, bytes.length))], 5000, 1);
+      if (onBytes) onBytes(Math.min(o + CHUNK, bytes.length));
+    }
+    await link.call(C.END, L.le32(L.adler(bytes)), 20000, 1);
+    return k;
+  }
+
+  const recName = (r) => r.name || r.id || `entry ${r.k}`;
+
+  /** runs plan P: FILES maps a lamp id to its bytes (checked by the host: sha256, header, key). HOOKS: log(text),
+   *  ask(text) -> Promise<bool> (one question a lamp not ours), progress(n, total).
+   *  -> {deleted: [names], sent: [{id, k}]}; throws a LinkError (code "room" when the library has no room left) */
+  async function apply(link, p, files, hooks = {}) {
+    const log = hooks.log || (() => {}), ask = hooks.ask || (async () => false), progress = hooks.progress || (() => {});
+    const deleted = [], gone = new Set();
+    const del = async (r) => { await link.call(C.DELETE, L.le16(r.k)); deleted.push(recName(r)); gone.add(r.k); log(`deleted ${recName(r)} (entry ${r.k})`); };
+    for (const r of p.drop) await del(r);
+    for (const r of p.dead)
+      if (await ask(`The lamp ${recName(r)} (entry ${r.k}) is not part of Wishes and was built for another firmware `
+          + `(base ${L.hex(r.key)}): the Digitone II refuses it at power-on. Delete it from the +Drive?`)) await del(r);
+    let need = Math.max(0, p.need - p.dead.filter((r) => gone.has(r.k)).length);
+    for (const r of p.others) {
+      if (need <= 0) break;
+      if (await ask(`The lamp library is full: ${need} more entr${need === 1 ? "y is" : "ies are"} needed for Wishes' lamps. `
+          + `Delete your lamp ${recName(r)} (entry ${r.k}) from the +Drive to make room?`)) { await del(r); need--; }
+    }
+    if (need > 0)
+      throw new LinkError("room", `the lamp library is full: ${need} more entr${need === 1 ? "y" : "ies"} needed. Nothing was sent; delete lamps you no longer use (the manager's Lamps tab) and install the lamps again`);
+    const total = p.send.reduce((a, l) => a + files[l.id].length, 0), sent = [];
+    let done = 0;
+    progress(0, total);
+    await link.transfer(async () => {
+      for (const l of p.send) {
+        const k = await sendOne(link, files[l.id], l.name || l.id, (n) => progress(done + n, total));
+        done += files[l.id].length;
+        sent.push({ id: l.id, k });
+        log(`sent ${l.name || l.id} (entry ${k}, ${files[l.id].length} bytes)`);
+      }
+    });
+    const kept = [...p.dead, ...p.others].filter((r) => !gone.has(r.k));
+    for (const o of orders(sent, kept)) await link.call(C.ORDER, [...L.le16(o.k), ...L.le32(o.order)]);
+    return { deleted, sent };
+  }
+
+  /** after the restart: one row a lamp of RELEASE -> [{id, name, ok, text}] (ok: accepted, its genies in or some refused) */
+  function verify(sum, recs, release) {
+    return release.lamps.map((l) => {
+      const mine = recs.filter((r) => r.id === l.id);
+      const r = mine.find((x) => x.state <= 1 && x.key >>> 0 === sum.key >>> 0) || mine[0];
+      if (!r) return { id: l.id, name: l.name || l.id, ok: false, text: "not in the library" };
+      return { id: l.id, name: l.name || l.id, ok: r.state <= 1, k: r.k, text: r.state <= 1 ? `${L.stateText(r.state)}, ${r.in} of ${r.genies} genies in` : L.stateText(r.state) };
+    });
+  }
+
+  const api = { DN2Lamps, LIB_LAMPS_MAX, createLink, parseReply, frame, LinkError, readStatus, plan, orders, apply, verify };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else { root.DN2Lamps = DN2Lamps; root.MultitoneLamps = api; }
+})(typeof self !== "undefined" ? self : this);

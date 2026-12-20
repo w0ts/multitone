@@ -170,6 +170,9 @@ async function main() {
   }
   check("orders: nothing sent when the user's are already after ours",
     M.orders([{ k: 1 }], [{ k: 2, order: 5 }]).map((o) => `${o.k}:${o.order}`).join() === "1:0");
+  // lamps.c LAMP_FILE_MAX is 128 KiB: RIFT's lamps (104-110 KiB, 2026-12-20) are whole lamp files, one byte more is not
+  check("a 110 KiB lamp reads; past 128 KiB is too large", !L.read(new Uint8Array(112928)).bad?.startsWith("too large")
+    && L.read(new Uint8Array(0x20001)).bad.startsWith("too large"));
 }
 
 main().catch((e) => check("ran", false, e.stack)).finally(() => {

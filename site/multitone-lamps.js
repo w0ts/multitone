@@ -21,7 +21,7 @@
    * little-endian). Kept free of the page so a check can run it alone. */
   const DN2Lamps = (() => {
     const C = { STATUS: 84, ORDER: 85, BEGIN: 18, WRITE: 19, END: 20, DELETE: 22, FMT: 0x4C, MAGIC: 0x504D4C57,
-      HDR: 64, FILE_MAX: 0x10000 };
+      HDR: 64, FILE_MAX: 0x20000 };          // lamps.c LAMP_FILE_MAX (128 KiB; RIFT's lamps are 104-110 KiB)
     const STATE = ["accepted", "accepted, some genies refused", "the +Drive refused the read", "not a lamp file",
       "a CRC failed", "built for another base", "too large", "a lib it needs is missing", "not read",
       "a lamp with this id is in already"];

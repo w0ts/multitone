@@ -169,7 +169,9 @@ const DN2 = (() => {
   C.SLICE_AREA = C.REC_END - (128 << 10);           /* v0.23: slices made on the instrument */
   C.TABLE_AREA = C.SLICE_AREA - (512 << 10);         /* v0.26: the machines' tables, before the slices */
   C.BANK_AREA = C.TABLE_AREA - 3 * (128 << 10);     /* v0.65: banks B..D's pages, before the tables */
-  C.REC_BYTES = C.BANK_AREA - C.REC_OFFSET;
+  C.LIB_STORE = 2 << 20;                             /* 2026-12-20 (Wishes plugins.md 3.7): the lamps' library store, */
+  C.LIB_AREA = C.BANK_AREA - C.LIB_STORE;            /* just below bank B's page (dnfw.sampler.machines LIB_AREA) */
+  C.REC_BYTES = C.LIB_AREA - C.REC_OFFSET;
 
   function pack7(data) {
     const out = [];

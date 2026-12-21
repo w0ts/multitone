@@ -3,7 +3,9 @@
      part, which scripts/make_page.py fills into site/manager.html (include:lamps). Multitone's own source: edit it here.
      The commands and the lamp file are Wishes' (dn2-wishes docs/design/dsp-load/plugins.md 3.2 and 4; tools/dn2lamps.py
      is the same client on the command line). It uses the Samples part's link (window.WishesLink) and never opens a port.
-     The tab shows only while the running firmware answers LAMPS STATUS (multitone-manager.js). -->
+     The tab shows only while the running firmware answers LAMPS STATUS (multitone-manager.js). Its parsers (DN2Lamps) are
+     the shared component multitone-lamps.js, which the page template loads before this part (dn2-wishes' builder page
+     installs a release's lamps with the same file). -->
 <style>
 #lampsPart .lamptbl td, #lampsPart .lamptbl th { white-space: nowrap; }
 #lampsPart .lamptbl td.why { white-space: normal; color: var(--dim); }
@@ -37,83 +39,6 @@
       is restarted. When two lamps want the same machine or place, the one earlier in the order gets it.</p>
   </section>
   </div>
-<script id="lampsCore">
-/* Lamp files and LAMPS STATUS replies, as dn2-wishes' dnfw.waverider.lamp and csrc/sampler/lamps.c define them (all
- * little-endian). Kept free of the page so a check can run it alone. */
-const DN2Lamps = (() => {
-  const C = { STATUS: 84, ORDER: 85, BEGIN: 18, WRITE: 19, END: 20, DELETE: 22, FMT: 0x4C, MAGIC: 0x504D4C57,
-    HDR: 64, FILE_MAX: 0x10000 };
-  const STATE = ["accepted", "accepted, some genies refused", "the +Drive refused the read", "not a lamp file",
-    "a CRC failed", "built for another base", "too large", "a lib it needs is missing", "not read",
-    "a lamp with this id is in already"];
-  const CRC = (() => { const t = new Uint32Array(256);
-    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
-    return t; })();
-  function crc32(b) { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
-  const u16 = (p, o) => p[o] | p[o + 1] << 8;
-  const u32 = (p, o) => (p[o] | p[o + 1] << 8 | p[o + 2] << 16 | p[o + 3] << 24) >>> 0;
-  const text = (p, o, n) => { let s = ""; for (let i = 0; i < n && p[o + i]; i++) s += String.fromCharCode(p[o + i]); return s; };
-  const hex = (v) => "0x" + (v >>> 0).toString(16).padStart(8, "0");
-  /** a lamp file's bytes -> {id, name, version, key, genies} or {bad: why}: the checks the Digitone II makes first */
-  function read(b) {
-    if (b.length > C.FILE_MAX) return { bad: `too large (${b.length} bytes, ${C.FILE_MAX} at most)` };
-    if (b.length < C.HDR || u32(b, 0) !== C.MAGIC || u16(b, 4) !== 1 || u16(b, 6) !== C.HDR) return { bad: "not a lamp file" };
-    if (u32(b, 44) !== b.length) return { bad: `cut short or padded (the header says ${u32(b, 44)} bytes, the file has ${b.length})` };
-    if (crc32(b.subarray(0, 52)) !== u32(b, 52)) return { bad: "the header's CRC failed" };
-    if (crc32(b.subarray(C.HDR)) !== u32(b, 48)) return { bad: "the body's CRC failed" };
-    return { id: text(b, 8, 8), version: `${u16(b, 16)}.${u16(b, 18)}`, name: text(b, 20, 12), key: u32(b, 36),
-      libs: b[33], entries: u16(b, 34) };
-  }
-  /** LAMPS STATUS op 0 -> the summary */
-  function summary(p) {
-    const s = { key: u32(p, 0), lamps: p[8], units: p[9], lib: u32(p, 10), format: p.length > 14 ? p[14] : 1,
-      now: p.length > 15 ? p[15] : p[8], abi: null };
-    if (s.format >= 2 && p.length >= 20) { const v = u32(p, 16); s.abi = `${v >>> 16}.${v & 0xFFFF}`; }
-    return s;
-  }
-  /** LAMPS STATUS op 1 I -> lamp I's record */
-  function record(p) {
-    return { k: u16(p, 0), state: p[2], genies: p[3], in: p[4], libs: p[5], version: `${u16(p, 6)}.${u16(p, 8)}`,
-      order: u32(p, 12), id: text(p, 16, 8), name: text(p, 24, 12), key: u32(p, 36), bytes: u32(p, 40), mask: u32(p, 44) };
-  }
-  /** LAMPS STATUS op 3 I G -> lamp I's genies from G (Wishes 2.0 on; dn2-wishes docs/design/dsp-load/plugins.md 3.4). The
-   * reply: format, the lamp's genies, G, m (0..8), then 18 bytes a genie: its entry in the lamp file, kind (1 insert,
-   * 2 machine, 3 FX, 0 no description), state (0 in, 1 refused at power-on, 2 in but its description refused), why,
-   * pool (0 not in the pool, 1 copying in, 2 live, 3 refused by the plan: POOL FULL, 0xFF refused at power-on), type,
-   * and its name (12 bytes). Ask again from G + 8 while G + 8 < the lamp's genies. */
-  const KIND = ["no description", "insert", "machine", "FX"];
-  const WHY = ["", "its entry is outside the file or its CRC failed", "its unit record does not check", "a relocation failed",
-    "an earlier lamp has this machine", "no room in the library", "its description does not check",
-    "its machine or place is taken"];
-  const POOL = ["not loaded", "loading", "loaded", "POOL FULL"];
-  function genies(p) {
-    const out = { format: p[0], total: p[1], first: p[2], list: [] };
-    for (let j = 0; j < p[3] && 4 + 18 * (j + 1) <= p.length; j++) {
-      const o = 4 + 18 * j, state = p[o + 2], why = WHY[p[o + 3]] || (p[o + 3] ? `reason ${p[o + 3]}` : "");
-      const stateText = state === 0 ? "in" : state === 2 ? `in, its description refused${why ? `: ${why}` : ""}` : `refused${why ? `: ${why}` : ""}`;
-      out.list.push({ entry: p[o], kind: KIND[p[o + 1]] || `kind ${p[o + 1]}`, state, stateText,
-        pool: p[o + 4] === 0xFF ? "" : POOL[p[o + 4]] || "", type: p[o + 5], name: text(p, o + 6, 12) });
-    }
-    return out;
-  }
-  /** LAMPS STATUS op 2 I -> its libs: [{name, major, minor, missing}] */
-  function libs(p) {
-    const out = [];
-    for (let j = 0; j < p[0]; j++) { const o = 1 + 13 * j; out.push({ name: text(p, o, 8), major: u16(p, o + 8), minor: u16(p, o + 10), missing: p[o + 12] === 1 }); }
-    return out;
-  }
-  function stateText(s) { return STATE[s] || `state ${s}`; }
-  const le16 = (v) => [v & 255, (v >>> 8) & 255];
-  const le32 = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
-  /** BEGIN's payload for a lamp: its bytes as the length, the lamp format, folder 0, rate 0, the name */
-  function begin(n, name) {
-    const nm = [...String(name).toUpperCase().slice(0, 35)].map((ch) => { const c = ch.charCodeAt(0); return c >= 32 && c < 127 ? c : 63; });
-    return [...le32(n), C.FMT, 0, ...le32(0), ...nm];
-  }
-  function adler(b) { let a = 1, h = 0; for (let i = 0; i < b.length; i++) { a = (a + b[i]) % 65521; h = (h + a) % 65521; } return ((h << 16) | a) >>> 0; }
-  return { C, read, summary, record, libs, genies, stateText, begin, adler, crc32, hex, le16, le32 };
-})();
-</script>
 <script id="lampsPage">
 (() => {
   const L = DN2Lamps, C = L.C, $ = (id) => document.getElementById(id);

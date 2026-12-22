@@ -14,10 +14,8 @@ typedef unsigned char u8;
 #define DT_SW_HOLD     0                        /* DRONE's HOLD latch (hold.c hold_on): 0 off, 1 on */
 #define DT_SW_LABELS   1                        /* the load labels' events (meter.c icons_live): 0 off, 1 on */
 #define DT_SW_ARMTIME  2                        /* seconds without a command before injection disarms */
-#define DT_SW_OBCACHE  3                        /* (2026-11-29) Overbridge's packet builder reads the receive half through
-                                                   the cached alias, each line pushed first (csrc/obfast): 0 off, 1 on.
-                                                   csrc/obfast/hooks.S reads it at dt_sw + 4 * 3 */
-#define DT_SW_N        4
+#define DT_SW_N        3                        /* (2026-12-22: OBCACHE, index 3, removed: Wishes' cached Overbridge
+                                                   receive path measured worse on the DN2, 89.1 % busy against 86.0 %) */
 
 extern volatile u32 dt_sw[DT_SW_N];
 

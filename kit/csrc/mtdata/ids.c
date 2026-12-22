@@ -56,12 +56,20 @@ static int lib_hashable(const struct mt_ids_host *h, int k)
     return h->lib_used(k) && h->lib_fmt(k) == 1 && h->lib_frames(k) - 1u < 0x3FFFFFFFu;
 }
 
+/* hashable entry K's identity, held (bit 0 set, its tie the entry's now) -> it, else 0. The caller has asked
+ * id_state == 1, K < MT_IDS_LIB and lib_hashable(K) (2026-12-22, cfcpu2: lib_next asked lib_hashable twice an entry,
+ * once itself and once through lib_id: three host calls an entry for the same answer) */
+static mt_u32 lib_held(const struct mt_ids_host *h, const struct mt_ids *st, int k)
+{
+    mt_u32 v = IDH(st)[k];
+    return (v & 1u) && IDT(st)[k] == lib_tie(h, k) ? v : 0u;
+}
+
 static mt_u32 lib_id(const struct mt_ids_host *h, struct mt_ids *st, int k)
 {
     if (st->id_state != 1 || (mt_u32)k >= MT_IDS_LIB || !lib_hashable(h, k))
         return 0;
-    mt_u32 v = IDH(st)[k];
-    return (v & 1u) && IDT(st)[k] == lib_tie(h, k) ? v : 0u;
+    return lib_held(h, st, k);
 }
 
 void mt_ids_lib_put(const struct mt_ids_host *h, struct mt_ids *st, int k, mt_u32 hash)
@@ -154,18 +162,17 @@ static void h_step(const struct mt_ids_host *h, struct mt_ids *st)
  * still open (looked for, or hashed) */
 static int pool_next(const struct mt_ids_host *h, struct mt_ids *st)
 {
-    mt_u32 addr, frames, fmt, libid, all = st->pool_n;
+    mt_u32 addr, frames, fmt, libid, key, all = st->pool_n;
     for (mt_u32 n = 0; n < all; n++) {
         int k = (int)(st->pcur % all);
-        if (h->slot(k, &addr, &frames, &fmt, &libid) || PK(st)[k] == slot_key(addr, frames, fmt, libid)) {
+        if (h->slot(k, &addr, &frames, &fmt, &libid) || PK(st)[k] == (key = slot_key(addr, frames, fmt, libid))) {
             if (++st->pcur % all == 0) {
                 st->p_complete = !st->p_unknown;
                 st->p_unknown = 0;
             }
             continue;
         }
-        st->p_unknown++;
-        mt_u32 key = slot_key(addr, frames, fmt, libid);
+        st->p_unknown++;                            /* (KEY: worked out once, in the test above) */
         if (fmt != 1u || frames - 1u >= 0x3FFFFFFFu) {
             PH(st)[k] = 0;                          /* not int16: no identity, ever */
             PK(st)[k] = key;
@@ -199,7 +206,7 @@ static void lib_next(const struct mt_ids_host *h, struct mt_ids *st)
 {
     for (mt_u32 n = 0; n < 512u; n++) {
         int k = (int)(st->lcur++ % MT_IDS_LIB);
-        if (lib_hashable(h, k) && !lib_id(h, st, k)) {
+        if (lib_hashable(h, k) && !lib_held(h, st, k)) {   /* (lib_id's tests: id_state 1 here, K < MT_IDS_LIB) */
             h_start(st, 2, k, h->lib_frames(k), lib_tie(h, k), 0);
             return;
         }

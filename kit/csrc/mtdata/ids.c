@@ -160,10 +160,10 @@ static void h_step(const struct mt_ids_host *h, struct mt_ids *st)
 
 /* the next pool slot without its identity: from its library entry, or the hasher started on it -> 1 when one is
  * still open (looked for, or hashed) */
-static int pool_next(const struct mt_ids_host *h, struct mt_ids *st)
+static int pool_next(const struct mt_ids_host *h, struct mt_ids *st, mt_u32 slice)
 {
     mt_u32 addr, frames, fmt, libid, key, all = st->pool_n;
-    for (mt_u32 n = 0; n < all; n++) {
+    for (mt_u32 n = 0; n < slice; n++) {        /* (2026-12-22) SLICE slots a poll (services.h: the sweeps) */
         int k = (int)(st->pcur % all);
         if (h->slot(k, &addr, &frames, &fmt, &libid) || PK(st)[k] == (key = slot_key(addr, frames, fmt, libid))) {
             if (++st->pcur % all == 0) {
@@ -202,9 +202,9 @@ static int pool_next(const struct mt_ids_host *h, struct mt_ids *st)
     return 0;
 }
 
-static void lib_next(const struct mt_ids_host *h, struct mt_ids *st)
+static void lib_next(const struct mt_ids_host *h, struct mt_ids *st, mt_u32 slice)
 {
-    for (mt_u32 n = 0; n < 512u; n++) {
+    for (mt_u32 n = 0; n < slice; n++) {        /* (2026-12-22) SLICE entries a poll, at most 512 as before */
         int k = (int)(st->lcur++ % MT_IDS_LIB);
         if (lib_hashable(h, k) && !lib_held(h, st, k)) {   /* (lib_id's tests: id_state 1 here, K < MT_IDS_LIB) */
             h_start(st, 2, k, h->lib_frames(k), lib_tie(h, k), 0);
@@ -331,6 +331,15 @@ static void ui_poll(const struct mt_ids_host *h, struct mt_ids *st)
     }
 }
 
+/* (2026-12-22) a poll's slice of a sweep of ALL: what keeps a whole sweep within TICKS frames after DT frames, at least
+ * LO, at most HI (services.h: the sweeps) */
+static mt_u32 slice_of(mt_u32 all, mt_u32 dt, mt_u32 ticks, mt_u32 lo, mt_u32 hi)
+{
+    mt_u32 n = (all * dt + ticks - 1u) / ticks;
+    n = n < lo ? lo : n;
+    return n > hi ? hi : n;
+}
+
 /* -- the guest's UI loop, every pass ------------------------------------------------------------------------------ */
 void mt_ids_poll(const struct mt_ids_host *h, struct mt_ids *st)
 {
@@ -343,8 +352,13 @@ void mt_ids_poll(const struct mt_ids_host *h, struct mt_ids *st)
         return;
     sp_poll(h, st);
     ui_poll(h, st);
+    mt_u32 now = *h->ticks, dt = now - st->scan_at;  /* (2026-12-22) the frames since the last poll: the slices */
+    st->scan_at = now;
+    if (dt > MT_IDS_LIB_TICKS)
+        dt = MT_IDS_LIB_TICKS;
     if (st->h_kind)
         h_step(h, st);
-    else if (!pool_next(h, st) && *h->lib_state == 2 && !h->lib_busy() && st->uin_state != 1)
-        lib_next(h, st);
+    else if (!pool_next(h, st, slice_of(st->pool_n, dt, MT_IDS_POOL_TICKS, MT_IDS_POOL_MIN, st->pool_n))
+             && st->p_complete && *h->lib_state == 2 && !h->lib_busy() && st->uin_state != 1)
+        lib_next(h, st, slice_of(MT_IDS_LIB, dt, MT_IDS_LIB_TICKS, MT_IDS_LIB_MIN, MT_IDS_LIB_MAX));
 }

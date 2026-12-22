@@ -20,7 +20,7 @@ def test_the_lamp_installer_against_a_model_of_the_firmware():
     rep = json.loads(r.stdout)
     bad = [f"{c['name']}: {c['detail']}" for c in rep["checks"] if not c["ok"]]
     assert not bad and r.returncode == 0, bad
-    assert len(rep["checks"]) >= 16
+    assert len(rep["checks"]) >= 24          # (Wishes 2.0: the lamp ABI cases)
 
 
 def test_the_manager_and_the_components_carry_the_lamp_file():

@@ -24,7 +24,7 @@
       HDR: 64, FILE_MAX: 0x20000 };          // lamps.c LAMP_FILE_MAX (128 KiB; RIFT's lamps are 104-110 KiB)
     const STATE = ["accepted", "accepted, some genies refused", "the +Drive refused the read", "not a lamp file",
       "a CRC failed", "built for another base", "too large", "a lib it needs is missing", "not read",
-      "a lamp with this id is in already"];
+      "a lamp with this id is in already", "needs another lamp ABI"];
     const CRC = (() => { const t = new Uint32Array(256);
       for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
       return t; })();
@@ -33,15 +33,27 @@
     const u32 = (p, o) => (p[o] | p[o + 1] << 8 | p[o + 2] << 16 | p[o + 3] << 24) >>> 0;
     const text = (p, o, n) => { let s = ""; for (let i = 0; i < n && p[o + i]; i++) s += String.fromCharCode(p[o + i]); return s; };
     const hex = (v) => "0x" + (v >>> 0).toString(16).padStart(8, "0");
-    /** a lamp file's bytes -> {id, name, version, key, genies} or {bad: why}: the checks the Digitone II makes first */
+    /** "X.Y" of a lamp ABI word (major << 16 | minor), null for 0 */
+    const abiText = (v) => (v >>> 0) ? `${v >>> 16}.${v & 0xFFFF}` : null;
+    /** a lamp needing lamp ABI NEED ("X.Y") loads on a base of lamp ABI HAVE: the same major, a minor up to the base's */
+    function fits(need, have) {
+      if (!need || !have) return false;
+      const [a, b] = need.split(".").map(Number), [c, d] = have.split(".").map(Number);
+      return a === c && b <= d;
+    }
+    /** a lamp file's bytes -> {id, name, version, key, abi, genies} or {bad: why}: the checks the Digitone II makes first.
+     *  Format 1: a keyed lamp (key: the base it was built for, abi null). Format 2 (Wishes 2.0, lamp ABI 1.0): an ABI
+     *  lamp, key 0, abi "X.Y" from +40: it loads on every base of that major whose minor is at least its own */
     function read(b) {
       if (b.length > C.FILE_MAX) return { bad: `too large (${b.length} bytes, ${C.FILE_MAX} at most)` };
-      if (b.length < C.HDR || u32(b, 0) !== C.MAGIC || u16(b, 4) !== 1 || u16(b, 6) !== C.HDR) return { bad: "not a lamp file" };
+      const fmt = b.length >= C.HDR ? u16(b, 4) : 0;
+      if (b.length < C.HDR || u32(b, 0) !== C.MAGIC || (fmt !== 1 && fmt !== 2) || u16(b, 6) !== C.HDR) return { bad: "not a lamp file" };
+      if (fmt === 2 && (u32(b, 36) !== 0 || !u32(b, 40))) return { bad: "not a lamp file (an ABI lamp names no base key, and the ABI it needs)" };
       if (u32(b, 44) !== b.length) return { bad: `cut short or padded (the header says ${u32(b, 44)} bytes, the file has ${b.length})` };
       if (crc32(b.subarray(0, 52)) !== u32(b, 52)) return { bad: "the header's CRC failed" };
       if (crc32(b.subarray(C.HDR)) !== u32(b, 48)) return { bad: "the body's CRC failed" };
       return { id: text(b, 8, 8), version: `${u16(b, 16)}.${u16(b, 18)}`, name: text(b, 20, 12), key: u32(b, 36),
-        libs: b[33], entries: u16(b, 34) };
+        abi: fmt === 2 ? abiText(u32(b, 40)) : null, libs: b[33], entries: u16(b, 34) };
     }
     /** LAMPS STATUS op 0 -> the summary */
     function summary(p) {
@@ -53,7 +65,8 @@
     /** LAMPS STATUS op 1 I -> lamp I's record */
     function record(p) {
       return { k: u16(p, 0), state: p[2], genies: p[3], in: p[4], libs: p[5], version: `${u16(p, 6)}.${u16(p, 8)}`,
-        order: u32(p, 12), id: text(p, 16, 8), name: text(p, 24, 12), key: u32(p, 36), bytes: u32(p, 40), mask: u32(p, 44) };
+        order: u32(p, 12), id: text(p, 16, 8), name: text(p, 24, 12), key: u32(p, 36), bytes: u32(p, 40), mask: u32(p, 44),
+        abi: p.length >= 52 ? abiText(u32(p, 48)) : null };      // (Wishes 2.0: the lamp ABI it needs; null: a keyed lamp)
     }
     /** LAMPS STATUS op 3 I G -> lamp I's genies from G (Wishes 2.0 on; dn2-wishes docs/design/dsp-load/plugins.md 3.4). The
      * reply: format, the lamp's genies, G, m (0..8), then 18 bytes a genie: its entry in the lamp file, kind (1 insert,
@@ -90,7 +103,7 @@
       return [...le32(n), C.FMT, 0, ...le32(0), ...nm];
     }
     function adler(b) { let a = 1, h = 0; for (let i = 0; i < b.length; i++) { a = (a + b[i]) % 65521; h = (h + a) % 65521; } return ((h << 16) | a) >>> 0; }
-    return { C, read, summary, record, libs, genies, stateText, begin, adler, crc32, hex, le16, le32 };
+    return { C, read, fits, abiText, summary, record, libs, genies, stateText, begin, adler, crc32, hex, le16, le32 };
   })();
 
   // -- Wishes' sample link (7D 01): the framing of site/parts/samples.html's DN2.request / DN2.parse --
@@ -179,7 +192,10 @@
    *   others: other lamps that work: kept, asked only when the library has no room,
    *   send: the release's lamps, need: entries to free among dead and others before sending (0: room enough)} */
   function plan(sum, recs, release) {
-    if (sum.key >>> 0 !== release.key >>> 0)
+    if (release.abi) {                 // (Wishes 2.0) ABI lamps: the DN2's lamp ABI (LAMPS STATUS op 0) must fit them
+      if (!L.fits(release.abi, sum.abi))
+        return { error: "abi", text: sum.abi ? `the Digitone II runs lamp ABI ${sum.abi}, these lamps need ${release.abi}: it does not run a Wishes build they fit` : `the Digitone II's Wishes has no lamp ABI (before 2.0), these lamps need ${release.abi}` };
+    } else if (sum.key >>> 0 !== release.key >>> 0)
       return { error: "key", text: `the Digitone II runs base ${L.hex(sum.key)}, these lamps are for ${L.hex(release.key)}: it does not run this Wishes build` };
     if (sum.now !== sum.lamps)
       return { error: "unlisted", text: `${sum.now - sum.lamps} lamp entr${Math.abs(sum.now - sum.lamps) === 1 ? "y" : "ies"} changed since the power-on: restart the Digitone II first` };
@@ -187,8 +203,9 @@
       return { error: "count", text: `${release.lamps.length} lamps: the library holds ${LIB_LAMPS_MAX}` };
     const ids = new Set(release.lamps.map((l) => l.id));
     const drop = recs.filter((r) => ids.has(r.id));
-    const dead = recs.filter((r) => !ids.has(r.id) && r.state === 5);
-    const others = recs.filter((r) => !ids.has(r.id) && r.state !== 5);
+    const deadState = (r) => r.state === 5 || r.state === 10;      // built for another base, or needs another lamp ABI
+    const dead = recs.filter((r) => !ids.has(r.id) && deadState(r));
+    const others = recs.filter((r) => !ids.has(r.id) && !deadState(r));
     const need = Math.max(0, sum.now - drop.length + release.lamps.length - LIB_LAMPS_MAX);
     return { drop, dead, others, send: release.lamps.slice(), need };
   }
@@ -231,7 +248,7 @@
     for (const r of p.drop) await del(r);
     for (const r of p.dead)
       if (await ask(`The lamp ${recName(r)} (entry ${r.k}) is not part of Wishes and was built for another firmware `
-          + `(base ${L.hex(r.key)}): the Digitone II refuses it at power-on. Delete it from the +Drive?`)) await del(r);
+          + `(${r.state === 10 ? `it needs lamp ABI ${r.abi}` : `base ${L.hex(r.key)}`}): the Digitone II refuses it at power-on. Delete it from the +Drive?`)) await del(r);
     let need = Math.max(0, p.need - p.dead.filter((r) => gone.has(r.k)).length);
     for (const r of p.others) {
       if (need <= 0) break;
@@ -260,7 +277,7 @@
   function verify(sum, recs, release) {
     return release.lamps.map((l) => {
       const mine = recs.filter((r) => r.id === l.id);
-      const r = mine.find((x) => x.state <= 1 && x.key >>> 0 === sum.key >>> 0) || mine[0];
+      const r = mine.find((x) => x.state <= 1 && (release.abi ? x.abi === release.abi : x.key >>> 0 === sum.key >>> 0)) || mine[0];
       if (!r) return { id: l.id, name: l.name || l.id, ok: false, text: "not in the library" };
       return { id: l.id, name: l.name || l.id, ok: r.state <= 1, k: r.k, text: r.state <= 1 ? `${L.stateText(r.state)}, ${r.in} of ${r.genies} genies in` : L.stateText(r.state) };
     });

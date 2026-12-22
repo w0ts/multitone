@@ -10,6 +10,9 @@
  * only a yes deletes; a library short of room asks for the user's live lamps and sends nothing when they say no; the
  * bytes the device gets are the files'; LAMP ORDER puts ours first, the user's after them in their own order; an
  * unfinished send leaves no entry (END last) and the next BEGIN starts again; verify names every lamp's state.
+ * (Wishes 2.0, lamp ABI 1.0) an ABI lamp file (format 2, key 0, the ABI at +40) reads with its ABI; a release of ABI lamps
+ * goes to a Wishes whose lamp ABI fits it (same major, at least its minor), whatever its base key, and is refused by
+ * another; a lamp in state 10 (needs another lamp ABI) is a dead lamp, asked about by its ABI; verify matches by ABI.
  * Prints one JSON report and exits 1 if a check fails.
  */
 import { createRequire } from "node:module";
@@ -26,9 +29,12 @@ const KEY = 0x89e6be3e, OLD = 0x8a423132;
 const le16 = (p, o) => p[o] | p[o + 1] << 8;
 const le32 = (p, o) => (p[o] | p[o + 1] << 8 | p[o + 2] << 16 | p[o + 3] << 24) >>> 0;
 
-/** a status record (lamps.c's 48 bytes) */
-function rec({ k, state = 0, genies = 1, gin = 1, order = 0, id, name = id.toUpperCase(), key = KEY, bytes = 100 }) {
-  const p = new Uint8Array(48), dv = new DataView(p.buffer);
+const abiWord = (a) => { const [x, y] = a.split(".").map(Number); return (x << 16 | y) >>> 0; };
+
+/** a status record (lamps.c's 48 bytes; ABI: 52, the lamp ABI it needs at +48) */
+function rec({ k, state = 0, genies = 1, gin = 1, order = 0, id, name = id.toUpperCase(), key = KEY, bytes = 100, abi = null }) {
+  const p = new Uint8Array(abi ? 52 : 48), dv = new DataView(p.buffer);
+  if (abi) dv.setUint32(48, abiWord(abi), true);
   dv.setUint16(0, k, true); p[2] = state; p[3] = genies; p[4] = gin; dv.setUint16(8, 1, true); dv.setUint32(12, order, true);
   [...id].forEach((c, i) => { p[16 + i] = c.charCodeAt(0); }); [...name].slice(0, 12).forEach((c, i) => { p[24 + i] = c.charCodeAt(0); });
   dv.setUint32(36, key, true); dv.setUint32(40, bytes, true);
@@ -36,7 +42,7 @@ function rec({ k, state = 0, genies = 1, gin = 1, order = 0, id, name = id.toUpp
 }
 
 /** the firmware's side of the link: LIB_LAMPS_MAX 32; entries written at END; DROP: drop the reply to the Nth WRITE */
-function device(lamps, { key = KEY, now = null } = {}) {
+function device(lamps, { key = KEY, now = null, abi = "0.22" } = {}) {
   const st = { lamps, now: now ?? lamps.length, entries: lamps.length, open: null, next: 900, written: {}, orders: {},
     deleted: [], drop: -1, writes: 0 };
   let link;
@@ -55,7 +61,7 @@ function device(lamps, { key = KEY, now = null } = {}) {
     const r = M.parseReply(bytes);            // a request has the reply's frame: seq, cmd, then its payload from byte 3
     const seq = r.seq, cmd = r.cmd, p = [r.status, ...r.payload];
     if (cmd === 84) {
-      if (p[0] === 0) return reply(seq, cmd, 0, [...u32(key), 0, 0, 0, 0, st.lamps.length, 0, ...u32(1000), 2, st.now, 0, 0, ...u32(22)]);
+      if (p[0] === 0) return reply(seq, cmd, 0, [...u32(key), 0, 0, 0, 0, st.lamps.length, 0, ...u32(1000), 2, st.now, ...u32(abiWord(abi))]);
       return reply(seq, cmd, 0, [...st.lamps[p[1]]]);
     }
     if (cmd === 22) {
@@ -173,6 +179,58 @@ async function main() {
   // lamps.c LAMP_FILE_MAX is 128 KiB: RIFT's lamps (104-110 KiB, 2026-12-20) are whole lamp files, one byte more is not
   check("a 110 KiB lamp reads; past 128 KiB is too large", !L.read(new Uint8Array(112928)).bad?.startsWith("too large")
     && L.read(new Uint8Array(0x20001)).bad.startsWith("too large"));
+  await abiChecks();
+}
+
+/** a lamp file's bytes as dn2-wishes' lamp.pack writes the header: NEED "X.Y" an ABI lamp (format 2, key 0), else keyed */
+function lampFile(id, need, key = KEY) {
+  const body = file(200, id.length), h = new Uint8Array(64), dv = new DataView(h.buffer);
+  dv.setUint32(0, 0x504D4C57, true); dv.setUint16(4, need ? 2 : 1, true); dv.setUint16(6, 64, true);
+  [...id].forEach((c, i) => { h[8 + i] = c.charCodeAt(0); }); dv.setUint16(18, 3, true);
+  dv.setUint32(36, need ? 0 : key, true); dv.setUint32(40, need ? abiWord(need) : 0, true); dv.setUint32(44, 264, true);
+  dv.setUint32(48, L.crc32(body), true); dv.setUint32(52, L.crc32(h.subarray(0, 52)), true);
+  const b = new Uint8Array(264); b.set(h); b.set(body, 64);
+  return b;
+}
+
+async function abiChecks() {
+  const a = L.read(lampFile("wishes", "1.0")), k = L.read(lampFile("wishes", null));
+  check("an ABI lamp file reads with its ABI; a keyed one with none", a.abi === "1.0" && a.key === 0 && !a.bad && k.abi === null && k.key === KEY,
+    JSON.stringify([a, k]));
+  const bad = lampFile("wishes", "1.0");
+  new DataView(bad.buffer).setUint32(36, KEY, true);
+  new DataView(bad.buffer).setUint32(52, L.crc32(bad.subarray(0, 52)), true);
+  check("a format 2 file with a base key is not a lamp file", /not a lamp file/.test(L.read(bad).bad || ""));
+  check("fits: the same major, at least its minor", L.fits("1.0", "1.3") && L.fits("1.3", "1.3") && !L.fits("1.4", "1.3")
+    && !L.fits("1.0", "2.0") && !L.fits("1.0", null));
+  const rel = { abi: "1.0", lamps: release.lamps };
+  {
+    const { link } = device([rec({ k: 1, id: "wishes", abi: "1.0" })], { key: OLD, abi: "1.2" });
+    const { sum, recs } = await M.readStatus(link);
+    const p = M.plan(sum, recs, rel);
+    check("ABI lamps: a later 1.x Wishes of another base key takes them", !p.error && sum.abi === "1.2" && recs[0].abi === "1.0"
+      && p.drop.length === 1, JSON.stringify(p.error ? p : sum));
+  }
+  {
+    const { link } = device([], { abi: "0.22" });
+    const { sum, recs } = await M.readStatus(link);
+    const p = M.plan(sum, recs, rel);
+    check("ABI lamps: a Wishes of another lamp ABI refuses before anything is sent", p.error === "abi" && /0\.22.*1\.0/.test(p.text), p.text);
+  }
+  {
+    const lamps = [rec({ k: 3, id: "terra", state: 10, abi: "1.4" }), rec({ k: 4, id: "old", state: 5, key: OLD }),
+      rec({ k: 5, id: "mine", abi: "1.0", order: 1 })];
+    const { link, st } = device(lamps, { abi: "1.0" });
+    const { sum, recs } = await M.readStatus(link);
+    const p = M.plan(sum, recs, rel);
+    const asked = [];
+    await M.apply(link, p, files, { ask: async (t) => { asked.push(t); return t.includes("TERRA"); } });
+    check("state 10 is a dead lamp: asked by its ABI, deleted on a yes; state 5 kept on a no; a live lamp not asked",
+      p.dead.map((r) => r.k).join() === "3,4" && asked.length === 2 && /needs lamp ABI 1\.4/.test(asked[0])
+      && st.deleted.includes(3) && !st.deleted.includes(4) && !st.deleted.includes(5), asked.join("|"));
+    const v = M.verify(sum, [rec({ k: 900, id: "wishes", abi: "1.0" }), rec({ k: 901, id: "md", abi: "1.0" })].map(L.record), rel);
+    check("verify an ABI release: each lamp by its ABI", v.every((r) => r.ok), JSON.stringify(v));
+  }
 }
 
 main().catch((e) => check("ran", false, e.stack)).finally(() => {

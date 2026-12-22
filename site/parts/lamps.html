@@ -63,6 +63,7 @@
       return `entries ${bits.join(", ")} refused: their machine or place is taken, or they do not fit`;
     }
     if (r.state === 5) return `built for base ${L.hex(r.key)}; this base is ${L.hex(sum.key)}`;
+    if (r.state === 10) return `needs lamp ABI ${r.abi || "?"}; this Wishes has ${sum.abi || "none"} (the same major, at least its minor)`;
     if (r.state === 7) {
       try {
         const ls = L.libs((await link().call(C.STATUS, [2, i])).payload);
@@ -166,7 +167,8 @@
   async function install(file) {
     const b = new Uint8Array(await file.arrayBuffer()), h = L.read(b), name = file.name.replace(/\.lamp$/i, "");
     if (h.bad) return msg(`${file.name}: not sent, ${h.bad}.`, "bad");
-    if (sum && h.key !== sum.key) return msg(`${file.name}: not sent, it is built for base ${L.hex(h.key)} and this base is ${L.hex(sum.key)}: the Digitone II would refuse it.`, "bad");
+    if (sum && h.abi && !L.fits(h.abi, sum.abi)) return msg(`${file.name}: not sent, it needs lamp ABI ${h.abi} and this Wishes has ${sum.abi || "none"}: the Digitone II would refuse it.`, "bad");
+    if (sum && !h.abi && h.key !== sum.key) return msg(`${file.name}: not sent, it is built for base ${L.hex(h.key)} and this base is ${L.hex(sum.key)}: the Digitone II would refuse it.`, "bad");
     const l = link();
     await l.transfer(async () => {
       const r = (await l.call(C.BEGIN, L.begin(b.length, name), 10000)).payload;

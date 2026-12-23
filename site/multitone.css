@@ -8,3 +8,6 @@ nav.site { gap: var(--sp-3); }
 
 /* the installer's steps: an empty status tag takes no room */
 .steps .tag:empty { display: none; }
+
+/* the About page's photo of the firmware list */
+.shot { display: block; width: 100%; max-width: 560px; height: auto; margin-top: var(--sp-3); }

@@ -50,6 +50,7 @@ tr.folder td, tr.up td { cursor: pointer; } tr.up td { color: var(--dim); }
         <button id="tabLib" role="tab" aria-selected="true">+Drive library</button>
         <button id="tabProj" role="tab" aria-selected="false">Project slots (SAMP 1–122)</button>
       </div>
+      <label class="check"><input type="checkbox" id="stereoIn" disabled> Keep stereo <span id="stereoWhy" class="note"></span></label>
       <label class="proj-only">Slots:
         <select id="modeSel">
           <option value="fill">Replace all · SAMP 1, 2, 3… in list order</option>
@@ -149,7 +150,7 @@ tr.folder td, tr.up td { cursor: pointer; } tr.up td { color: var(--dim); }
 const DN2 = (() => {
   const C = {
     POOL_MAGIC: 0x31504D53, POOL_SLOTS: 128, USER_SLOTS: 122, ENTRY_WORDS: 4,
-    NAMES_OFFSET: 8 + 128 * 16, NAME_BYTES: 8, DATA_OFFSET: 0x1000, FMT_I16: 1,
+    NAMES_OFFSET: 8 + 128 * 16, NAME_BYTES: 8, DATA_OFFSET: 0x1000, FMT_I16: 1, FMT_ST: 2,
     MAX_SLICES: 64, REC_OFFSET: 96 << 20, REC_END: 128 << 20, POOL_BYTES: 400 << 20,
     DSP_RATE: 48000, POOL_DDR: 0x84000000,
     HEADER: [0xF0, 0x00, 0x20, 0x3C, 0x7D, 0x01],
@@ -206,7 +207,18 @@ const DN2 = (() => {
   const be32 = v => [(v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255];
   const rd32 = (p, o) => ((p[o] << 24) | (p[o + 1] << 16) | (p[o + 2] << 8) | p[o + 3]) >>> 0;
 
-  /* a WAV -> {frames: Float32Array mono, rate, cues: [frame offsets]} (PCM 8/16/24/32, float 32/64) */
+  /* a stereo file's two sides, kept beside its mono mix: {L, R}; {} when they are the same (one side is all of it) */
+  function sides(L, R) {
+    for (let i = 0; i < L.length; i++) if (L[i] !== R[i]) return { L, R };
+    return {};
+  }
+  /* decoded CHANS (Float32Arrays of one length) -> {frames: their mono mix, and a stereo sound's L and R} */
+  function mixed(chans) {
+    const n = chans[0].length, out = new Float32Array(n);
+    for (const x of chans) for (let i = 0; i < n; i++) out[i] += x[i] / chans.length;
+    return { frames: out, ...(chans.length === 2 ? sides(chans[0], chans[1]) : {}) };
+  }
+  /* a WAV -> {frames: Float32Array mono, L, R (stereo files), rate, cues: [frame offsets]} (PCM 8/16/24/32, float 32/64) */
   function readWav(buf) {
     const d = new DataView(buf);
     const tag = (o) => String.fromCharCode(d.getUint8(o), d.getUint8(o + 1), d.getUint8(o + 2), d.getUint8(o + 3));
@@ -224,6 +236,7 @@ const DN2 = (() => {
     if (!fmt || !data) throw new Error("no fmt or data chunk");
     const tagv = fmt.tag === 0xFFFE ? fmt.ext : fmt.tag, bps = fmt.bits / 8, ch = fmt.ch;
     const n = Math.floor(data.size / (bps * ch)), out = new Float32Array(n);
+    const two = ch === 2 ? [new Float32Array(n), new Float32Array(n)] : null;
     for (let i = 0; i < n; i++) {
       let s = 0;
       for (let c = 0; c < ch; c++) {
@@ -235,10 +248,11 @@ const DN2 = (() => {
         else if (bps === 4) x = d.getInt32(o, true) / 2147483648;
         else throw new Error(`${fmt.bits}-bit samples are not read here`);
         s += x;
+        if (two) two[c][i] = x;
       }
       out[i] = s / ch;
     }
-    return { frames: out, rate: fmt.rate, cues: [...new Set(cues)].sort((a, b) => a - b) };
+    return { frames: out, ...(two ? sides(...two) : {}), rate: fmt.rate, cues: [...new Set(cues)].sort((a, b) => a - b) };
   }
   /* an AIFF or AIFF-C (NONE, sowt, fl32, fl64) -> as readWav; its markers are the cues */
   function readAiff(buf) {
@@ -263,6 +277,7 @@ const DN2 = (() => {
     if (!fl && !little && comm.comp !== "none") throw new Error(`compressed AIFF-C (${comm.comp}) is not read here`);
     const bps = fl ? (comm.comp === "fl64" ? 8 : 4) : Math.ceil(comm.bits / 8), ch = comm.ch;
     const n = Math.min(comm.frames, Math.floor(ssnd.size / (bps * ch))), out = new Float32Array(n);
+    const two = ch === 2 ? [new Float32Array(n), new Float32Array(n)] : null;
     for (let i = 0; i < n; i++) {
       let s = 0;
       for (let c = 0; c < ch; c++) {
@@ -274,10 +289,11 @@ const DN2 = (() => {
         else if (bps === 4) x = d.getInt32(o, little) / 2147483648;
         else throw new Error(`${comm.bits}-bit samples are not read here`);
         s += x;
+        if (two) two[c][i] = x;
       }
       out[i] = s / ch;
     }
-    return { frames: out, rate: Math.round(comm.rate), cues: [...new Set(cues)].filter(c => c < n).sort((a, b) => a - b) };
+    return { frames: out, ...(two ? sides(...two) : {}), rate: Math.round(comm.rate), cues: [...new Set(cues)].filter(c => c < n).sort((a, b) => a - b) };
   }
 
   function onsets(s, rate, most = 64) {
@@ -302,23 +318,26 @@ const DN2 = (() => {
     if (mode === "onsets") return slicesFrom(onsets(w.frames, w.rate), n);
     return w.cues.length ? slicesFrom(w.cues, n) : [];
   }
-  function itemBytes(frames, nslices) {               /* a sample's frames and slice table, padded */
-    let b = frames * 2;
+  const frameBytes = fmt => fmt === 0 || fmt === C.FMT_ST ? 4 : 2;     /* of a sample's format (unknown: mono) */
+  const fmtOf = it => it.L && it.R ? C.FMT_ST : C.FMT_I16;             /* what an item is sent as */
+  function itemBytes(frames, nslices, fmt = C.FMT_I16) {      /* a sample's frames and slice table, padded */
+    let b = frames * frameBytes(fmt);
     if (nslices) b += (4 - b % 4) % 4 + 12 * nslices;
     return b + (0x40 - b % 0x40) % 0x40;
   }
 
   /* items: [{frames: Float32Array, rate, name, slices: [[a,b,loop]]}] in slot order;
    * hole (bytes into the pool) skipped as dn2samples.py does -> Uint8Array */
-  /* one sample's bytes as the pool holds them: int16 frames (normalised if over 1), then
-   * its slice table on a word, padded to 0x40 */
+  /* one sample's bytes as the pool holds them: int16 frames (normalised if over 1; stereo, L and R: left first, one
+   * gain for both), then its slice table on a word, padded to 0x40 */
   function itemData(it) {
-    const f = it.frames, out = new Uint8Array(itemBytes(f.length, it.slices.length)), dv = new DataView(out.buffer);
-    let peak = 0; for (let i = 0; i < f.length; i++) peak = Math.max(peak, Math.abs(f[i]));
+    const f = it.frames, fmt = fmtOf(it), both = fmt === C.FMT_ST ? [it.L, it.R] : [f], w = both.length;
+    const out = new Uint8Array(itemBytes(f.length, it.slices.length, fmt)), dv = new DataView(out.buffer);
+    let peak = 0; for (const x of both) for (let i = 0; i < x.length; i++) peak = Math.max(peak, Math.abs(x[i]));
     const g = peak > 1 ? 1 / peak : 1;
-    for (let i = 0; i < f.length; i++) dv.setInt16(2 * i, Math.max(-32768, Math.min(32767, Math.round(f[i] * g * 32768))), true);
+    both.forEach((x, c) => { for (let i = 0; i < x.length; i++) dv.setInt16(2 * (w * i + c), Math.max(-32768, Math.min(32767, Math.round(x[i] * g * 32768))), true); });
     if (it.slices.length) {
-      let t = 2 * f.length; t += (4 - t % 4) % 4;
+      let t = 2 * w * f.length; t += (4 - t % 4) % 4;
       it.slices.forEach(([a, b, lp], j) => { dv.setUint32(t + 12 * j, a, true); dv.setUint32(t + 12 * j + 4, b, true); dv.setUint32(t + 12 * j + 8, lp, true); });
     }
     return out;
@@ -326,7 +345,7 @@ const DN2 = (() => {
   function putEntry(dir, k, addr, it) {
     const dv = new DataView(dir.buffer, dir.byteOffset), e = 8 + 16 * k;
     dv.setUint32(e, addr, true); dv.setUint32(e + 4, it.frames.length, true);
-    dv.setFloat32(e + 8, it.rate / C.DSP_RATE, true); dv.setUint32(e + 12, C.FMT_I16 | (it.slices.length << 8), true);
+    dv.setFloat32(e + 8, it.rate / C.DSP_RATE, true); dv.setUint32(e + 12, fmtOf(it) | (it.slices.length << 8), true);
     const nm = (it.name || "").toUpperCase().slice(0, C.NAME_BYTES - 1);
     for (let j = 0; j < C.NAME_BYTES; j++) { const c = j < nm.length ? nm.charCodeAt(j) : 0; dir[C.NAMES_OFFSET + C.NAME_BYTES * k + j] = c < 128 ? c : 63; }
   }
@@ -337,7 +356,7 @@ const DN2 = (() => {
     const place = []; let len = 0;
     for (const it of items) {
       if (!it) { place.push(0); continue; }
-      const sz = itemBytes(it.frames.length, it.slices.length);
+      const sz = itemBytes(it.frames.length, it.slices.length, fmtOf(it));
       if (hole && C.DATA_OFFSET + len < hole[1] && C.DATA_OFFSET + len + sz > hole[0]) len = hole[1] - C.DATA_OFFSET;
       place.push(C.DATA_OFFSET + len); len += sz;
     }
@@ -440,25 +459,41 @@ const DN2 = (() => {
     out.set(pool); out.set(meta, at); putMetaPtr(out, at, meta.length);
     return out;
   }
-  /* v0.31: one sample for the +Drive's library: int16 mono, as the pool holds it, no slices */
-  function libSample(it) { return itemData({ frames: it.frames, slices: [] }).slice(0, 2 * it.frames.length); }
+  /* v0.31: one sample for the +Drive's library: int16, as the pool holds it (stereo with L and R), no slices */
+  function libSample(it) { return itemData({ ...it, slices: [] }).slice(0, frameBytes(fmtOf(it)) * it.frames.length); }
   function le32(v) { return [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255]; }
-  function libBegin(frames, folder, rate, name) {
+  function libBegin(frames, folder, rate, name, fmt = C.FMT_I16) {
     const r = new DataView(new ArrayBuffer(4)); r.setFloat32(0, rate / C.DSP_RATE, true);
     const nm = [...String(name).toUpperCase().slice(0, C.LONG_MAX)].map(ch => { const c = ch.charCodeAt(0); return c >= 32 && c < 127 ? c : 63; });
-    return [...le32(frames), C.FMT_I16, folder, ...new Uint8Array(r.buffer), ...nm];
+    return [...le32(frames), fmt, folder, ...new Uint8Array(r.buffer), ...nm];
+  }
+  /* does the instrument take stereo samples? CALL(cmd, payload, timeout, tries) -> the reply's payload, rejecting a
+   * refusal. The question De-Pattern's TRANSMIT asks: a 2-frame stereo sample begun, its 8 bytes sent (a mono firmware
+   * counts 4 and refuses), then ended with a check that cannot match, so nothing is kept. With no library on the +Drive
+   * yet a BEGIN would make one: then LIST's length tells (a stereo firmware adds the four formats) */
+  async function takesStereo(call) {
+    const refused = e => /: (refused|unknown command)$/.test(e.message || e);
+    if ((await call(C.LIB.INFO, []))[0] !== 2) return (await call(C.LIB.LIST, [0, 0])).length >= 132;
+    for (let left = 2; ; left--) {
+      try {
+        await call(C.LIB.BEGIN, libBegin(2, 0, C.DSP_RATE, "STEREO?", C.FMT_ST), 10000);
+        const yes = await call(C.LIB.WRITE, [...le32(0), 0, 0, 0, 0, 0, 0, 0, 0], 5000, 1).then(() => true, e => { if (refused(e)) return false; throw e; });
+        await call(C.LIB.END, le32(0xFFFFFFFF), 5000, 1).catch(e => { if (!refused(e)) throw e; });
+        return yes;
+      } catch (e) { if (refused(e)) return false; if (left <= 1) throw e; }
+    }
   }
   function adler(b, s = 1) {
     let a = s & 0xFFFF, h = s >>> 16;
     for (let i = 0; i < b.length; i++) { a = (a + b[i]) % 65521; h = (h + a) % 65521; }
     return ((h << 16) | a) >>> 0;
   }
-  function libList(p) {                          /* a LIST reply -> {count, rows: [{k, frames, folder, name}]} */
+  function libList(p) {                          /* a LIST reply -> {count, rows: [{k, frames, folder, name, fmt}]} (fmt: a stereo firmware's) */
     const dv = new DataView(p.buffer, p.byteOffset, p.length), rows = [];
     for (let j = 0; j < 4; j++) {
       const o = 4 + 31 * j; let name = "";
       for (let c = 0; c < 24; c++) { const b = p[o + 7 + c]; if (!b) break; name += String.fromCharCode(b); }
-      rows.push({ k: dv.getUint16(o, true), frames: dv.getUint32(o + 2, true), folder: p[o + 6], name });
+      rows.push({ k: dv.getUint16(o, true), frames: dv.getUint32(o + 2, true), folder: p[o + 6], name, ...(p.length >= 132 ? { fmt: p[128 + j] } : {}) });
     }
     return { count: dv.getUint32(0, true), rows };
   }
@@ -482,7 +517,7 @@ const DN2 = (() => {
     2: ["RAM check FAILED: only the first 128 MB load", "bad"],
     3: ["RAM check not answered: only the first 128 MB load", "warn"] };
   function ramCheck(v) { return RAM_CHECK[v] || [v == null ? "" : `RAM check: ${v}`, ""]; }
-  return { C, BLOCK, ramCheck, readAiff, libSample, le32, libBegin, adler, libList, folderLevels, libTree, metaBytes, metaAt, putMetaPtr, attachMeta, short, pack7, unpack7, request, parse, be32, rd32, readWav, onsets, slicesFrom, slicing, itemBytes, itemData, putEntry, poolBytes, addPlan, payloadBytes, stem };
+  return { C, BLOCK, ramCheck, mixed, frameBytes, fmtOf, takesStereo, readAiff, libSample, le32, libBegin, adler, libList, folderLevels, libTree, metaBytes, metaAt, putMetaPtr, attachMeta, short, pack7, unpack7, request, parse, be32, rd32, readWav, onsets, slicesFrom, slicing, itemBytes, itemData, putEntry, poolBytes, addPlan, payloadBytes, stem };
 })();
 if (typeof module !== "undefined") module.exports = DN2;
 </script>
@@ -500,6 +535,14 @@ if (typeof module !== "undefined") module.exports = DN2;
   let midi = null, out = null, inp = null, seq = 0x300, waiting = null;
   let dev = null;           /* {proto, room, ram, slots: [{k, off, frames, name}], lib: {rows, folders} | null} */
   let items = [];           /* [{file, name, w, slices, slot}] (slot: 0-based, for pick and add) */
+  let wantStereo = true;    /* the Keep stereo tick, as the User left it (on) */
+  const keepStereo = () => wantStereo && !!(dev && dev.stereo);
+  /* an item as it is sent: both sides, or its mono mix */
+  const sound = it => (keepStereo() && it.w.L ? { frames: it.w.frames, L: it.w.L, R: it.w.R } : { frames: it.w.frames });
+  const fmtItem = it => DN2.fmtOf(sound(it));
+  const libBytes = it => DN2.frameBytes(fmtItem(it)) * it.w.frames.length;
+  const poolSize = it => DN2.itemBytes(it.w.frames.length, it.slices.length, fmtItem(it));
+  const ST = ' <span class="tag" title="stereo">ST</span>';
   let mode = "lib";         /* lib (the +Drive library) | fill | pick | add (the project's slots) */
   let libAt = null;         /* the +Drive folder open on the right (its index), null: the folders */
   const libSel = new Set(); /* ticked on the right: entry numbers, and "f<N>" for whole folders */
@@ -592,7 +635,9 @@ if (typeof module !== "undefined") module.exports = DN2;
       };
       const p = (await call(C.CMD.HELLO)).payload;
       const proto = (p[0] << 8) | p[1];
-      dev = { proto, room: DN2.rd32(p, 2), ram: p.length >= 22 ? DN2.rd32(p, 18) : null, slots: [] };
+      /* asked before anything else uses the link (dev set: the manager reads the library by itself) */
+      const stereo = proto >= 5 && await DN2.takesStereo(async (...a) => (await call(...a)).payload).catch(e => { log(`stereo samples: ${e.message || e}`); return false; });
+      dev = { proto, stereo, room: DN2.rd32(p, 2), ram: p.length >= 22 ? DN2.rd32(p, 18) : null, slots: [] };
       if (proto < 4) throw new Error(`sample link ${proto}: flash v0.22 or later for this tool (or use dn2samples.py)`);
       $("connState").textContent = "connected"; $("connState").className = "tag accent";
       const ram = DN2.ramCheck(dev.ram);
@@ -635,7 +680,7 @@ if (typeof module !== "undefined") module.exports = DN2;
         const off = DN2.rd32(p, 4 + 16 * j), fr = DN2.rd32(p, 8 + 16 * j);
         if (!fr) continue;
         let name = ""; for (let c = 0; c < 8; c++) { const b = p[12 + 16 * j + c]; if (!b) break; name += String.fromCharCode(b); }
-        slots.push({ k: k0 + j, off, frames: fr, name, rec: off >= C.REC_OFFSET && off < C.REC_END });
+        slots.push({ k: k0 + j, off, frames: fr, name, fmt: p.length >= 89 ? p[84 + j] : C.FMT_I16, rec: off >= C.REC_OFFSET && off < C.REC_END });
       }
     }
     dev.slots = slots;
@@ -664,7 +709,7 @@ if (typeof module !== "undefined") module.exports = DN2;
     /* INFO: state, capacity, count, the +Drive's sectors, the library's first data sector: its room */
     const sectors = iw(12) >>> 0, first = iw(16) >>> 0;
     const room = sectors > first ? (sectors - first) * 512 : null;
-    const used = rows.reduce((a, e) => a + Math.ceil(2 * e.frames / 512) * 512, 0);   /* whole sectors each */
+    const used = rows.reduce((a, e) => a + Math.ceil(DN2.frameBytes(e.fmt) * e.frames / 512) * 512, 0);   /* whole sectors each */
     /* v0.40 (link 7): each folder's parent; before, every folder is at the top */
     let parents = folders.map(() => -1);
     if (dev.proto >= 7)                          /* v0.43: 64 a reply, from the folder asked for */
@@ -733,21 +778,19 @@ if (typeof module !== "undefined") module.exports = DN2;
     const ctx = new OfflineAudioContext(1, 1, C.DSP_RATE);
     let ab;
     try { ab = await ctx.decodeAudioData(buf); } catch (e) { throw new Error("this browser cannot decode it"); }
-    const n = ab.length, out = new Float32Array(n);
-    for (let c = 0; c < ab.numberOfChannels; c++) { const x = ab.getChannelData(c); for (let i = 0; i < n; i++) out[i] += x[i] / ab.numberOfChannels; }
-    return { frames: out, rate: ab.sampleRate, cues: [] };
+    return { ...DN2.mixed(Array.from({ length: ab.numberOfChannels }, (_, c) => ab.getChannelData(c))), rate: ab.sampleRate, cues: [] };
   }
   function reslice() { items.forEach(it => { it.slices = DN2.slicing($("sliceSel").value, it.w); }); refresh(); }
 
   /* -- the page -- */
   function plan() {             /* -> {len: the image's end, send: bytes sent} without the audio */
     if (!items.length) return { len: 0, send: 0 };
-    if (mode === "lib") { const b = toSend().reduce((a, it) => a + 2 * it.w.frames.length, 0); return { len: 0, send: b }; }
+    if (mode === "lib") { const b = toSend().reduce((a, it) => a + libBytes(it), 0); return { len: 0, send: b }; }
     if (mode === "add" && keep && keep.kept) {
       let at = Math.ceil(Math.max(keep.end, C.DATA_OFFSET) / DN2.BLOCK) * DN2.BLOCK, sent = 0;
       if (at >= C.REC_OFFSET && at < C.REC_END) at = C.REC_END;
       for (const it of [...items].sort((a, b) => a.slot - b.slot)) {
-        const sz = DN2.itemBytes(it.w.frames.length, it.slices.length);
+        const sz = poolSize(it);
         if (at < C.REC_END && at + sz > C.REC_OFFSET) { sent += Math.max(0, C.REC_OFFSET - at); at = C.REC_END; }
         at += sz; sent += sz;
       }
@@ -756,13 +799,16 @@ if (typeof module !== "undefined") module.exports = DN2;
     let len = 0;
     const order = mode === "pick" ? [...items].sort((a, b) => a.slot - b.slot) : items;
     for (const it of order) {
-      const sz = DN2.itemBytes(it.w.frames.length, it.slices.length);
+      const sz = poolSize(it);
       if (C.DATA_OFFSET + len < C.REC_END && C.DATA_OFFSET + len + sz > C.REC_OFFSET) len = C.REC_END - C.DATA_OFFSET;
       len += sz;
     }
     return { len: C.DATA_OFFSET + len, send: DN2.payloadBytes(C.DATA_OFFSET + len) };
   }
+  const stereoWhy = () => (!dev ? "connect first" : dev.stereo ? "" : "this firmware takes mono only");
   function refresh() {
+    $("stereoIn").checked = keepStereo(); $("stereoIn").disabled = busy || !(dev && dev.stereo);
+    $("stereoWhy").textContent = stereoWhy() && `(${stereoWhy()})`;
     if (mode === "add") keep = checkKeep();
     assignSlots();
     const lib = mode === "lib";
@@ -773,16 +819,16 @@ if (typeof module !== "undefined") module.exports = DN2;
     items.forEach((it, k) => {
       const tr = document.createElement("tr"); tr.draggable = mode === "fill" || lib; tr.dataset.k = k;
       if (it.sel) tr.className = "sel";
-      const sz = DN2.itemBytes(it.w.frames.length, it.slices.length);
+      const sz = poolSize(it);
       const slotCell = lib ? `<td class="slot proj-only"></td>` : mode === "fill" ? `<td class="slot">SAMP ${k + 1}</td>`
         : `<td class="slot">SAMP <input type="number" class="slotIn" min="1" max="${C.USER_SLOTS}" value="${it.slot == null ? "" : it.slot + 1}" style="width:4.5em"></td>`;
       const over = mode !== "fill" && !lib && it.slot != null && devAt.get(it.slot);
-      tr.innerHTML = `<td class="ck"><input type="checkbox" class="selIn" ${it.sel ? "checked" : ""} aria-label="Select"></td>${slotCell}<td title="${esc(it.file)}"><input type="text" class="longIn" maxlength="${C.LONG_MAX}" value="${esc(it.long)}" style="text-transform:none"><div class="note slot" style="margin:2px 0 0">${esc(it.name)}${over ? ` <span class="tag warn">${over.rec ? "recording moves" : "replaces " + esc(over.name)}</span>` : ""}</div></td>
+      tr.innerHTML = `<td class="ck"><input type="checkbox" class="selIn" ${it.sel ? "checked" : ""} aria-label="Select"></td>${slotCell}<td title="${esc(it.file)}"><input type="text" class="longIn" maxlength="${C.LONG_MAX}" value="${esc(it.long)}" style="text-transform:none"><div class="note slot" style="margin:2px 0 0"><span class="shortName">${esc(it.name)}</span>${fmtItem(it) === C.FMT_ST ? ST : ""}${over ? ` <span class="tag warn">${over.rec ? "recording moves" : "replaces " + esc(over.name)}</span>` : ""}</div></td>
         <td><input type="text" class="folderIn" list="folderList" maxlength="${C.PATH_MAX}" value="${esc(it.folder)}" placeholder="${lib ? "INCOMING" : "–"}" style="text-transform:none"></td>
         <td class="num hide-sm">${(it.w.frames.length / it.w.rate).toFixed(2)} s</td>
-        <td class="num proj-only hide-sm">${it.slices.length || "–"}</td><td class="num">${fmtMB(lib ? 2 * it.w.frames.length : sz)}</td><td><button class="x" title="Remove from the list">✕</button></td>`;
+        <td class="num proj-only hide-sm">${it.slices.length || "–"}</td><td class="num">${fmtMB(lib ? libBytes(it) : sz)}</td><td><button class="x" title="Remove from the list">✕</button></td>`;
       tr.querySelector(".selIn").onchange = e => { it.sel = e.target.checked; refresh(); };
-      tr.querySelector(".longIn").oninput = e => { it.long = e.target.value.replace(/[^ -~]/g, "").slice(0, C.LONG_MAX); it.name = DN2.short(it.long); tr.querySelector(".note").textContent = it.name; };
+      tr.querySelector(".longIn").oninput = e => { it.long = e.target.value.replace(/[^ -~]/g, "").slice(0, C.LONG_MAX); it.name = DN2.short(it.long); tr.querySelector(".shortName").textContent = it.name; };
       tr.querySelector(".longIn").onchange = refresh;
       tr.querySelector(".folderIn").onchange = e => { it.folder = e.target.value.replace(/[^ -~]/g, "").trim().slice(0, C.PATH_MAX); refresh(); };
       const si = tr.querySelector(".slotIn");
@@ -838,13 +884,13 @@ if (typeof module !== "undefined") module.exports = DN2;
     const top = ramOk ? C.POOL_BYTES : C.REC_OFFSET;
     const cap = (ramOk ? C.POOL_BYTES - C.HOLE_BYTES : C.REC_OFFSET) - C.DATA_OFFSET;
     const pl = plan(), send = Math.max(0, pl.send - (mode === "add" ? 0 : C.DATA_OFFSET));
-    const now = dev ? dev.slots.filter(s => !s.rec).reduce((a, s) => a + s.frames * 2, 0) : null;
-    const recs = dev ? dev.slots.filter(s => s.rec).reduce((a, s) => a + s.frames * 2, 0) : null;
+    const now = dev ? dev.slots.filter(s => !s.rec).reduce((a, s) => a + s.frames * DN2.frameBytes(s.fmt), 0) : null;
+    const recs = dev ? dev.slots.filter(s => s.rec).reduce((a, s) => a + s.frames * DN2.frameBytes(s.fmt), 0) : null;
     const kept = mode === "add" && keep && keep.kept ? Math.max(0, Math.min(keep.end, C.REC_OFFSET) - C.DATA_OFFSET) + Math.max(0, keep.end - C.REC_END) : 0;
     const used = mode === "add" ? (pl.len ? Math.max(0, Math.min(pl.len, C.REC_OFFSET) - C.DATA_OFFSET) + Math.max(0, pl.len - C.REC_END) : kept) : send;
     /* v0.31: into the +Drive library its room is the +Drive's, not the project pool's */
     const lr = dev && dev.lib ? dev.lib : null;
-    const libSend = lib ? toSend().reduce((a, it) => a + Math.ceil(2 * it.w.frames.length / 512) * 512, 0) : 0;
+    const libSend = lib ? toSend().reduce((a, it) => a + Math.ceil(libBytes(it) / 512) * 512, 0) : 0;
     const libFree = lr && lr.room != null ? Math.max(0, lr.room - lr.used) : null;
     $("lCap").textContent = lib ? "room in the +Drive library" : "room for yours";
     $("lNow").textContent = lib ? "in the library now" : "yours on it now";
@@ -882,7 +928,7 @@ if (typeof module !== "undefined") module.exports = DN2;
       dev.slots.forEach(s => {
         const tr = document.createElement("tr");
         const kind = s.rec ? "recording · kept" : mode === "add" ? (mine.has(s.k) ? "yours · replaced" : "yours · kept") : "yours · replaced by a send";
-        tr.innerHTML = `<td class="slot">SAMP ${s.k + 1}</td><td class="slot">${esc(s.name) || "–"}</td><td class="num">${fmtS(s.frames)}</td><td>${kind}</td>`;
+        tr.innerHTML = `<td class="slot">SAMP ${s.k + 1}</td><td class="slot">${esc(s.name) || "–"}${s.fmt === C.FMT_ST ? ST : ""}</td><td class="num">${fmtS(s.frames)}</td><td>${kind}</td>`;
         db.append(tr);
       });
       $("devNote").textContent = dev.slots.length ? "Recordings stay where they are; a recording whose slot your list takes moves to the first empty slot." : "Nothing in the project's slots yet.";
@@ -929,7 +975,7 @@ if (typeof module !== "undefined") module.exports = DN2;
       .filter(f => libParent(f) === (libAt == null ? -1 : libAt))
       .sort((a, b) => a < 2 || b < 2 ? a - b : libFolder(a).localeCompare(libFolder(b), undefined, { numeric: true }));
     fs.forEach(f => {
-      const held = lr.rows.filter(e => libUnder(e.folder, f)), n = held.length, bytes = held.reduce((a, e) => a + 2 * e.frames, 0);
+      const held = lr.rows.filter(e => libUnder(e.folder, f)), n = held.length, bytes = held.reduce((a, e) => a + DN2.frameBytes(e.fmt) * e.frames, 0);
       const subs = lr.folders.filter((nm, g) => nm && g !== f && libUnder(g, f)).length;
       const what = [n ? n + " sample" + (n > 1 ? "s" : "") : "", subs ? subs + " folder" + (subs > 1 ? "s" : "") : ""].filter(Boolean).join(", ") || "empty";
       const tr = add(`<td class="ck">${n || (f >= 2 && dev.proto >= 6) ? `<input type="checkbox" aria-label="Select the folder">` : ""}</td><td><span class="ico">▸</span>${esc(libFolder(f))} <span class="note">${what}</span></td><td class="num">${n ? fmtSize(bytes) : ""}</td><td></td>`, "folder", () => openFolder(f));
@@ -945,7 +991,7 @@ if (typeof module !== "undefined") module.exports = DN2;
       const rows = lr.rows.filter(e => e.folder === libAt).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
       const seen = new Map(); rows.forEach(e => seen.set(e.name, (seen.get(e.name) || 0) + 1));
       rows.forEach(e => {
-        const tr = add(`<td class="ck"><input type="checkbox" aria-label="Select"></td><td class="slot" title="entry ${e.k}">${esc(e.name)}${seen.get(e.name) > 1 ? ` <span class="note">#${e.k}</span>` : ""}</td><td class="num">${fmtSize(2 * e.frames)}</td><td><button class="x" title="Delete from the +Drive">✕</button></td>`);
+        const tr = add(`<td class="ck"><input type="checkbox" aria-label="Select"></td><td class="slot" title="entry ${e.k}">${esc(e.name)}${seen.get(e.name) > 1 ? ` <span class="note">#${e.k}</span>` : ""}${e.fmt === C.FMT_ST ? ST : ""}</td><td class="num">${fmtSize(DN2.frameBytes(e.fmt) * e.frames)}</td><td><button class="x" title="Delete from the +Drive">✕</button></td>`);
         tick(e.k, tr); keys.push(e.k);
         tr.querySelector(".x").onclick = () => libDelete([e.k]);
       });
@@ -1031,7 +1077,7 @@ if (typeof module !== "undefined") module.exports = DN2;
   }
   async function sendLib() {
     const st = $("sendState"), list = [...toSend()], into = libAt != null ? libFolder(libAt) : null;
-    const total = list.reduce((a, it) => a + 2 * it.w.frames.length, 0);
+    const total = list.reduce((a, it) => a + libBytes(it), 0);
     /* v0.40 (link 7): a dropped folder's folders kept: each level made inside the one before
      * (FOLDER_IN), under the open folder if one is; six levels at most (deeper files go into
      * the sixth). Before: one flat folder per file, as it was */
@@ -1040,7 +1086,7 @@ if (typeof module !== "undefined") module.exports = DN2;
     queue = list.map(it => ({ it, name: it.long || it.name,
                               into: nested ? [...(libAt != null ? [libPath(libAt)] : []), ...levelsOf(it)].join("/") || "INCOMING"
                                            : into || (it.folder || "INCOMING").toUpperCase(),
-                              bytes: 2 * it.w.frames.length, st: "waiting" }));
+                              bytes: libBytes(it), st: "waiting" }));
     const made = new Map(), capped = new Set();
     /* 2026-11-26 (the User: "i have 128 folders and zero samples"): folders left empty (an earlier send that failed,
      * samples deleted) still count. When the library is full, every empty folder goes first, deepest first: the
@@ -1090,8 +1136,8 @@ if (typeof module !== "undefined") module.exports = DN2;
         const fname = folderBytes(q.into);
         const f = nested ? await folderFor(it) : (await call(C.LIB.FOLDER, fname.length ? fname : folderBytes("INCOMING"))).payload[0];
         if (f === 0xFF) throw new Error(`folder ${q.into}: refused (${(dev.lib && dev.lib.nf) || 64} folders at most)`);
-        const data = DN2.libSample({ frames: it.w.frames });
-        const b = (await call(C.LIB.BEGIN, DN2.libBegin(it.w.frames.length, f, it.w.rate, it.long || it.name), 10000)).payload;
+        const data = DN2.libSample(sound(it));
+        const b = (await call(C.LIB.BEGIN, DN2.libBegin(it.w.frames.length, f, it.w.rate, it.long || it.name, fmtItem(it)), 10000)).payload;
         const k = new DataView(b.buffer, b.byteOffset, b.length).getUint32(0, true);
         for (let o = 0; o < data.length; o += 512) {
           await call(C.LIB.WRITE, [...DN2.le32(o), ...data.subarray(o, Math.min(o + 512, data.length))], 5000, 1);
@@ -1129,7 +1175,7 @@ if (typeof module !== "undefined") module.exports = DN2;
     }
     try {
       st.textContent = "building"; st.className = "tag";
-      const audio = it => ({ frames: it.w.frames, rate: it.w.rate, name: it.name, slices: it.slices });
+      const audio = it => ({ ...sound(it), rate: it.w.rate, name: it.name, slices: it.slices });
       let parts, end, remember, total;
       const metas = [];                       /* v0.25: each slot's long name and folder */
       const meta = it => ({ long: it.long, folder: it.folder });
@@ -1152,7 +1198,7 @@ if (typeof module !== "undefined") module.exports = DN2;
       }
       total = parts.reduce((a, [b, at]) => a + b.length - Math.max(0, Math.min(at + b.length, C.REC_END) - Math.max(at, C.REC_OFFSET)), 0);
       log(`${items.length} sample(s), image to ${fmtMB(end)}, ${fmtMB(total)} to send`);
-      queue = items.map(it => ({ name: it.long || it.name, into: "SAMP " + (it.slot + 1), bytes: DN2.itemBytes(it.w.frames.length, it.slices.length), st: "in this send", cls: "st-run" })); renderQueue();
+      queue = items.map(it => ({ name: it.long || it.name, into: "SAMP " + (it.slot + 1), bytes: poolSize(it), st: "in this send", cls: "st-run" })); renderQueue();
       await call(C.CMD.BEGIN, DN2.be32(end), 10000);
       st.textContent = "to the +Drive"; let done = 0; const t0 = performance.now();
       for (const [buf, at] of parts) {
@@ -1190,12 +1236,16 @@ if (typeof module !== "undefined") module.exports = DN2;
 
   /* -- wiring -- */
   $("connectBtn").onclick = connect;
+  $("stereoIn").onchange = e => { wantStereo = e.target.checked; refresh(); };
   /* the manager's modules (site/manager/) reach the sample link through this, never through the port itself */
   window.WishesLink = {
     call: (cmd, payload, timeout, tries) => call(cmd, payload, timeout, tries),
     /** FN's messages carry PAUSE (a transfer: uploads, read-backs); OPTS.pause false: not */
     transfer: (fn, opts) => linkTransfer(fn, opts),
     get dev() { return dev; },
+    /** the Keep stereo tick, one for the page and the manager's own views: takes (the DN2 takes stereo), on, why (off) */
+    get stereo() { return { takes: !!(dev && dev.stereo), on: keepStereo(), why: stereoWhy() }; },
+    keepStereo(on) { wantStereo = !!on; refresh(); },
     get midi() { return midi; },
     get inName() { return inp ? inp.name : $("inSel").selectedOptions[0]?.textContent || ""; },
   };
@@ -1252,8 +1302,8 @@ if (typeof module !== "undefined") module.exports = DN2;
     if (off < C.DATA_OFFSET) return "plays as empty (its start is before the pool's data)";
     if (off >= C.POOL_BYTES) return "plays as empty (its start is past the pool)";
     if (!frames || frames > C.POOL_BYTES / 4) return `plays as empty (${frames} frames)`;
-    if (f > 1) return `plays as empty (format ${f})`;
-    if (off + frames * (f ? 2 : 4) > C.POOL_BYTES) return "plays as empty (it runs past the pool)";
+    if (f > (dev && dev.stereo ? C.FMT_ST : C.FMT_I16)) return `plays as empty (format ${f})`;
+    if (off + frames * DN2.frameBytes(f) > C.POOL_BYTES) return "plays as empty (it runs past the pool)";
     return "plays";
   }
   async function runDiag() {

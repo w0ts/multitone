@@ -14,7 +14,7 @@ const DRAG = { local: "application/x-multitone-sample", device: "application/x-m
 const DIR = 10, SLOTS = 122, RATE = 48000;
 const be32 = (p, o) => ((p[o] << 24) | (p[o + 1] << 16) | (p[o + 2] << 8) | p[o + 3]) >>> 0;
 
-/** the loaded project's pool through LINK: [{k (0-based), frames, name, rec}] (as Wishes' readDir) */
+/** the loaded project's pool through LINK: [{k (0-based), frames, name, off, fmt}] (as Wishes' readDir) */
 async function readPool(link, slots) {
   const out = [];
   for (let k0 = 0; k0 < slots; k0 += 5) {
@@ -23,7 +23,7 @@ async function readPool(link, slots) {
       const fr = be32(p, 8 + 16 * j);
       if (!fr) continue;
       let name = ""; for (let c = 0; c < 8; c++) { const b = p[12 + 16 * j + c]; if (!b) break; name += String.fromCharCode(b); }
-      out.push({ k: k0 + j, frames: fr, name, off: be32(p, 4 + 16 * j) });
+      out.push({ k: k0 + j, frames: fr, name, off: be32(p, 4 + 16 * j), fmt: p.length >= 89 ? p[84 + j] : 1 });
     }
   }
   return out;
@@ -53,9 +53,9 @@ export function mountPool(panel, ctx, { classic } = {}) {
       const s = by.get(k);
       return el("tr", { "data-slot": `s${k}` },
         el("td", { class: "slot" }, `SAMP ${k + 1}`),
-        el("td", {}, s ? s.name : el("span", { class: "note" }, "empty")),
+        el("td", {}, s ? [s.name, s.fmt === 2 && el("span", { class: "tag", title: "stereo", style: "margin-left:6px" }, "ST")] : el("span", { class: "note" }, "empty")),
         el("td", { class: "num note" }, s ? `${(s.frames / RATE).toFixed(2)} s` : ""),
-        el("td", { class: "num note" }, s ? bytesText(2 * s.frames) : ""));
+        el("td", { class: "num note" }, s ? bytesText((s.fmt === 0 || s.fmt === 2 ? 4 : 2) * s.frames) : ""));
     }));
   }
   async function read() {
@@ -71,7 +71,7 @@ export function mountPool(panel, ctx, { classic } = {}) {
 
   // ---- the header: the host page's slot mode and slicing choosers, moved here (they drive its send) ----
   const head = el("div", { class: "row poolhead" });
-  for (const id of ["modeSel", "sliceSel"]) { const lab = document.getElementById(id)?.closest("label"); if (lab) head.append(lab); }
+  for (const id of ["modeSel", "sliceSel", "stereoIn"]) { const lab = document.getElementById(id)?.closest("label"); if (lab) head.append(lab); }
   const modeNote = document.getElementById("modeNote");
   if (modeNote) head.append(modeNote);
   if (classic) head.append(el("span", { class: "spacer" }), el("a", { href: "#", class: "note", onclick: (ev) => { ev.preventDefault(); classic(); } }, "classic view"));

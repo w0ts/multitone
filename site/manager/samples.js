@@ -23,6 +23,9 @@ const dn2 = () => (typeof DN2 !== "undefined" ? DN2 : null);   // eslint: DN2 is
 const LIB_DEPTH = 6;
 const pad = (d) => `calc(${d} * 1.3em + var(--sp-2))`;
 
+/** bytes a frame of a library entry's format (lib.c: 1 int16 mono, 2 int16 stereo, 0 float) */
+const frameBytes = (fmt) => (fmt === 0 || fmt === 2 ? 4 : 2);
+const sizeOf = (e) => frameBytes(e.fmt) * e.frames;
 const cstr = (p, at, max) => { let s = ""; for (let c = 0; c < max; c++) { const b = p[at + c]; if (!b) break; s += String.fromCharCode(b); } return s; };
 
 /** the +Drive library through LINK -> {rows: [{k, frames, folder, name}], folders: [name], parents: [parent | -1], cap, nf, room, used};
@@ -48,7 +51,7 @@ export async function readLibrary(link, progress = () => {}) {
     count = dv.getUint32(0, true);
     for (let j = 0; j < 4; j++) {
       const o = 4 + 31 * j, frames = dv.getUint32(o + 2, true);
-      if (frames) rows.push({ k: dv.getUint16(o, true), frames, folder: p[o + 6], name: cstr(p, o + 7, 24) });
+      if (frames) rows.push({ k: dv.getUint16(o, true), frames, folder: p[o + 6], name: cstr(p, o + 7, 24), fmt: p.length >= 132 ? p[128 + j] : 1 });
     }
   }
   let parents = folders.map(() => -1);                                                // before v0.40: all at the top
@@ -59,7 +62,7 @@ export async function readLibrary(link, progress = () => {}) {
   }
   const sectors = iw(12), first = iw(16);
   return { rows, folders, parents, cap, nf, room: sectors > first ? (sectors - first) * 512 : null,
-    used: rows.reduce((a, e) => a + Math.ceil(2 * e.frames / 512) * 512, 0) };
+    used: rows.reduce((a, e) => a + Math.ceil(sizeOf(e) / 512) * 512, 0) };
 }
 
 export function mountSamples(panel, ctx) {
@@ -96,7 +99,7 @@ export function mountSamples(panel, ctx) {
     try {
       if (!sidecars) sidecars = await readSidecars(m, (d, n) => ctx.progress(d, n));
       if (!sidecars) { st.set("Used in: this firmware has no SIDECAR (Wishes or stage 1 from 2026-12-10)", "err"); return; }
-      const r = usedInByName(sidecars, e.name, 64 + 2 * e.frames);
+      const r = usedInByName(sidecars, e.name, 64 + sizeOf(e));
       const list = r.used.map((p) => `${p + 1}`).join(", ");
       st.set(`${e.name}: ${r.used.length ? `used in project${r.used.length > 1 ? "s" : ""} ${list}` : "in no saved project"}`
         + (r.unknown.length ? `; ${r.unknown.length} unknown (no current sidecar)` : ""), "ok");
@@ -146,8 +149,8 @@ export function mountSamples(panel, ctx) {
       ids.push(e.k);
       return el("tr", { "data-slot": `f${f}`, class: dsel.chosen.has(e.k) ? "sel" : null, onclick: (ev) => dsel.rowClick(ev, e.k) },
         el("td", {}, dsel.box(e.k)),
-        el("td", { style: `padding-left:${pad(depth)}`, title: `entry ${e.k}` }, e.name),
-        el("td", { class: "num note" }, bytesText(2 * e.frames)));
+        el("td", { style: `padding-left:${pad(depth)}`, title: `entry ${e.k}` }, e.name, e.fmt === 2 && el("span", { class: "tag", title: "stereo", style: "margin-left:6px" }, "ST")),
+        el("td", { class: "num note" }, bytesText(sizeOf(e))));
     };
     const samplesIn = (f) => lib.rows.filter((e) => e.folder === f).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
     const walk = (p, depth) => {
@@ -169,7 +172,7 @@ export function mountSamples(panel, ctx) {
           el("td", {}, can && dsel.box(key)),
           el("td", { style: `padding-left:${pad(depth)}`, title: pathOf(f) }, el("span", { class: "tw" }, open ? "▾" : "▸"),
             el("b", { class: "lname", title: "Send goes here" }, libName(f)), el("span", { class: "note" }, ` ${what}`)),
-          el("td", { class: "num note" }, held.length ? bytesText(held.reduce((a, e) => a + 2 * e.frames, 0)) : "")));
+          el("td", { class: "num note" }, held.length ? bytesText(held.reduce((a, e) => a + sizeOf(e), 0)) : "")));
         if (open) {
           walk(f, depth + 1);
           samplesIn(f).forEach((e) => rows.push(sampleRow(e, f, depth + 1)));
@@ -227,6 +230,15 @@ export function mountSamples(panel, ctx) {
   //      (FOLDER_IN) under the folder Send goes to; a whole folder keeps its own name (the User: "keeping at least
   //      the top level directory"); six levels at most on the instrument (deeper files go into the sixth) ----
   let sending = false, stopWanted = false;
+  // Keep stereo: the page's one tick (its sample link holds it), shown here too; off and disabled with its reason when
+  // the DN2 takes mono only
+  const stereoIn = el("input", { type: "checkbox", disabled: true, onchange: () => { ctx.link()?.keepStereo?.(stereoIn.checked); syncStereo(); } });
+  const stereoWhy = el("span", { class: "note" });
+  function syncStereo() {
+    const s = ctx.link()?.stereo || { takes: false, on: false, why: "connect first" };
+    stereoIn.checked = s.on; stereoIn.disabled = !s.takes || sending;
+    stereoWhy.textContent = s.why ? `(${s.why})` : "";
+  }
   const stopBtn = el("button", { class: "quiet", hidden: true, onclick: () => { stopWanted = true; stopBtn.disabled = true; } }, "Stop");
   async function readAudio(buf) {
     const D = dn2(), m = String.fromCharCode(...new Uint8Array(buf, 0, Math.min(12, buf.byteLength)));
@@ -235,9 +247,7 @@ export function mountSamples(panel, ctx) {
     const ac = new OfflineAudioContext(1, 1, DSP_RATE);
     let ab;
     try { ab = await ac.decodeAudioData(buf); } catch (_) { throw new Error("this browser cannot decode it"); }
-    const n = ab.length, out = new Float32Array(n);
-    for (let c = 0; c < ab.numberOfChannels; c++) { const x = ab.getChannelData(c); for (let i = 0; i < n; i++) out[i] += x[i] / ab.numberOfChannels; }
-    return { frames: out, rate: ab.sampleRate, cues: [] };
+    return { ...D.mixed(Array.from({ length: ab.numberOfChannels }, (_, c) => ab.getChannelData(c))), rate: ab.sampleRate, cues: [] };
   }
   const folderBytes = (s) => [...String(s).toUpperCase()].map((ch) => ch.charCodeAt(0)).filter((c) => c >= 32 && c < 127).slice(0, FOLDER_MAX);
   /** JOBS [{rel: "Drums/808/kick.wav" (the path kept under the folder Send goes to), bytes: () => Promise<ArrayBuffer>}] */
@@ -247,7 +257,7 @@ export function mountSamples(panel, ctx) {
     if (!D) { st.set("Wishes' sample code is not on this page: nothing sent.", "bad"); return; }
     if (!lib) { st.set("Read the +Drive library first (↻).", "warn"); return; }
     if (!jobs.length) { st.set("No audio files in what was dropped.", "warn"); return; }
-    const into = target;                                   // fixed for this send
+    const into = target, keep = !!link.stereo?.on;         // fixed for this send
     const nested = (link.dev.proto ?? 0) >= 7;
     const call = (cmd, payload, timeout, tries) => link.call(cmd, payload, timeout, tries);
     const made = new Map();                                // "parent/level" -> folder index
@@ -297,8 +307,9 @@ export function mountSamples(panel, ctx) {
             const f = nested ? await folderFor(levels)
               : (await call(LIB.FOLDER, folderBytes(levels.join("/") || (into != null ? libName(into) : "INCOMING")))).payload[0];
             if (f === 0xFF) throw new Error("the folder was refused");
-            const data = D.libSample({ frames: w.frames });
-            await call(LIB.BEGIN, D.libBegin(w.frames.length, f, w.rate, long), 10000);
+            const snd = keep && w.L ? { frames: w.frames, L: w.L, R: w.R } : { frames: w.frames };
+            const data = D.libSample(snd);
+            await call(LIB.BEGIN, D.libBegin(w.frames.length, f, w.rate, long, D.fmtOf(snd)), 10000);
             for (let o = 0; o < data.length; o += 512) {
               await call(LIB.WRITE, [...D.le32(o), ...data.subarray(o, Math.min(o + 512, data.length))], 5000, 1);
               if ((o & 0xFFFF) === 0) { st.set(`Sending ${n + 1} of ${total}: ${j.rel} (${Math.floor(100 * o / data.length)} %)`); ctx.progress(n + o / data.length, total); }
@@ -355,12 +366,13 @@ export function mountSamples(panel, ctx) {
   });
   render();
   panes.node.classList.add("half");                   // the computer | the DN2, half each (the User, 2026-11-27)
-  panel.append(el("section", {}, el("div", { class: "row" }, st.node, stopBtn), panes.node));   // (the sub-tab names it)
+  panel.append(el("section", {}, el("div", { class: "row" }, el("label", { class: "check keep-stereo" }, stereoIn, " Keep stereo ", stereoWhy), st.node, stopBtn), panes.node));   // (the sub-tab names it)
   // the sample link connects by itself when the DN2 does (the page's connection): read the library once it is up,
   // forget it when the link goes (a JS check a second, no traffic on the port)
   let wasUp = false;
   setInterval(() => {
     const up = !!ctx.link()?.dev, shown = !panel.closest("[hidden]");
+    if (shown) syncStereo();
     if (up && !wasUp && shown) { wasUp = true; read(); }
     else if (!up) { wasUp = false; if (lib) { lib = null; panes?.sync(); } if (shown) render(); }   // the line follows the link
   }, 1000);

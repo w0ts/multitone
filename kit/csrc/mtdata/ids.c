@@ -44,6 +44,18 @@ void mt_sid_feed_le(struct mt_l3 *s, const mt_u8 *p, mt_u32 n, mt_u32 *carry)
     mt_sid_feed(s, b, m);
 }
 
+/* a sample's sides by its format: int16 mono 1; int16 L R, one word a frame, 2, for a host built with MT_IDS_STEREO (else
+ * it has no identity here, as float32: 0). The standard hashes L R L R as it lies, the channels in its header */
+#ifdef MT_IDS_STEREO
+#define SIDES(fmt) ((mt_u32)(fmt) - 1u < 2u ? (mt_u32)(fmt) : 0u)
+#define CHANNELS(fmt) ((mt_u32)(fmt) == 2u ? 2u : 1u)        /* (a sample without an identity is listed as mono, as ever) */
+#define FMT_ARG(fmt) fmt,
+#else
+#define SIDES(fmt) ((fmt) == 1)
+#define CHANNELS(fmt) 1u
+#define FMT_ARG(fmt)
+#endif
+
 /* -- the library's table ------------------------------------------------------------------------------------------ */
 
 static mt_u32 lib_tie(const struct mt_ids_host *h, int k)
@@ -53,7 +65,7 @@ static mt_u32 lib_tie(const struct mt_ids_host *h, int k)
 
 static int lib_hashable(const struct mt_ids_host *h, int k)
 {
-    return h->lib_used(k) && h->lib_fmt(k) == 1 && h->lib_frames(k) - 1u < 0x3FFFFFFFu;
+    return h->lib_used(k) && SIDES(h->lib_fmt(k)) && h->lib_frames(k) - 1u < 0x3FFFFFFFu;
 }
 
 /* hashable entry K's identity, held (bit 0 set, its tie the entry's now) -> it, else 0. The caller has asked
@@ -95,7 +107,7 @@ static mt_u32 slot_key(mt_u32 addr, mt_u32 frames, mt_u32 fmt, mt_u32 libid)
     return (addr * 0x9E3779B1u ^ frames ^ fmt << 30 ^ libid * 0x85EBCA6Bu) | 1u;
 }
 
-/* slot K: 0 none yet, 1 known (*hash, 0 for a slot that has none: not int16), -1 an empty slot */
+/* slot K: 0 none yet, 1 known (*hash, 0 for a slot that has none: not int16 (SIDES)), -1 an empty slot */
 static int pool_id(const struct mt_ids_host *h, struct mt_ids *st, int k, mt_u32 *hash, mt_u32 *frames, mt_u32 *fmt,
                    mt_u32 *libid)
 {
@@ -108,14 +120,14 @@ static int pool_id(const struct mt_ids_host *h, struct mt_ids *st, int k, mt_u32
 
 /* -- the hasher: a pool slot (KIND 1) or a library entry (2) ------------------------------------------------------- */
 
-static void h_start(struct mt_ids *st, int kind, int k, mt_u32 frames, mt_u32 key, mt_u32 addr)
+static void h_start(struct mt_ids *st, int kind, int k, FMT_ARG(mt_u32 fmt) mt_u32 frames, mt_u32 key, mt_u32 addr)
 {
-    if (mt_sid_begin(&st->h_s, 1u, 2u * frames, 0, 0, MT_SID_LOOP_NONE))
+    if (mt_sid_begin(&st->h_s, CHANNELS(fmt), 2u * CHANNELS(fmt) * frames, 0, 0, MT_SID_LOOP_NONE))
         return;
     st->h_kind = kind;
     st->h_k = k;
     st->h_at = st->h_carry = 0;
-    st->h_bytes = 2u * frames;
+    st->h_bytes = 2u * CHANNELS(fmt) * frames;
     st->h_key = key;
     st->h_addr = addr;
 }
@@ -173,7 +185,7 @@ static int pool_next(const struct mt_ids_host *h, struct mt_ids *st, mt_u32 slic
             continue;
         }
         st->p_unknown++;                            /* (KEY: worked out once, in the test above) */
-        if (fmt != 1u || frames - 1u >= 0x3FFFFFFFu) {
+        if (!SIDES(fmt) || frames - 1u >= 0x3FFFFFFFu) {
             PH(st)[k] = 0;                          /* not int16: no identity, ever */
             PK(st)[k] = key;
             return 1;
@@ -196,7 +208,7 @@ static int pool_next(const struct mt_ids_host *h, struct mt_ids *st, mt_u32 slic
             if (st->xk < MT_IDS_LIB)
                 return 1;                           /* (on at the next pass) */
         }
-        h_start(st, 1, k, frames, key, addr);       /* from the pool's image */
+        h_start(st, 1, k, FMT_ARG(fmt) frames, key, addr);       /* from the pool's image */
         return 1;
     }
     return 0;
@@ -207,7 +219,7 @@ static void lib_next(const struct mt_ids_host *h, struct mt_ids *st, mt_u32 slic
     for (mt_u32 n = 0; n < slice; n++) {        /* (2026-12-22) SLICE entries a poll, at most 512 as before */
         int k = (int)(st->lcur++ % MT_IDS_LIB);
         if (lib_hashable(h, k) && !lib_held(h, st, k)) {   /* (lib_id's tests: id_state 1 here, K < MT_IDS_LIB) */
-            h_start(st, 2, k, h->lib_frames(k), lib_tie(h, k), 0);
+            h_start(st, 2, k, FMT_ARG((mt_u32)h->lib_fmt(k)) h->lib_frames(k), lib_tie(h, k), 0);
             return;
         }
     }
@@ -232,13 +244,13 @@ static void sp_write(const struct mt_ids_host *h, struct mt_ids *st, int slot)
                    | (refs_ok && (st->refs[k >> 5] >> (k & 31) & 1u) ? MT_SP_REFERENCED : 0u);
         if (!s)
             hash = 0;
-        if (fmt != 1u) {
+        if (!SIDES(fmt)) {
             f |= MT_SP_NOTPCM16 | MT_SP_NOHASH;
         } else if (!hash) {
             f |= MT_SP_NOHASH;
             pending = MT_SP_PENDING;
         }
-        mt_sp_entry_put(sc, n++, hash, 64u + 2u * frames, f, 1u, (mt_u32)k, h->name(k));
+        mt_sp_entry_put(sc, n++, hash, 64u + 2u * CHANNELS(fmt) * frames, f, CHANNELS(fmt), (mt_u32)k, h->name(k));
     }
     if (h->io->read(mt_slot_sector((mt_u32)slot), BUF(st)) || !mt_slot_used(BUF(st)))
         return;
@@ -294,7 +306,7 @@ void mt_ids_uin_start(const struct mt_ids_host *h, struct mt_ids *st, int k)
         st->uin_used[i] = 0;
     st->uin_at = st->uin_found = st->uin_unknown = 0;
     st->uin_hash = lib_id(h, st, k);
-    st->uin_size = 64u + 2u * h->lib_frames(k);
+    st->uin_size = 64u + 2u * CHANNELS(h->lib_fmt(k)) * h->lib_frames(k);
     st->uin_state = st->uin_hash ? 1 : 3;
 }
 

@@ -470,17 +470,19 @@ const DN2 = (() => {
   /* does the instrument take stereo samples? CALL(cmd, payload, timeout, tries) -> the reply's payload, rejecting a
    * refusal. The question De-Pattern's TRANSMIT asks: a 2-frame stereo sample begun, its 8 bytes sent (a mono firmware
    * counts 4 and refuses), then ended with a check that cannot match, so nothing is kept. With no library on the +Drive
-   * yet a BEGIN would make one: then LIST's length tells (a stereo firmware adds the four formats) */
+   * yet a BEGIN would make one, and a full library refuses every BEGIN: then LIST's length tells (a stereo firmware adds
+   * the four formats) */
   async function takesStereo(call) {
     const refused = e => /: (refused|unknown command)$/.test(e.message || e);
-    if ((await call(C.LIB.INFO, []))[0] !== 2) return (await call(C.LIB.LIST, [0, 0])).length >= 132;
+    const listed = async () => (await call(C.LIB.LIST, [0, 0])).length >= 132;
+    if ((await call(C.LIB.INFO, []))[0] !== 2) return listed();
     for (let left = 2; ; left--) {
       try {
         await call(C.LIB.BEGIN, libBegin(2, 0, C.DSP_RATE, "STEREO?", C.FMT_ST), 10000);
         const yes = await call(C.LIB.WRITE, [...le32(0), 0, 0, 0, 0, 0, 0, 0, 0], 5000, 1).then(() => true, e => { if (refused(e)) return false; throw e; });
         await call(C.LIB.END, le32(0xFFFFFFFF), 5000, 1).catch(e => { if (!refused(e)) throw e; });
         return yes;
-      } catch (e) { if (refused(e)) return false; if (left <= 1) throw e; }
+      } catch (e) { if (refused(e)) return listed(); if (left <= 1) throw e; }
     }
   }
   function adler(b, s = 1) {

@@ -99,7 +99,7 @@ export function mountSamples(panel, ctx) {
     try {
       if (!sidecars) sidecars = await readSidecars(m, (d, n) => ctx.progress(d, n));
       if (!sidecars) { st.set("Used in: this firmware has no SIDECAR (Wishes or stage 1 from 2026-12-10)", "err"); return; }
-      const r = usedInByName(sidecars, e.name, 64 + sizeOf(e));
+      const r = usedInByName(sidecars, e.name, 64 + (e.fmt === 2 ? 4 : 2) * e.frames);   // (the sidecar's size: ids.c sp_write)
       const list = r.used.map((p) => `${p + 1}`).join(", ");
       st.set(`${e.name}: ${r.used.length ? `used in project${r.used.length > 1 ? "s" : ""} ${list}` : "in no saved project"}`
         + (r.unknown.length ? `; ${r.unknown.length} unknown (no current sidecar)` : ""), "ok");

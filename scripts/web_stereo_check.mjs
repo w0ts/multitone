@@ -44,6 +44,7 @@ const LINK = `(stereo) => {
     }
     if (cmd === 16) return [0, [...le(d.state), ...le(2048), ...le(d.entries.length), ...le(1 << 24), ...le(1 << 20), ...le(64)]];
     if (cmd === 17) return [0, [0]];
+    if (cmd === 18 && d.full) return [1, []];
     if (cmd === 18) { d.state = 2; d.w = { frames: rd(p, 0), fmt: p[4], folder: p[5], name: String.fromCharCode(...p.slice(10)), data: [] }; d.begins.push(d.w.name + "/" + d.w.fmt); return [0, [...le(d.entries.length), ...le(0)]]; }
     if (cmd === 19) { if (rd(p, 0) !== d.w.data.length || d.w.data.length + p.length - 4 > d.w.frames * width(d.w.fmt)) return [1, []]; d.w.data.push(...p.slice(4)); return [0, le(d.w.data.length)]; }
     if (cmd === 20) { const w = d.w; d.w = null; if (!w || w.data.length !== w.frames * width(w.fmt) || rd(p, 0) !== adler(w.data)) return [1, []]; d.entries.push(w); return [0, le(d.entries.length - 1)]; }
@@ -83,6 +84,11 @@ check("a project image: format 2 with its slices after 4 bytes a frame, the next
 check("BEGIN's format byte", DN2.libBegin(5, 1, 48000, "X", 2)[4] === 2 && DN2.libBegin(5, 1, 48000, "X")[4] === 1);
 const w = new DataView(wavBytes(bytes, 2, 1).buffer);
 check("read back: a two-channel WAV", w.getUint16(20, true) === 1 && w.getUint16(22, true) === 2 && w.getUint32(28, true) === 192000 && w.getUint16(32, true) === 4 && w.getUint16(34, true) === 16);
+for (const stereo of [1, 0]) {
+  const d = vm.runInThisContext(LINK)(stereo); d.full = true;
+  const says = await DN2.takesStereo(async (cmd, p) => { const [s, r] = d.answer(cmd, [...p]); if (s) throw new Error(`command ${cmd}: refused`); return Uint8Array.from(r); });
+  check(`the question to a ${stereo ? "stereo" : "mono"} firmware whose library is full: ${stereo ? "yes" : "no"}`, says === !!stereo, says);
+}
 for (const stereo of [1, 0]) for (const state of [2, 1]) {
   const d = vm.runInThisContext(LINK)(stereo); d.state = state;
   const call = async (cmd, p) => { const [s, r] = d.answer(cmd, [...p]); if (s) throw new Error(`command ${cmd}: ${["ok", "refused", "unknown command"][s]}`); return Uint8Array.from(r); };

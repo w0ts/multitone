@@ -11,6 +11,7 @@ def test_the_sample_code_and_the_question():
     names = {c["name"] for c in run_check("web_stereo_check.mjs")["checks"]}
     assert "packed left then right, 4 bytes a frame" in names
     assert "the question to a mono firmware: no, nothing kept" in names
+    assert "the question to a stereo firmware whose library is full: yes" in names
 
 
 def test_the_samples_tab_on_both_kinds_of_firmware(tmp_path):

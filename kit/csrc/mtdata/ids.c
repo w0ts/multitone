@@ -310,6 +310,24 @@ void mt_ids_uin_start(const struct mt_ids_host *h, struct mt_ids *st, int k)
     st->uin_state = st->uin_hash ? 1 : 3;
 }
 
+int mt_ids_pool_hash(const struct mt_ids_host *h, struct mt_ids *st, int k, mt_u32 *hash)
+{
+    mt_u32 frames, fmt, libid;
+    if ((mt_u32)k >= st->pool_n || (mt_u32)k >= MT_IDS_POOL)
+        return -1;
+    return pool_id(h, st, k, hash, &frames, &fmt, &libid);
+}
+
+int mt_ids_lib_hash(const struct mt_ids_host *h, struct mt_ids *st, int k, mt_u32 *hash)
+{
+    if ((mt_u32)k >= MT_IDS_LIB || !lib_hashable(h, k))
+        return -1;
+    if (st->id_state != 1)
+        return 0;
+    *hash = lib_held(h, st, k);
+    return *hash != 0u;
+}
+
 int mt_ids_uin_slot(const struct mt_ids *st, int i)
 {
     for (int s = 0; s < 128; s++)

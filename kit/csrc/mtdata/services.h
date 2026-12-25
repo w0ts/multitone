@@ -200,5 +200,10 @@ void mt_ids_poll(const struct mt_ids_host *h, struct mt_ids *st);               
 void mt_ids_lib_put(const struct mt_ids_host *h, struct mt_ids *st, int k, mt_u32 hash);   /* an import's identity */
 void mt_ids_uin_start(const struct mt_ids_host *h, struct mt_ids *st, int k);           /* USED IN for entry K */
 int mt_ids_uin_slot(const struct mt_ids *st, int i);    /* USED IN's I-th project listed (0..found-1) -> its slot, -1 */
+/* (2026-12-25, a guest's records keyed by the identity: Wishes' stored analysis, DN2Y) pool slot K's identity -> 1 known
+ * (*HASH: 0 for a slot that has none), 0 not yet, -1 an empty slot; library entry K's -> 1 held (*HASH), 0 not yet
+ * (hashable, not hashed or its tie changed), -1 none (unused, or not a sample the engine hashes) */
+int mt_ids_pool_hash(const struct mt_ids_host *h, struct mt_ids *st, int k, mt_u32 *hash);
+int mt_ids_lib_hash(const struct mt_ids_host *h, struct mt_ids *st, int k, mt_u32 *hash);
 
 #endif

@@ -39,6 +39,17 @@ export const LINK = `(stereo) => {
     if (cmd === 23) return [0, [0, 1, 2, 3].flatMap((j) => txt(d.folders[p[0] + j] || "", 24))];
     if (cmd === 30) { d.folders.push(String.fromCharCode(...p.slice(1))); return [0, [d.folders.length - 1, 0]]; }
     if (cmd === 31) return [0, [0, ...Array(64).fill(255)]];
+    if (cmd === 102 && d.long) {                            // PAGE, D.long: the bytes a reply may have (lib.c lib_page)
+      const op = p[0], of = op ? d.folders : d.entries, o = [];
+      let k = p[1] | p[2] << 8;
+      for (; k < of.length && 5 + o.length + (op ? 35 : 45) <= d.long; k++) {
+        const e = of[k], name = op ? e : e && e.name;
+        if (!name) continue;
+        o.push(...(op ? [k, (d.parents || [])[k] ?? 255] : [k & 255, k >> 8, ...le(e.frames), e.folder, e.fmt]), name.length, ...txt(name, name.length));
+      }
+      const next = k < of.length ? k : 0xFFFF, n = d.entries.filter(Boolean).length;
+      return [0, [op, next & 255, next >> 8, n & 255, n >> 8, ...o]];
+    }
     return [2, []];
   };
   return d;

@@ -2,7 +2,7 @@
 // (web_manager_panes_check.mjs) through the DevTools Fetch domain: an instrument held in memory, no MIDI, no DNX.
 // Presets and kits (bank listings, reads, writes, deletes) and the project slots' listing and rename, with the page's
 // confirmation asked once per write as DNX's safeWriteFile asks it. What it did is in window.fakeDnx:
-// {store, writes, confirms, projects, renames}.
+// {store, writes, confirms, projects, renames, reads}.
 export const BANKS = ["A", "B", "C", "D", "E", "F", "G", "H"];
 export const BANK_SIZE = { preset: 256, kit: 128 };
 export const TAG_NAMES = [];
@@ -26,8 +26,8 @@ const store = new Map([
 const writes = [], confirms = [];
 // project slots (1-based) -> {name, writable}; slot 2 is write-protected, as a locked one on the DN2
 const projects = new Map([[1, { name: "SONG ONE", writable: true }], [2, { name: "LOCKED", writable: false }], [5, { name: "DEMO", writable: true }]]);
-const renames = [];
-window.fakeDnx = { store, writes, confirms, projects, renames };
+const renames = [], reads = [];                             // (reads: the presets whose file was read for its machine and tags)
+window.fakeDnx = { store, writes, confirms, projects, renames, reads };
 const key = (kind, bank, index) => `${kind}/${bank}/${index}`;
 
 export async function connect() {
@@ -60,8 +60,8 @@ export async function uploadObject(_device, kind, bank, index, data, name, slot,
   return { cancelled: false, written: data.length, verified: true };
 }
 
-export async function presetInfo() { return { machine: 1, tags: 0 }; }
-export const tagNames = () => [];
+export async function presetInfo(_device, bank, index) { reads.push(`${bank}${index}`); return { machine: 1, tags: 0 }; }
+export const tagNames = (bits) => (bits ? [`tags ${bits.toString(16)}`] : []);
 export const presetTagNames = () => [];
 export const encodeTagNames = () => 0;
 export const presetFields = () => ({ name: "", tags: [] });

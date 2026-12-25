@@ -499,6 +499,26 @@ const DN2 = (() => {
     }
     return { count: dv.getUint32(0, true), rows };
   }
+  /* 2026-12-25: PAGE (102): the library's samples (OP 0) or folders (OP 1) in long replies, the empty entries left out, whole
+   * names. CALL(cmd, payload, timeout, tries) -> the reply's payload. -> its entries, or null: a firmware without it (LIST then) */
+  async function libPages(call, op, progress = () => {}) {
+    const rows = [], text = (p, o, n) => String.fromCharCode(...p.subarray(o, o + n));
+    for (let at = 0; at !== 0xFFFF;) {
+      let p;
+      try { p = await call(102, [op, at & 255, at >> 8], 1500, 4); } catch (e) { if (at === 0 && e.status) return null; throw e; }
+      const dv = new DataView(p.buffer, p.byteOffset, p.length), next = dv.getUint16(1, true);
+      if (p[0] !== op || next <= at) throw new Error("the library's list came back out of order");
+      for (let o = 5; o < p.length;) {
+        const n = p[o + (op ? 2 : 8)];
+        rows.push(op ? { f: p[o], parent: p[o + 1] === 0xFF ? -1 : p[o + 1], name: text(p, o + 3, n) }
+          : { k: dv.getUint16(o, true), frames: dv.getUint32(o + 2, true), folder: p[o + 6], fmt: p[o + 7], name: text(p, o + 9, n) });
+        o += (op ? 3 : 9) + n;
+      }
+      progress(rows.length, dv.getUint16(3, true));
+      at = next;
+    }
+    return rows;
+  }
   /* v0.40: a dropped folder's path as the instrument's folders (dnfw.sampler.libtree.levels,
    * upper-cased as every name sent): '/' between levels, the spaces next to a '/' and empty
    * levels dropped, each cut to its record (31 at the top, 30 inside), LIMIT levels at most */
@@ -519,7 +539,7 @@ const DN2 = (() => {
     2: ["RAM check FAILED: only the first 128 MB load", "bad"],
     3: ["RAM check not answered: only the first 128 MB load", "warn"] };
   function ramCheck(v) { return RAM_CHECK[v] || [v == null ? "" : `RAM check: ${v}`, ""]; }
-  return { C, BLOCK, ramCheck, mixed, frameBytes, fmtOf, takesStereo, readAiff, libSample, le32, libBegin, adler, libList, folderLevels, libTree, metaBytes, metaAt, putMetaPtr, attachMeta, short, pack7, unpack7, request, parse, be32, rd32, readWav, onsets, slicesFrom, slicing, itemBytes, itemData, putEntry, poolBytes, addPlan, payloadBytes, stem };
+  return { C, BLOCK, ramCheck, mixed, frameBytes, fmtOf, takesStereo, readAiff, libSample, le32, libBegin, adler, libList, libPages, folderLevels, libTree, metaBytes, metaAt, putMetaPtr, attachMeta, short, pack7, unpack7, request, parse, be32, rd32, readWav, onsets, slicesFrom, slicing, itemBytes, itemData, putEntry, poolBytes, addPlan, payloadBytes, stem };
 })();
 if (typeof module !== "undefined") module.exports = DN2;
 </script>
@@ -663,7 +683,11 @@ if (typeof module !== "undefined") module.exports = DN2;
     pauseOn = pause; transferring++;
     try { return await fn(); } finally { transferring--; pauseOn = was; }
   }
-  function call(cmd, payload = [], timeout = 3000, tries = 3) {
+  /* one question at a time, in the order asked: the page's own reads and the manager's tabs share this link, and a second
+   * question would take the first one's place in WAITING (its answer lost, asked again 3 s later) */
+  let asked = Promise.resolve();
+  function call(...a) { const p = asked.then(() => callNow(...a)); asked = p.catch(() => {}); return p; }
+  function callNow(cmd, payload = [], timeout = 3000, tries = 3) {
     return new Promise((resolve, reject) => {
       const go = (left) => {
         seq = ((seq + 1) & 0x7FFF) || 1;
@@ -688,6 +712,9 @@ if (typeof module !== "undefined") module.exports = DN2;
     }
     dev.slots = slots;
   }
+  /* the +Drive's SECTORS, the library's FIRST data sector, its ROWS (whole sectors each) -> its room and what is used */
+  const libRoom = (sectors, first, rows) => ({ room: sectors > first ? (sectors - first) * 512 : null,
+    used: rows.reduce((a, e) => a + Math.ceil(DN2.frameBytes(e.fmt) * e.frames / 512) * 512, 0) });
   /* v0.31: the +Drive library's folders and entries (link 5 and later) */
   async function readLib() {
     dev.lib = null;
@@ -698,6 +725,14 @@ if (typeof module !== "undefined") module.exports = DN2;
     const nf = ip.length >= 24 && iw(20) > 64 && iw(20) <= 255 ? iw(20) : 64;
     /* v0.45: the second word is how many samples it holds (16,384; 2,048 before) */
     const cap = ip.length >= 8 && iw(4) >= 2048 && iw(4) <= 65536 ? iw(4) : 2048;
+    const ask = async (...a) => (await call(...a)).payload, long = await DN2.libPages(ask, 0);
+    if (long) {
+      const parents = Array(nf).fill(-1);
+      for (let f = 0; f < nf; f++) folders.push("");
+      for (const e of await DN2.libPages(ask, 1) || []) { folders[e.f] = e.name; parents[e.f] = e.parent; }
+      dev.lib = { rows: long.filter(e => e.frames), folders, parents, nf, cap, ...libRoom(iw(12) >>> 0, iw(16) >>> 0, long) };
+      return;
+    }
     for (let f0 = 0; f0 < nf; f0 += 4) {
       const p = (await call(C.LIB.FOLDERS, [f0])).payload;
       for (let j = 0; j < 4; j++) { let s = ""; for (let c = 0; c < 24; c++) { const b = p[24 * j + c]; if (!b) break; s += String.fromCharCode(b); } folders.push(s); }
@@ -710,9 +745,7 @@ if (typeof module !== "undefined") module.exports = DN2;
       r.rows.forEach(e => { if (e.frames) rows.push(e); });
     }
     /* INFO: state, capacity, count, the +Drive's sectors, the library's first data sector: its room */
-    const sectors = iw(12) >>> 0, first = iw(16) >>> 0;
-    const room = sectors > first ? (sectors - first) * 512 : null;
-    const used = rows.reduce((a, e) => a + Math.ceil(DN2.frameBytes(e.fmt) * e.frames / 512) * 512, 0);   /* whole sectors each */
+    const { room, used } = libRoom(iw(12) >>> 0, iw(16) >>> 0, rows);
     /* v0.40 (link 7): each folder's parent; before, every folder is at the top */
     let parents = folders.map(() => -1);
     if (dev.proto >= 7)                          /* v0.43: 64 a reply, from the folder asked for */

@@ -116,8 +116,32 @@ export function mountLibrary(panel, ctx, kind) {
   // bits (bit 6 = a lamp's owner); the machine itself is in the sound's envelope (WTYPE), which a preset read does not carry
   const wideLabel = (id) => (id >= 0x80 && id < 0xFF ? (id & 0x40 ? "a lamp's wide machine" : "a firmware's wide machine") : "");
   const machineLabel = (id) => nameMap.get(id) || wideLabel(id) || `machine ${id}`;
+  /** the machines and tags of BANKS' presets from the DN2's own directory (Wishes' 93 LIST with tags, 2026-12-25): four questions
+   *  a bank instead of a file read each; what it does not give is left to the file reads (another firmware: all of it) */
+  async function fromDirectory(banks) {
+    const link = ctx.link();
+    for (let k = 0; k < 20 && ctx.connection?.connected && link && !link.dev; k++) await new Promise((r) => setTimeout(r, 100));   // (its HELLO on the way)
+    if (!link?.dev) return;
+    for (const b of banks) {
+      const by = new Map(b.entries.filter((e) => e.occupied && e.machine === undefined).map((e) => [e.index, e]));
+      if (!by.size) continue;
+      for (let at = 1; at <= 256;) {
+        let p;
+        try { p = (await link.call(93, [1, ctx.dnx.BANKS.indexOf(b.bank), at >> 8, at & 255, 99, 2], 1500, 4)).payload; } catch (_) { return; }
+        if (p[0] !== 2 || !p[5]) return;                       // (an older Wishes: no tags in it)
+        for (let o = 6; o + 24 <= p.length; o += 24) {
+          const slot = p[o] << 8 | p[o + 1], e = by.get(slot);
+          if (e && p[o + 2] & 1) { e.machine = p[o + 3]; e.tags = (p[o + 20] << 24 | p[o + 21] << 16 | p[o + 22] << 8 | p[o + 23]) >>> 0; }
+          at = slot + 1;
+        }
+      }
+      if (!flat() && bank === b) b.entries.forEach(fillInfo);
+    }
+    if (flat()) render();
+  }
   async function machines(b) {
     nameMap = await names();
+    if (b.entries.some((e) => e.occupied && e.machine === undefined)) await ctx.job(`Reading the machines of bank ${b.bank}`, () => fromDirectory([b]), { pause: false });
     const todo = b.entries.filter((e) => e.occupied && e.machine === undefined);
     if (!todo.length) return;
     let done = 0;
@@ -485,6 +509,7 @@ export function mountLibrary(panel, ctx, kind) {
     await ctx.job(`Reading every ${kind} bank`, async () => {
       for (const b of ctx.dnx.BANKS) if (!cache.has(b)) cache.set(b, await ctx.dnx.listBank(await ctx.getDevice(), kind, b));
       if (kind !== "preset") return true;
+      await fromDirectory(ctx.dnx.BANKS.map((b) => cache.get(b)));
       const todo = ctx.dnx.BANKS.flatMap((b) => cache.get(b).entries.filter((e) => e.occupied && e.machine === undefined).map((e) => ({ e, b })));
       let done = 0;
       for (const { e, b } of todo) {

@@ -32,11 +32,20 @@ const cstr = (p, at, max) => { let s = ""; for (let c = 0; c < max; c++) { const
 /** the +Drive library through LINK -> {rows: [{k, frames, folder, name}], folders: [name], parents: [parent | -1], cap, nf, room, used};
  *  PROGRESS(done, total) after each request (the total is known once the first LIST answers) */
 export async function readLibrary(link, progress = () => {}) {
-  const call = async (cmd, payload) => (await link.call(cmd, payload)).payload;
+  const call = async (...a) => (await link.call(...a)).payload;
   const ip = await call(LIB.INFO, []);
   const iw = (o) => (ip[o] | ip[o + 1] << 8 | ip[o + 2] << 16 | ip[o + 3] << 24) >>> 0;
   const nf = ip.length >= 24 && iw(20) > 64 && iw(20) <= 255 ? iw(20) : 64;          // v0.43: 128 folders
   const cap = ip.length >= 8 && iw(4) >= 2048 && iw(4) <= 65536 ? iw(4) : 2048;       // v0.45: 16,384 samples
+  const sectors = iw(12), first = iw(16);
+  const whole = (rows, folders, parents) => ({ rows, folders, parents, cap, nf, room: sectors > first ? (sectors - first) * 512 : null,
+    used: rows.reduce((a, e) => a + Math.ceil(sizeOf(e) / 512) * 512, 0) });
+  const long = await dn2()?.libPages?.(call, 0, progress);                              // 2026-12-25: long pages, a tenth of the questions
+  if (long) {
+    const folders = Array(nf).fill(""), parents = Array(nf).fill(-1);
+    for (const e of await dn2().libPages(call, 1) || []) { folders[e.f] = e.name; parents[e.f] = e.parent; }
+    return whole(long.filter((e) => e.frames), folders, parents);
+  }
   const folders = [];
   let asked = 0, count = Infinity;
   const steps = () => nf / 4 + Math.ceil(Math.min(cap, Number.isFinite(count) ? count : cap) / 4);
@@ -61,9 +70,7 @@ export async function readLibrary(link, progress = () => {}) {
     for (let f0 = 0; f0 < nf; f0 += 64) all.push(...[...(await call(LIB.TREE, f0 ? [f0] : [])).subarray(1, 65)].map((b) => (b === 0xFF ? -1 : b)));
     parents = all.slice(0, nf);
   }
-  const sectors = iw(12), first = iw(16);
-  return { rows, folders, parents, cap, nf, room: sectors > first ? (sectors - first) * 512 : null,
-    used: rows.reduce((a, e) => a + Math.ceil(sizeOf(e) / 512) * 512, 0) };
+  return whole(rows, folders, parents);
 }
 
 export function mountSamples(panel, ctx) {

@@ -114,7 +114,7 @@ try {
     await b.evaluate(`localStorage.setItem("fake.fast", ${JSON.stringify(JSON.stringify(cfg))}); localStorage.removeItem("multitone.midi.auto"); localStorage.setItem("multitone.samples.sub", "lib")`);
     await b.reload();
     await b.click(".mtab[data-panel=samples]");
-    await b.waitFor("window.WishesLink?.dev?.lib && /samples? in/.test(document.querySelector('#p-samples').innerText.replace('of 2,048 ', ''))", 15000);
+    await b.waitFor("window.WishesLink?.dev?.lib && window.MultitoneFw && document.querySelector('#p-samples .pane.device') && /samples? in/.test(document.querySelector('#p-samples').innerText.replace('of 2,048 ', ''))", 15000);
     await b.evaluate("window.__x.held = false; window.__dn2.asked.length = 0");
     await b.evaluate(DROP(frames));
   };

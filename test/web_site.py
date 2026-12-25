@@ -25,10 +25,15 @@ def build_site(out: pathlib.Path, *flags: str) -> pathlib.Path:
     return out
 
 
+# python -m http.server with room for a page's burst of requests: its own queue of 5 connections resets the rest, and a page
+# whose module did not load never connected (test_web_fast.py failed about one run in three, 2026-12-25)
+SERVER = "import runpy, socketserver; socketserver.TCPServer.request_queue_size = 128; runpy.run_module('http.server', run_name='__main__')"
+
+
 @contextlib.contextmanager
 def served(site: pathlib.Path) -> Iterator[str]:
     """-> the site's root URL ("http://127.0.0.1:PORT/") while the server runs"""
-    srv = subprocess.Popen([sys.executable, "-u", "-m", "http.server", "0", "--bind", "127.0.0.1", "--directory", str(site)],
+    srv = subprocess.Popen([sys.executable, "-u", "-c", SERVER, "0", "--bind", "127.0.0.1", "--directory", str(site)],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
         seen: list[str] = []

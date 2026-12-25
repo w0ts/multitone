@@ -85,7 +85,8 @@ export function start(opts = {}) {
     const D = typeof DN2 !== "undefined" ? DN2 : null;          // the host page's sample code (Wishes' index.html)
     const Fw = opts.fw || window.MultitoneFw;
     if (!D || !D.request) return () => {};
-    const T = Fw && Fw.timers ? Fw.timers() : { setTimeout, clearTimeout };
+    const T = Fw && Fw.timers ? Fw.timers()
+      : { setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (t) => clearTimeout(t) };   // (the bare functions throw as T's methods)
     let n = (Math.random() * 0x7FFF) | 0, t = null, on = true;
     const beat = () => {
       if (!on) return;

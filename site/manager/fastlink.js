@@ -22,7 +22,7 @@ const le32 = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 25
 
 const ERRORS = ["", "a bad block header", "a block out of order", "a short block", "a block arrived damaged", "the +Drive refused the write", "no USB descriptor left", "the transfer was ended"];
 const BUSY = { 4: "the DN2 is on a slow USB port", 5: "another sample transfer is open", 6: "a firmware is being installed", 7: "an Elektron transfer is running",
-  8: "a transfer is running", 9: "Overbridge is streaming", 10: "a program is using the DN2's USB audio", 11: "the DN2's USB is busy", 17: "mod data is being erased" };
+  8: "a transfer is running", 9: "the DN2 is streaming audio over USB", 10: "a program is using the DN2's USB audio", 11: "the DN2's USB is busy", 17: "mod data is being erased" };
 const PASSING = new Set([7, 8, 11, 12]);                     // over by themselves within seconds
 
 /** a block's 32-byte header: 'WX01', its number, place, length and two sums over its big-endian words */

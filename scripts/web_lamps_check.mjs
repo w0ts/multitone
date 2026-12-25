@@ -61,7 +61,7 @@ const FAKE_LINK = `
     return p;
   };
   const st = multi
-    ? { lamps: [rec(930, 10, 1, 0, 0, "wishes", "WISHES SYNTH", 0, 77844, 0, "1.0"), rec(931, 0, 7, 7, 1, "wishes", "WISHES SYNTH", 0, 78000, 0, "1.1")],
+    ? { lamps: [rec(930, 11, 1, 0, 0, "wishes", "WISHES SYNTH", 0, 77844, 0, "1.0"), rec(931, 0, 7, 7, 1, "wishes", "WISHES SYNTH", 0, 78000, 0, "1.1")],
         entries: 2, written: [], begun: null, down: false, next: 940, abi: "1.1" }
     : { lamps: [rec(919, 0, 1, 1, 0, "wishes", "TRX-SD TEST", ${KEY}, 2204, 0), rec(920, 5, 0, 0, 3, "rift", "RIFT", 0x8A423132, 4096, 0)],
         entries: 2, written: [], begun: null, down: false, next: 921, abi: "0.1" };
@@ -111,13 +111,15 @@ const FAKE_LINK = `
     { release: "1.1.1", mod_version: "1.1.1" }];
   const fetched = [];
   window.fakeRel = { fetched, fail: "" };
-  window.WishesLampReleases = { rows: async () => rows,
+  const host = { rows: async () => rows,
     fetch: async (row) => {
       fetched.push(row.release);
       if (window.fakeRel.fail) throw new Error(window.fakeRel.fail);
       const n = row.lamps[0].bytes;
       return { abi: row.lamp_abi, files: { wishes: Uint8Array.from({ length: n }, (_, i) => (i * 3 + n) & 255) }, lamps: row.lamps.map((e) => ({ ...e })) };
     } };
+  // (the fake over the host's own: dn2-wishes' manager.html sets its wishes.json list after this runs)
+  Object.defineProperty(window, "WishesLampReleases", { get: () => host, set: () => {}, configurable: true });
   window.fakePick = { n: 12, version: "2.1.0", number: 3 };
   const mt = { picked: async () => { const f = window.fakePick; return { info: { pick: f.n }, slot: f.n ? { slot: f.n, used: true, number: f.number,
     identity: { name: f.number === 3 ? "WISHES" : "RIFT", brand: "w0ts", version: ver(f.version), number: f.number } } : null }; } };
@@ -239,7 +241,8 @@ try {
   const sum = await b.evaluate("document.getElementById('lampSum').textContent");
   check("the summary: base key, lamp ABI, what the power-on read", /Base key 0xfbcf4911 · lamp ABI 0\.1 · at power-on: 2 lamps, 1 DSP unit in, a 2,136 B library sent/.test(sum), sum);
   const rows = await b.evaluate("[...document.querySelectorAll('#lampRows tr')].map((r) => r.innerText.replace(/\\s+/g, ' ').trim())");
-  check("no release list from the host: no Add this release's lamps button", await b.evaluate("document.getElementById('lampRelBtn').hidden"));
+  check("Add this release's lamps… only with the host's release list (none on Multitone's site, wishes.json on Wishes')",
+    await b.evaluate("document.getElementById('lampRelBtn').hidden === !window.WishesLampReleases"));
   check("keyed lamps grouped under their heading", rows[0] === "Keyed lamps (before Wishes 2.0)", rows[0]);
   check("TRX-SD's row: entry 919, accepted, 1 of 1", /^919 TRX-SD TEST 0\.1 accepted 1 of 1/.test(rows[1]), rows[1]);
   check("RIFT's row: refused, built for another base, and why", /^920 RIFT 0\.1 built for another base/.test(rows[2]) && /built for base 0x8a423132; this base is 0xfbcf4911/.test(rows[3]), rows.slice(2, 4).join(" | "));

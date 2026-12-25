@@ -203,6 +203,11 @@ async function abiChecks() {
   new DataView(bad.buffer).setUint32(36, KEY, true);
   new DataView(bad.buffer).setUint32(52, L.crc32(bad.subarray(0, 52)), true);
   check("a format 2 file with a base key is not a lamp file", /not a lamp file/.test(L.read(bad).bad || ""));
+  const v = (need, bytes) => { const f = lampFile("wishes", need); f.set(bytes, 16); new DataView(f.buffer).setUint32(52, L.crc32(f.subarray(0, 52)), true); return L.read(f).version; };
+  check("a lamp's version: from 2.1 an ABI lamp's is its ABI and a build (u16, u8, u8: 1.1.2); 2.0.0's 0.1 and a keyed lamp's u16.u16",
+    v("1.1", [1, 0, 1, 2]) === "1.1.2" && v("1.0", [0, 0, 1, 0]) === "0.1" && v(null, [1, 0, 3, 0]) === "1.3", [v("1.1", [1, 0, 1, 2]), v("1.0", [0, 0, 1, 0]), v(null, [1, 0, 3, 0])].join());
+  const r11 = rec({ k: 1, id: "wishes", abi: "1.1" }); r11.set([1, 0, 1, 0], 6);
+  check("... and in a LAMPS STATUS record (+6): 1.1.0", L.record(r11).version === "1.1.0", L.record(r11).version);
   check("fits: the same lamp ABI exactly", L.fits("1.0", "1.0") && L.fits("1.3", "1.3") && !L.fits("1.0", "1.3")
     && !L.fits("1.4", "1.3") && !L.fits("1.0", "2.0") && !L.fits("1.0", null));
   const rel = { abi: "1.0", lamps: release.lamps };
@@ -229,7 +234,7 @@ async function abiChecks() {
   }
   {
     // 2.1 (lamp ABI 1.1) running, 2.0's lamps (1.0) in the library: installing 2.1's replaces only 2.1's own
-    const lamps = [rec({ k: 3, id: "wishes", state: 10, abi: "1.0", order: 0 }), rec({ k: 4, id: "md", state: 10, abi: "1.0", order: 1 }),
+    const lamps = [rec({ k: 3, id: "wishes", state: 10, abi: "1.0", order: 0 }), rec({ k: 4, id: "md", state: 11, abi: "1.0", order: 1 }),
       rec({ k: 5, id: "wishes", abi: "1.1", order: 2 }), rec({ k: 6, id: "old", state: 5, key: OLD, order: 3 }),
       rec({ k: 7, id: "terra", state: 10, abi: "1.4", order: 4 }), rec({ k: 8, id: "md", state: 5, key: OLD, order: 5 })];
     const { link, st } = device(lamps, { abi: "1.1" });
@@ -246,7 +251,8 @@ async function abiChecks() {
     const o = st.orders;
     check("LAMP ORDER: ours first, the other Wishes' and the user's after in their order",
       o[out.sent[0].k] === 0 && o[out.sent[1].k] === 1 && o[3] === 2 && o[4] === 3 && o[6] === 4 && o[7] === 5, JSON.stringify(o));
-    check("state 10 reads as another Wishes' lamp, not an error", L.stateText(10) === "for another Wishes");
+    check("states 10 (2.0.0) and 11 (2.1, LS_OTHER) read as another Wishes' lamp, not an error",
+      L.stateText(10) === "for another Wishes" && L.stateText(11) === "for another Wishes" && L.other(10) && L.other(11) && !L.other(5) && !L.other(9));
   }
   {
     const lamps = Array.from({ length: 32 }, (_, i) => rec({ k: 10 + i, id: `w${i}`, state: 10, abi: "1.0", order: i }));

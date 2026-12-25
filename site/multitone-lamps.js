@@ -16,7 +16,7 @@
  *
  * Several slots may run different Wishes versions, each with its own lamp ABI (the User, 2026-12-25: "we will for sure
  * have 1.0 and 1.1 version when we build 2.1"): the library holds the lamps of each, and a Wishes loads only those of
- * its own lamp ABI. A lamp of another ABI is normal (state 10, "for another Wishes"), never an error, and installing a
+ * its own lamp ABI. A lamp of another ABI is normal (state 11, 10 on 2.0.0: "for another Wishes"), never an error, and installing a
  * release replaces only its own lamps (the same id and the same ABI).
  *
  * A lamp is read at power-on only, so a release's lamps are installed with the DN2 restarted before (STATUS then lists
@@ -32,7 +32,13 @@
       HDR: 64, FILE_MAX: 0x20000 };          // lamps.c LAMP_FILE_MAX (128 KiB; RIFT's lamps are 104-110 KiB)
     const STATE = ["accepted", "accepted, some genies refused", "the +Drive refused the read", "not a lamp file",
       "a CRC failed", "built for another base", "too large", "a lib it needs is missing", "not read",
-      "a lamp with this id is in already", "for another Wishes"];   // 10: a lamp ABI not this Wishes' (normal)
+      "a lamp with this id is in already", "for another Wishes", "for another Wishes"];
+    // 10 (2.0.0) and 11 (2.1 on, LS_OTHER "for another Wishes version"): a lamp of another lamp ABI, another slot's
+    // Wishes' (normal, never an error; dn2-wishes claude/abiref, csrc/sampler/lamps.c)
+    const other = (s) => s === 10 || s === 11;
+    /** a lamp's version (+16 in the file, +6 in a LAMPS STATUS record). From 2.1 an ABI lamp's is its lamp ABI and a
+     *  build (u16 major, u8 minor, u8 build: "1.1.0"; abiref's lamps.c); a keyed lamp's and 2.0.0's 0.x: u16.u16 */
+    const lampVersion = (p, o, abi) => (abi && u16(p, o) >= 1 ? `${u16(p, o)}.${p[o + 2]}.${p[o + 3]}` : `${u16(p, o)}.${u16(p, o + 2)}`);
     const CRC = (() => { const t = new Uint32Array(256);
       for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
       return t; })();
@@ -62,8 +68,9 @@
       if (u32(b, 44) !== b.length) return { bad: `cut short or padded (the header says ${u32(b, 44)} bytes, the file has ${b.length})` };
       if (crc32(b.subarray(0, 52)) !== u32(b, 52)) return { bad: "the header's CRC failed" };
       if (crc32(b.subarray(C.HDR)) !== u32(b, 48)) return { bad: "the body's CRC failed" };
-      return { id: text(b, 8, 8), version: `${u16(b, 16)}.${u16(b, 18)}`, name: text(b, 20, 12), key: u32(b, 36),
-        abi: fmt === 2 ? abiText(u32(b, 40)) : null, libs: b[33], entries: u16(b, 34) };
+      const abi = fmt === 2 ? abiText(u32(b, 40)) : null;
+      return { id: text(b, 8, 8), version: lampVersion(b, 16, abi), name: text(b, 20, 12), key: u32(b, 36),
+        abi, libs: b[33], entries: u16(b, 34) };
     }
     /** LAMPS STATUS op 0 -> the summary */
     function summary(p) {
@@ -74,9 +81,9 @@
     }
     /** LAMPS STATUS op 1 I -> lamp I's record */
     function record(p) {
-      return { k: u16(p, 0), state: p[2], genies: p[3], in: p[4], libs: p[5], version: `${u16(p, 6)}.${u16(p, 8)}`,
-        order: u32(p, 12), id: text(p, 16, 8), name: text(p, 24, 12), key: u32(p, 36), bytes: u32(p, 40), mask: u32(p, 44),
-        abi: p.length >= 52 ? abiText(u32(p, 48)) : null };      // (Wishes 2.0: the lamp ABI it needs; null: a keyed lamp)
+      const abi = p.length >= 52 ? abiText(u32(p, 48)) : null;      // (Wishes 2.0: the lamp ABI it needs; null: a keyed lamp)
+      return { k: u16(p, 0), state: p[2], genies: p[3], in: p[4], libs: p[5], version: lampVersion(p, 6, abi),
+        order: u32(p, 12), id: text(p, 16, 8), name: text(p, 24, 12), key: u32(p, 36), bytes: u32(p, 40), mask: u32(p, 44), abi };
     }
     /** LAMPS STATUS op 3 I G -> lamp I's genies from G (Wishes 2.0 on; dn2-wishes docs/design/dsp-load/plugins.md 3.4). The
      * reply: format, the lamp's genies, G, m (0..8), then 18 bytes a genie: its entry in the lamp file, kind (1 insert,
@@ -113,7 +120,7 @@
       return [...le32(n), C.FMT, 0, ...le32(0), ...nm];
     }
     function adler(b) { let a = 1, h = 0; for (let i = 0; i < b.length; i++) { a = (a + b[i]) % 65521; h = (h + a) % 65521; } return ((h << 16) | a) >>> 0; }
-    return { C, read, fits, abiText, summary, record, libs, genies, stateText, begin, adler, crc32, hex, le16, le32 };
+    return { C, read, fits, other, abiText, summary, record, libs, genies, stateText, begin, adler, crc32, hex, le16, le32 };
   })();
 
   // -- Wishes' sample link (7D 01): the framing of site/parts/samples.html's DN2.request / DN2.parse --

@@ -90,9 +90,9 @@
       } catch (e) { return String(e.message || e); }
     }
     if (r.state === 9) return "another lamp with the same id is earlier in the order";
-    return "";                           // (state 10, another Wishes' lamp: draw() says whose, from the releases)
+    return "";                           // (states 10, 11: another Wishes' lamp: row() says whose, from the releases)
   }
-  /** state 10: whose lamp it is, in plain words (not an error) */
+  /** states 10, 11: whose lamp it is, in plain words (not an error) */
   function otherText(r) {
     const w = ML.wishesOf(byAbi(), r.abi);
     return `for lamp ABI ${r.abi || "?"}: ${w ? `loaded by ${w}` : "no Wishes release listed here has it"}; this Wishes has lamp ABI ${sum.abi || "none"}`;
@@ -132,7 +132,7 @@
     cell(tr, r.name || r.id).title = `id ${r.id}, ${r.bytes.toLocaleString("en")} bytes`;
     cell(tr, r.version, "mono");
     cell(tr, r.abi || "", "mono");
-    cell(tr, L.stateText(r.state), r.state <= 1 ? "st-ok" : r.state === 10 ? "st-other" : "st-bad");
+    cell(tr, L.stateText(r.state), r.state <= 1 ? "st-ok" : L.other(r.state) ? "st-other" : "st-bad");
     const gc = cell(tr, "", "num");
     if (r.state <= 1) {
       const gb = document.createElement("button"); gb.className = "gn"; gb.dataset.k = String(r.k); gb.textContent = `${r.in} of ${r.genies}`;
@@ -145,7 +145,7 @@
     const act = cell(tr, "", "acts"), del = document.createElement("button");
     del.className = "quiet"; del.textContent = "Delete"; del.onclick = () => remove(r.k, r.name || r.id);
     act.append(del);
-    const text = r.state === 10 ? otherText(r) : why_;
+    const text = L.other(r.state) ? otherText(r) : why_;
     if (text) { const w = document.createElement("tr"); const c = cell(w, text, "why"); c.colSpan = COLS; return [tr, w]; }
     return [tr];
   }

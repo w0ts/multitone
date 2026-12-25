@@ -8,14 +8,16 @@
 //   const fast = await openFast(ctx)            {send, close} or {why, fix}; fix: the User can do
 //                                               something about it; not inside a job that holds the engine (the DN2
 //                                               refuses a switch while a transfer with the pause bit goes on)
-//   await fast.send(bytes, {progress, stopped}) between BEGIN and END
+//   await fast.send(bytes, {progress, stopped}) between BEGIN and END; an error with LOST true: the DN2 left the mode
 //   await fast.close()                          always: the DN2 back in the mode USB CONFIG holds
 import { ask, errorText } from "./ui.js";
 
 const HELLO = 1, USB_MODE = 87, XFER = 101, TRANSFER = 18;
 const DEVICE = { vendorId: 0x1935, productId: 0x5758 }, IFACE = 2, EP = 2, STATUS = 0x21;
 export const BLOCK = 65536;
-const DEPTH = 8, LEASE_S = 60, RENEW_MS = 15_000, STUCK_MS = 10_000;
+// the DN2 leaves the mode by itself LEASE_S seconds after the last "still here" (a page that went away). Sent on a clock of
+// its own from open to close: many short samples, a long decode and a hidden tab (its timers once a minute) keep it too
+const DEPTH = 8, LEASE_S = 180, RENEW_MS = 15_000, STUCK_MS = 10_000;
 /** less than this goes by MIDI: the two switches take a few seconds */
 export const FAST_FROM = 2 << 20;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -77,7 +79,9 @@ export async function openFast(ctx) {
   if (!con || typeof link?.moving !== "function") return { why: "this page cannot follow the DN2's USB switch" };
   const command = async (args) => modeState((await link.call(USB_MODE, args, 3000, 2)).payload);
   let now;
-  try { now = await command([0]); } catch (_) { return { why: "this firmware has no fast transfer" }; }
+  try { now = await command([0]); } catch (e) {
+    return e?.status ? { why: "this firmware has no fast transfer" } : { why: "the DN2 does not answer", fix: true };
+  }
   if (!((now.offered >>> TRANSFER) & 1)) return { why: "this firmware has no fast transfer" };
 
   /** ARGS taken: the DN2 leaves the USB and comes back. Nothing is sent in between: a message cut by it is lost memory there */
@@ -100,8 +104,10 @@ export async function openFast(ctx) {
     } finally { off(); link.moving(false); }
   }
 
-  let usb = null;
+  let usb = null, renewed = performance.now(), clock = 0;
+  const renew = async () => { if (performance.now() - renewed >= RENEW_MS) { renewed = performance.now(); await command([0]); } };
   const close = async () => {
+    clearInterval(clock);
     try { await usb?.close(); } catch (_) { /* gone already */ }
     usb = null;
     if ((await command([0])).mode === TRANSFER) await move([2], 12_000);
@@ -109,6 +115,7 @@ export async function openFast(ctx) {
   try {
     if (now.mode !== TRANSFER) await move([1, TRANSFER, 0, LEASE_S >> 8, LEASE_S & 255], 8000);
     usb = await openDevice();
+    clock = setInterval(() => renew().catch(() => {}), 5000);   // (no answer: the next send says so)
   } catch (e) {
     await close().catch(() => {});                           // (its lease ends the mode if this fails too)
     return { why: errorText(e), fix: !e?.declined, audio: !!e?.audio };
@@ -123,12 +130,10 @@ export async function openFast(ctx) {
 
   /** DATA (Uint8Array): every block checked and written when it resolves; PROGRESS(bytes); STOPPED() true: ended, an error */
   async function send(data, { progress = () => {}, stopped = () => false } = {}) {
-    await link.call(XFER, [1, 0], 5000, 1);
     const flying = [];
     const land = async () => { for (const r of await flying.shift()) if (r.status !== "ok") throw new Error(`USB: ${r.status}`); };
-    let renewed = performance.now();
-    const renew = async () => { if (performance.now() - renewed > RENEW_MS) { renewed = performance.now(); await command([0]); } };
     try {
+      await link.call(XFER, [1, 0], 5000, 1);
       for (let k = 0, at = 0; at < data.length; k++, at += BLOCK) {
         if (stopped()) throw new Error("stopped");
         const d = data.subarray(at, at + BLOCK);
@@ -149,10 +154,12 @@ export async function openFast(ctx) {
         await sleep(5);
       }
     } catch (e) {
+      if (!con.connected) throw Object.assign(e, { lost: true });   // the cable, or the computer's sleep: nobody to ask
       const s = await status().catch(() => null);            // the DN2's own reason, before STOP clears it
       await link.call(XFER, [2], 3000, 1).catch(() => {});
       await usb.clearHalt("out", EP).catch(() => {});
-      throw s?.state === 3 && ERRORS[s.err] ? new Error(ERRORS[s.err]) : e;
+      const mode = await command([0]).then((m) => m.mode, () => 0);   // (no answer: gone too, a cable or the computer's sleep)
+      throw Object.assign(s?.state === 3 && ERRORS[s.err] ? new Error(ERRORS[s.err]) : e, { lost: mode !== TRANSFER });
     }
   }
   return { send, close };

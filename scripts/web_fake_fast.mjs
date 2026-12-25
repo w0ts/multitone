@@ -11,8 +11,8 @@ export const FAKE = `(() => {
   const cfg = JSON.parse(localStorage.getItem("fake.fast") || "{}");
   const d = window.__dn2 = (${LINK})(1), x = window.__x = { mode: 5, cut: 0, switches: [], refused: [], blocks: 0, asked: 0, held: false, bad: cfg.bad || 0, stops: 0, busy: cfg.busy || 0, reads: 0, left: 0, leave: cfg.leave || 0 };
   if (cfg.fastclock) { const now = performance.now.bind(performance), every = window.setInterval.bind(window); performance.now = () => now() * 10; window.setInterval = (f, ms, ...a) => every(f, ms === 5000 ? 500 : ms, ...a); }
-  // LIB: {folders: [[name, parent | 255]], entries: [[name, folder]], nf, renames}: what is there already
-  if (cfg.lib) Object.assign(d, { long: 1900, nf: cfg.lib.nf, renames: cfg.lib.renames, folders: cfg.lib.folders.map((f) => f[0]), parents: cfg.lib.folders.map((f) => f[1]),
+  // LIB: {folders: [[name, parent | 255]], entries: [[name, folder]], nf, renames, uses: {known: [slot], used: {k: [slot]}, unknown: [k]}}: what is there already
+  if (cfg.lib) Object.assign(d, { long: 1900, nf: cfg.lib.nf, uses: cfg.lib.uses, renames: cfg.lib.renames, folders: cfg.lib.folders.map((f) => f[0]), parents: cfg.lib.folders.map((f) => f[1]),
     entries: cfg.lib.entries.map(([name, folder]) => ({ name, folder, frames: 4, fmt: 1, data: [1, 2, 3, 4, 5, 6, 7, 8] })) });
   let flagged = -1e9, moving = false, run = null, halted = false;
   const be32 = (v) => [v >>> 24 & 255, v >>> 16 & 255, v >>> 8 & 255, v & 255];

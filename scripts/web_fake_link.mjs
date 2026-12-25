@@ -7,7 +7,7 @@ export const LINK = `(stereo) => {
   const le = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255], be = (v) => le(v).reverse();
   const rd = (p, o) => (p[o] | p[o + 1] << 8 | p[o + 2] << 16 | p[o + 3] << 24) >>> 0, rdb = (p, o) => (p[o] << 24 | p[o + 1] << 16 | p[o + 2] << 8 | p[o + 3]) >>> 0;
   const txt = (s, n) => Array.from({ length: n }, (_, i) => s.charCodeAt(i) || 0);
-  const d = { state: 2, entries: [], folders: ["INCOMING", "RECORDED"], w: null, begins: [], image: new Uint8Array(1 << 20), end: 0, asked: [] };
+  const d = { state: 2, entries: [], folders: ["INCOMING", "RECORDED"], w: null, begins: [], told: [], image: new Uint8Array(1 << 20), end: 0, asked: [] };
   const width = (f) => (f === 1 || !stereo && f ? 2 : 4);
   const adler = (b) => { let a = 1, h = 0; for (const x of b) { a = (a + x) % 65521; h = (h + a) % 65521; } return (h << 16 | a) >>> 0; };
   d.answer = (cmd, p) => {                                  // -> [status, payload]
@@ -52,6 +52,18 @@ export const LINK = `(stereo) => {
       if (!name || (p[0] ? k < 2 || !d.folders[k] || find(parent(k), name) >= 0 : !d.entries[k])) return [1, []];
       if (p[0]) d.folders[k] = name; else d.entries[k].name = name;
       return [0, []];
+    }
+    if (cmd === 104 && d.uses) {                            // USED IN (usedin.c), two samples an answer; the unknown ones come known when told
+      const u = d.uses, set = (l) => { const b = Array(16).fill(0); l.forEach((s) => { b[s >> 3] |= 1 << (s & 7); }); return b; };
+      if (p[0] === 1) {
+        const k = p[1] | p[2] << 8, e = d.entries[k];
+        if (!e || rd(p, 3) !== adler(e.data) || !(p[7] & 1)) return [1, []];
+        d.told.push([k, rd(p, 7)]); u.unknown = u.unknown.filter((x) => x !== k);
+        return [0, []];
+      }
+      const all = d.entries.flatMap((_, k) => (u.used[k] ? [[k, u.used[k]]] : u.unknown.includes(k) ? [[k, null]] : [])), at = p[1] | p[2] << 8;
+      const rest = all.filter(([k]) => k >= at), now = rest.slice(0, 2), next = rest[2] ? rest[2][0] : 0xFFFF;
+      return [0, [0, next & 255, next >> 8, ...set(u.known), ...now.flatMap(([k, l]) => (l ? [k & 255, k >> 8, ...set(l)] : [k & 255, k >> 8 | 0x80]))]];
     }
     if (cmd === 31) return [0, [0, ...Array.from({ length: 64 }, (_, f) => (d.parents || [])[f] ?? 255)]];
     if (cmd === 102 && d.long) {                            // PAGE, D.long: the bytes a reply may have (lib.c lib_page)

@@ -11,12 +11,13 @@ import { el, statusLine, bytesText, errorText, multiSelect, ask, askText, icon, 
 import { localPane } from "./localdir.js";
 import { twoPanes } from "./twopanes.js";
 import { readAll as readSidecars, usedInByName } from "./sidecar.js";
+import { Lookup3, header, pcmBeFromLe, TRAILER } from "./sampleid.js";
 import { openFast, audioInUse, FAST_FROM, FREE_AUDIO } from "./fastlink.js";
 
 const AUDIO = [".wav", ".wave", ".aif", ".aiff", ".aifc", ".flac", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".caf"];
 const DRAG = { local: "application/x-multitone-sample", device: "application/x-multitone-libentry", move: "application/x-multitone-libmove" };
 // Wishes' sample link 5+ (v0.31): the +Drive library, little-endian; 7 (v0.40): folders inside folders
-const LIB = { ENTRY: 15, INFO: 16, FOLDER: 17, BEGIN: 18, WRITE: 19, END: 20, LIST: 21, DELETE: 22, FOLDERS: 23, DROP: 26, FOLDER_IN: 30, TREE: 31, MOVE: 77, MOVE_FOLDER: 78, RENAME: 103 };
+const LIB = { ENTRY: 15, INFO: 16, FOLDER: 17, BEGIN: 18, WRITE: 19, END: 20, LIST: 21, DELETE: 22, FOLDERS: 23, DROP: 26, FOLDER_IN: 30, TREE: 31, MOVE: 77, MOVE_FOLDER: 78, RENAME: 103, USED: 104 };
 const DSP_RATE = 48000, LONG_MAX = 35, FOLDER_MAX = 31;
 // Wishes' sample code (the host's page: its classic script's global DN2, site/index.html): WAV/AIFF reading, the
 // library's sample bytes and BEGIN payload, folder levels, adler-32. Used as it is, never copied (one proven path)
@@ -28,6 +29,32 @@ const pad = (d) => `calc(${d} * 1.3em + var(--sp-2))`;
 const frameBytes = (fmt) => (fmt === 0 || fmt === 2 ? 4 : 2);
 const sizeOf = (e) => frameBytes(e.fmt) * e.frames;
 const cstr = (p, at, max) => { let s = ""; for (let c = 0; c < max; c++) { const b = p[at + c]; if (!b) break; s += String.fromCharCode(b); } return s; };
+
+/** which projects use each library sample, as the DN2 keeps it (USED: Wishes' usedin.c) -> {used: Map(k -> [slots from 0]),
+ *  unknown: Set(k) (not looked for yet), projects: [slots with no record of their samples]}, or null: an older firmware, or not ready */
+export async function readUses(link) {
+  const bits = (p, o) => Array.from({ length: 128 }, (_, s) => s).filter((s) => p[o + (s >> 3)] >> (s & 7) & 1);
+  const used = new Map(), unknown = new Set();
+  let known = [];
+  for (let at = 0; at !== 0xFFFF;) {
+    const r = await link.call(LIB.USED, [0, at & 255, at >> 8], 5000, 1).catch((e) => { if (e.status) return null; throw e; });
+    if (!r || r.payload.length < 19) return null;
+    const p = r.payload;
+    at = p[1] | p[2] << 8; known = bits(p, 3);
+    for (let o = 19; o + 2 <= p.length;) {
+      const k = p[o] | p[o + 1] << 8;
+      if (k & 0x8000) { unknown.add(k & 0x7FFF); o += 2; } else { used.set(k, bits(p, o + 2)); o += 18; }
+    }
+  }
+  return { used, unknown, projects: Array.from({ length: 128 }, (_, s) => s).filter((s) => !known.includes(s)) };
+}
+
+/** the identity of a sample's little-endian int16 DATA (spec/sample-identity.md), a megabyte at a time */
+export function identityOf(data, channels) {
+  const s = new Lookup3().update(header(channels, data.length));
+  for (let o = 0; o < data.length; o += 1 << 20) s.update(pcmBeFromLe(data.subarray(o, o + (1 << 20))));
+  return (s.update(new Uint8Array(TRAILER)).value() | 1) >>> 0;
+}
 
 /** the +Drive library through LINK -> {rows: [{k, frames, folder, name}], folders: [name], parents: [parent | -1], cap, nf, room, used};
  *  PROGRESS(done, total) after each request (the total is known once the first LIST answers) */
@@ -100,6 +127,21 @@ export function mountSamples(panel, ctx) {
   // USED IN (2026-12-10, spec/sample-sidecar.md 6.1): the projects whose sidecar lists the one ticked sample, read
   // with 7D 03 SIDECAR (the manager's Multitone session). A +Drive library entry's identity stays on the DN2, so it is
   // matched by its name and size (the sidecar's LIBRARY entries); "unknown": a project with no current sidecar
+  // 2026-12-25 (the User: "computed and kept on the dn2", sent with the list): USES, read with the library; the sidecars
+  // are read one by one here only for a firmware without it
+  let uses = null, usesTimer = 0;
+  const inProjects = (list, max = 128) => `project${list.length > 1 ? "s" : ""} ${list.slice(0, max).map((s) => s + 1).join(", ")}${list.length > max ? ` +${list.length - max}` : ""}`;
+  /** the uses read again while the DN2 still looks for new samples: every 15 s, at most TRIES times */
+  function usesLater(link, tries) {
+    clearTimeout(usesTimer);
+    if (!uses?.unknown.size || !tries) return;
+    usesTimer = setTimeout(async () => {
+      if (sending || ctx.link() !== link || !link.dev || !lib) return;
+      const u = await readUses(link).catch(() => null);
+      if (u && lib && !sending) { uses = u; render(); }
+      usesLater(link, tries - 1);
+    }, 15_000);
+  }
   let sidecars = null;                 // readSidecars' last answer (read again with ↻)
   const usedBtn = el("button", { class: "quiet", disabled: true, title: "Used in: the projects that use the ticked sample",
     "aria-label": "Used in", onclick: () => usedIn() }, "Used in");
@@ -107,6 +149,12 @@ export function mountSamples(panel, ctx) {
   async function usedIn() {
     const e = oneSample(), m = ctx.mt?.();
     if (!e) return;
+    if (uses) {
+      const list = uses.used.get(e.k) || [], n = uses.projects.length;
+      st.set(`${e.name}: ${list.length ? `used in ${inProjects(list)}` : uses.unknown.has(e.k) ? "the DN2 is still looking, try ↻ in a minute" : "in no project the DN2 knows"}`
+        + (n ? `. Not known for ${n} project${n > 1 ? "s" : ""} (${inProjects(uses.projects, 8).replace(/^projects? /, "")}): load and save ${n > 1 ? "each" : "it"} once.` : "."), "ok");
+      return;
+    }
     if (!m) { st.set("Used in: no Multitone session (connect the DN2)", "err"); return; }
     try {
       if (!sidecars) sidecars = await readSidecars(m, (d, n) => ctx.progress(d, n));
@@ -236,7 +284,8 @@ export function mountSamples(panel, ctx) {
       ids.push(e.k);
       return el("tr", { ...dragging(e.k), "data-slot": `f${f}`, class: dsel.chosen.has(e.k) ? "sel" : null, onclick: (ev) => dsel.rowClick(ev, e.k) },
         el("td", {}, dsel.box(e.k)),
-        el("td", { style: `padding-left:${pad(depth)}`, title: `entry ${e.k}` }, e.name, e.fmt === 2 && el("span", { class: "tag", title: "stereo", style: "margin-left:6px" }, "ST")),
+        el("td", { style: `padding-left:${pad(depth)}`, title: `entry ${e.k}` }, e.name, e.fmt === 2 && el("span", { class: "tag", title: "stereo", style: "margin-left:6px" }, "ST"),
+          uses?.used.has(e.k) && el("span", { class: "note", "data-uses": e.k, title: `Used in ${inProjects(uses.used.get(e.k))}` }, ` in ${inProjects(uses.used.get(e.k), 3)}`)),
         el("td", { class: "num note" }, bytesText(sizeOf(e))), pencil(0, e.k, e.name, LONG_MAX));
     };
     const samplesIn = (f) => lib.rows.filter((e) => e.folder === f).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
@@ -286,7 +335,8 @@ export function mountSamples(panel, ctx) {
       .sort((a, b) => chain(b).length - chain(a).length) : [];
     if (!rows.length && !folders.length) return;
     const what = [rows.length ? `${rows.length} sample${rows.length > 1 ? "s" : ""}` : "", folders.length ? `${folders.length} folder${folders.length > 1 ? "s" : ""}` : ""].filter(Boolean).join(" and ");
-    if (!(await ask([`Delete ${what} from the +Drive library?`, "This cannot be undone. Project slots already loaded from them keep their copies."]))) return;
+    const busy = uses ? rows.filter((e) => uses.used.has(e.k)) : [], where = [...new Set(busy.flatMap((e) => uses.used.get(e.k)))].sort((a, b) => a - b);
+    if (!(await ask([`Delete ${what} from the +Drive library?`, busy.length && `${busy.length} of the samples ${busy.length > 1 ? "are" : "is"} used in ${inProjects(where, 12)}.`, "This cannot be undone. Project slots already loaded from them keep their copies."].filter(Boolean)))) return;
     let gone = 0;
     await linkTransfer(link, () => ctx.job(`Deleting ${what} from the +Drive`, async () => {
       for (const e of rows) { st.set(`Deleting ${gone + 1} of ${rows.length}: ${e.name}`); await link.call(LIB.DELETE, [e.k & 255, e.k >> 8], 10000); gone++; }
@@ -304,10 +354,12 @@ export function mountSamples(panel, ctx) {
       ctx.progress(0, 0);
       lib = await readLibrary(link, (d, n) => ctx.progress(d, n));
       await askRename(link);
+      uses = await readUses(link).catch(() => null);
       const free = lib.room != null ? ` · ${bytesText(Math.max(0, lib.room - lib.used))} free` : "";
       st.set(`${lib.rows.length} of ${lib.cap.toLocaleString()} samples in ${lib.folders.filter(Boolean).length} folders${free}.`, "ok");
     }, { pause: false }).catch((e) => st.set(errorText(e), "bad")).finally(() => ctx.progress(null));
     render(); panes?.sync();
+    usesLater(link, 8);
     checkAudio();
   }
 
@@ -440,6 +492,9 @@ export function mountSamples(panel, ctx) {
       return;
     }
     const slow = fast?.why ? ` · by MIDI: ${fast.why}` : "";
+    // raw blocks go to the +Drive unread: the sample's identity (Used in goes by it) comes from here. Not taken: the DN2 works
+    // it out by itself, later
+    const tell = (k, sum, data, snd) => call(LIB.USED, [1, k & 255, k >> 8, ...D.le32(sum), ...D.le32(identityOf(data, snd.L ? 2 : 1))], 3000, 1).catch((e) => { if (!e.status) throw e; });
     const byMidi = async (data, step) => {
       for (let o = 0; o < data.length; o += 512) {
         await call(LIB.WRITE, [...D.le32(o), ...data.subarray(o, Math.min(o + 512, data.length))], 5000, 1);
@@ -469,14 +524,16 @@ export function mountSamples(panel, ctx) {
             const step = (o) => { st.set(`Sending ${n + 1} of ${total}: ${j.rel} (${Math.floor(100 * o / data.length)} %)${slow}`); ctx.progress(n + o / data.length, total); };
             // the very same sample there already (a send taken up again): kept, not sent twice. Its sum is the DN2's own
             const sum = D.adler(data), twin = had.rows.find((e) => e.folder === f && e.frames === w.frames.length && e.fmt === D.fmtOf(snd) && e.name === stored);
-            if (twin && await call(LIB.ENTRY, [twin.k & 255, twin.k >> 8], 3000, 1).then((r) => [0, 1, 2, 3].every((i) => r.payload[18 + i] === (sum >>> (8 * i) & 255)), () => false)) { same++; continue; }
+            if (twin && await call(LIB.ENTRY, [twin.k & 255, twin.k >> 8], 3000, 1).then((r) => [0, 1, 2, 3].every((i) => r.payload[18 + i] === (sum >>> (8 * i) & 255)), () => false)) { if (uses?.unknown.has(twin.k)) await tell(twin.k, sum, data, snd); same++; continue; }
             const t0 = performance.now();
+            let k = [];
             for (let left = raw ? 2 : 1; left; left--) {     // a raw send that broke off is tried once more, from its BEGIN
-              await call(LIB.BEGIN, D.libBegin(w.frames.length, f, w.rate, long, D.fmtOf(snd)), 10000);
+              k = (await call(LIB.BEGIN, D.libBegin(w.frames.length, f, w.rate, long, D.fmtOf(snd)), 10000)).payload;
               if (!raw) { await byMidi(data, step); break; }
               try { await raw.send(data, { progress: step, stopped: () => stopWanted }); break; } catch (e) { if (stopWanted || left === 1 || e.lost) throw e; }
             }
             await call(LIB.END, D.le32(sum), 20000, 1);
+            if (raw && uses && k.length >= 2) await tell(k[0] | k[1] << 8, sum, data, snd);
             sent += data.length; spent += performance.now() - t0;
             ok++;
           } catch (e) {

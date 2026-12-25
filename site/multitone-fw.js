@@ -1288,6 +1288,19 @@
       device(await request(CMD.ROUTE, be32(nobs ? o.ROOT_NOBS : 0), o.WRITE_TIMEOUT_MS), "ROUTE");
       return readInfo(o.TRIES);
     }
+    /** RESTART (command 10, as Wishes' scripts/mt_cli.py restart): the running firmware restarts the DN2 200 ms after
+     *  its answer. Never throws: -> {ok, status, why}; not ok (no answer, refused: REMOTE CONTROL OFF or an install open,
+     *  a firmware without RESTART, no +Drive or an erase under way): the user switches the DN2 off and on */
+    async function restart() {
+      aborted = false;
+      let r;
+      try { r = await request(CMD.RESTART, [], o.INFO_TIMEOUT_MS, 1); } catch (e) {
+        return { ok: false, status: null, why: e.code === "timeout" ? "no answer to RESTART" : String(e.message || e) };
+      }
+      const why = { 1: "refused: REMOTE CONTROL is OFF (USB CONFIG) or an install is open", 2: "this firmware has no RESTART",
+        4: "no +Drive, or an erase under way" };
+      return r.status === 0 ? { ok: true, status: 0, why: "" } : { ok: false, status: r.status, why: why[r.status] || statusText(r.status) };
+    }
 
     // -- ERASE (protocol 6, the block above createManager): INFO first, every time; a receiver below protocol 6, or one
     //    whose capabilities lack ERASE, gets nothing but INFO (MtError "proto") --
@@ -1433,7 +1446,7 @@
     const install = (...a) => transfer(() => installNow(...a));
     const slots = slotsNow, identities = identitiesNow;
     const note = setNote;
-    return { info, slot, slots, install, pick, forget, route, identities, erasePlan, erase, eraseStatus, lock, note, sidecar, abort, portLost, receive };
+    return { info, slot, slots, install, pick, forget, route, restart, identities, erasePlan, erase, eraseStatus, lock, note, sidecar, abort, portLost, receive };
   }
 
   // -- the panel: mount(panelEl, midi, opts) builds its own DOM in panelEl and talks over MIDI (a MIDIAccess with

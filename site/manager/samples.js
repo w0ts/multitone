@@ -11,6 +11,7 @@ import { el, statusLine, bytesText, errorText, multiSelect, ask, linkTransfer } 
 import { localPane } from "./localdir.js";
 import { twoPanes } from "./twopanes.js";
 import { readAll as readSidecars, usedInByName } from "./sidecar.js";
+import { openFast, FAST_FROM } from "./fastlink.js";
 
 const AUDIO = [".wav", ".wave", ".aif", ".aiff", ".aifc", ".flac", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".caf"];
 const DRAG = { local: "application/x-multitone-sample", device: "application/x-multitone-libentry" };
@@ -23,16 +24,28 @@ const dn2 = () => (typeof DN2 !== "undefined" ? DN2 : null);   // eslint: DN2 is
 const LIB_DEPTH = 6;
 const pad = (d) => `calc(${d} * 1.3em + var(--sp-2))`;
 
+/** bytes a frame of a library entry's format (lib.c: 1 int16 mono, 2 int16 stereo, 0 float) */
+const frameBytes = (fmt) => (fmt === 0 || fmt === 2 ? 4 : 2);
+const sizeOf = (e) => frameBytes(e.fmt) * e.frames;
 const cstr = (p, at, max) => { let s = ""; for (let c = 0; c < max; c++) { const b = p[at + c]; if (!b) break; s += String.fromCharCode(b); } return s; };
 
 /** the +Drive library through LINK -> {rows: [{k, frames, folder, name}], folders: [name], parents: [parent | -1], cap, nf, room, used};
  *  PROGRESS(done, total) after each request (the total is known once the first LIST answers) */
 export async function readLibrary(link, progress = () => {}) {
-  const call = async (cmd, payload) => (await link.call(cmd, payload)).payload;
+  const call = async (...a) => (await link.call(...a)).payload;
   const ip = await call(LIB.INFO, []);
   const iw = (o) => (ip[o] | ip[o + 1] << 8 | ip[o + 2] << 16 | ip[o + 3] << 24) >>> 0;
   const nf = ip.length >= 24 && iw(20) > 64 && iw(20) <= 255 ? iw(20) : 64;          // v0.43: 128 folders
   const cap = ip.length >= 8 && iw(4) >= 2048 && iw(4) <= 65536 ? iw(4) : 2048;       // v0.45: 16,384 samples
+  const sectors = iw(12), first = iw(16);
+  const whole = (rows, folders, parents) => ({ rows, folders, parents, cap, nf, room: sectors > first ? (sectors - first) * 512 : null,
+    used: rows.reduce((a, e) => a + Math.ceil(sizeOf(e) / 512) * 512, 0) });
+  const long = await dn2()?.libPages?.(call, 0, progress);                              // 2026-12-25: long pages, a tenth of the questions
+  if (long) {
+    const folders = Array(nf).fill(""), parents = Array(nf).fill(-1);
+    for (const e of await dn2().libPages(call, 1) || []) { folders[e.f] = e.name; parents[e.f] = e.parent; }
+    return whole(long.filter((e) => e.frames), folders, parents);
+  }
   const folders = [];
   let asked = 0, count = Infinity;
   const steps = () => nf / 4 + Math.ceil(Math.min(cap, Number.isFinite(count) ? count : cap) / 4);
@@ -48,7 +61,7 @@ export async function readLibrary(link, progress = () => {}) {
     count = dv.getUint32(0, true);
     for (let j = 0; j < 4; j++) {
       const o = 4 + 31 * j, frames = dv.getUint32(o + 2, true);
-      if (frames) rows.push({ k: dv.getUint16(o, true), frames, folder: p[o + 6], name: cstr(p, o + 7, 24) });
+      if (frames) rows.push({ k: dv.getUint16(o, true), frames, folder: p[o + 6], name: cstr(p, o + 7, 24), fmt: p.length >= 132 ? p[128 + j] : 1 });
     }
   }
   let parents = folders.map(() => -1);                                                // before v0.40: all at the top
@@ -57,9 +70,7 @@ export async function readLibrary(link, progress = () => {}) {
     for (let f0 = 0; f0 < nf; f0 += 64) all.push(...[...(await call(LIB.TREE, f0 ? [f0] : [])).subarray(1, 65)].map((b) => (b === 0xFF ? -1 : b)));
     parents = all.slice(0, nf);
   }
-  const sectors = iw(12), first = iw(16);
-  return { rows, folders, parents, cap, nf, room: sectors > first ? (sectors - first) * 512 : null,
-    used: rows.reduce((a, e) => a + Math.ceil(2 * e.frames / 512) * 512, 0) };
+  return whole(rows, folders, parents);
 }
 
 export function mountSamples(panel, ctx) {
@@ -96,7 +107,7 @@ export function mountSamples(panel, ctx) {
     try {
       if (!sidecars) sidecars = await readSidecars(m, (d, n) => ctx.progress(d, n));
       if (!sidecars) { st.set("Used in: this firmware has no SIDECAR (Wishes or stage 1 from 2026-12-10)", "err"); return; }
-      const r = usedInByName(sidecars, e.name, 64 + 2 * e.frames);
+      const r = usedInByName(sidecars, e.name, 64 + (e.fmt === 2 ? 4 : 2) * e.frames);   // (the sidecar's size: ids.c sp_write)
       const list = r.used.map((p) => `${p + 1}`).join(", ");
       st.set(`${e.name}: ${r.used.length ? `used in project${r.used.length > 1 ? "s" : ""} ${list}` : "in no saved project"}`
         + (r.unknown.length ? `; ${r.unknown.length} unknown (no current sidecar)` : ""), "ok");
@@ -146,8 +157,8 @@ export function mountSamples(panel, ctx) {
       ids.push(e.k);
       return el("tr", { "data-slot": `f${f}`, class: dsel.chosen.has(e.k) ? "sel" : null, onclick: (ev) => dsel.rowClick(ev, e.k) },
         el("td", {}, dsel.box(e.k)),
-        el("td", { style: `padding-left:${pad(depth)}`, title: `entry ${e.k}` }, e.name),
-        el("td", { class: "num note" }, bytesText(2 * e.frames)));
+        el("td", { style: `padding-left:${pad(depth)}`, title: `entry ${e.k}` }, e.name, e.fmt === 2 && el("span", { class: "tag", title: "stereo", style: "margin-left:6px" }, "ST")),
+        el("td", { class: "num note" }, bytesText(sizeOf(e))));
     };
     const samplesIn = (f) => lib.rows.filter((e) => e.folder === f).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
     const walk = (p, depth) => {
@@ -169,7 +180,7 @@ export function mountSamples(panel, ctx) {
           el("td", {}, can && dsel.box(key)),
           el("td", { style: `padding-left:${pad(depth)}`, title: pathOf(f) }, el("span", { class: "tw" }, open ? "▾" : "▸"),
             el("b", { class: "lname", title: "Send goes here" }, libName(f)), el("span", { class: "note" }, ` ${what}`)),
-          el("td", { class: "num note" }, held.length ? bytesText(held.reduce((a, e) => a + 2 * e.frames, 0)) : "")));
+          el("td", { class: "num note" }, held.length ? bytesText(held.reduce((a, e) => a + sizeOf(e), 0)) : "")));
         if (open) {
           walk(f, depth + 1);
           samplesIn(f).forEach((e) => rows.push(sampleRow(e, f, depth + 1)));
@@ -227,6 +238,15 @@ export function mountSamples(panel, ctx) {
   //      (FOLDER_IN) under the folder Send goes to; a whole folder keeps its own name (the User: "keeping at least
   //      the top level directory"); six levels at most on the instrument (deeper files go into the sixth) ----
   let sending = false, stopWanted = false;
+  // Keep stereo: the page's one tick (its sample link holds it), shown here too; off and disabled with its reason when
+  // the DN2 takes mono only
+  const stereoIn = el("input", { type: "checkbox", disabled: true, onchange: () => { ctx.link()?.keepStereo?.(stereoIn.checked); syncStereo(); } });
+  const stereoWhy = el("span", { class: "note" });
+  function syncStereo() {
+    const s = ctx.link()?.stereo || { takes: false, on: false, why: "connect first" };
+    stereoIn.checked = s.on; stereoIn.disabled = !s.takes || sending;
+    stereoWhy.textContent = s.why ? `(${s.why})` : "";
+  }
   const stopBtn = el("button", { class: "quiet", hidden: true, onclick: () => { stopWanted = true; stopBtn.disabled = true; } }, "Stop");
   async function readAudio(buf) {
     const D = dn2(), m = String.fromCharCode(...new Uint8Array(buf, 0, Math.min(12, buf.byteLength)));
@@ -235,9 +255,7 @@ export function mountSamples(panel, ctx) {
     const ac = new OfflineAudioContext(1, 1, DSP_RATE);
     let ab;
     try { ab = await ac.decodeAudioData(buf); } catch (_) { throw new Error("this browser cannot decode it"); }
-    const n = ab.length, out = new Float32Array(n);
-    for (let c = 0; c < ab.numberOfChannels; c++) { const x = ab.getChannelData(c); for (let i = 0; i < n; i++) out[i] += x[i] / ab.numberOfChannels; }
-    return { frames: out, rate: ab.sampleRate, cues: [] };
+    return { ...D.mixed(Array.from({ length: ab.numberOfChannels }, (_, c) => ab.getChannelData(c))), rate: ab.sampleRate, cues: [] };
   }
   const folderBytes = (s) => [...String(s).toUpperCase()].map((ch) => ch.charCodeAt(0)).filter((c) => c >= 32 && c < 127).slice(0, FOLDER_MAX);
   /** JOBS [{rel: "Drums/808/kick.wav" (the path kept under the folder Send goes to), bytes: () => Promise<ArrayBuffer>}] */
@@ -247,7 +265,7 @@ export function mountSamples(panel, ctx) {
     if (!D) { st.set("Wishes' sample code is not on this page: nothing sent.", "bad"); return; }
     if (!lib) { st.set("Read the +Drive library first (↻).", "warn"); return; }
     if (!jobs.length) { st.set("No audio files in what was dropped.", "warn"); return; }
-    const into = target;                                   // fixed for this send
+    const into = target, keep = !!link.stereo?.on;         // fixed for this send
     const nested = (link.dev.proto ?? 0) >= 7;
     const call = (cmd, payload, timeout, tries) => link.call(cmd, payload, timeout, tries);
     const made = new Map();                                // "parent/level" -> folder index
@@ -278,8 +296,21 @@ export function mountSamples(panel, ctx) {
       return at < 0 ? (await call(LIB.FOLDER, folderBytes("INCOMING"))).payload[0] : at;
     }
     sending = true; stopWanted = false; stopBtn.hidden = false; stopBtn.disabled = false; panes?.sync();
-    let ok = 0, bad = 0;
+    let ok = 0, bad = 0, fast = null, sent = 0, spent = 0;
     const total = jobs.length;
+    // much to send: as raw USB blocks when the DN2 and this browser can (fastlink.js), switched before the job below holds
+    // the engine and back after it; else by MIDI, the reason in the last line
+    if (jobs.reduce((a, j) => a + (j.size || 0), 0) >= FAST_FROM) {
+      st.set("Turning on fast transfer…");
+      fast = (await ctx.job("Turning on fast transfer", () => openFast(ctx), { pause: false })) || null;
+    }
+    const raw = fast?.send ? fast : null;
+    const byMidi = async (data, step) => {
+      for (let o = 0; o < data.length; o += 512) {
+        await call(LIB.WRITE, [...D.le32(o), ...data.subarray(o, Math.min(o + 512, data.length))], 5000, 1);
+        if ((o & 0xFFFF) === 0) step(o);
+      }
+    };
     try {
       // the engine held unless it is one small sample (the User, 2026-11-28: the manager decides; one item, no pause)
       const pause = jobs.length > 1 || !(jobs[0].size < 65536);
@@ -297,15 +328,20 @@ export function mountSamples(panel, ctx) {
             const f = nested ? await folderFor(levels)
               : (await call(LIB.FOLDER, folderBytes(levels.join("/") || (into != null ? libName(into) : "INCOMING")))).payload[0];
             if (f === 0xFF) throw new Error("the folder was refused");
-            const data = D.libSample({ frames: w.frames });
-            await call(LIB.BEGIN, D.libBegin(w.frames.length, f, w.rate, long), 10000);
-            for (let o = 0; o < data.length; o += 512) {
-              await call(LIB.WRITE, [...D.le32(o), ...data.subarray(o, Math.min(o + 512, data.length))], 5000, 1);
-              if ((o & 0xFFFF) === 0) { st.set(`Sending ${n + 1} of ${total}: ${j.rel} (${Math.floor(100 * o / data.length)} %)`); ctx.progress(n + o / data.length, total); }
+            const snd = keep && w.L ? { frames: w.frames, L: w.L, R: w.R } : { frames: w.frames };
+            const data = D.libSample(snd);
+            const step = (o) => { st.set(`Sending ${n + 1} of ${total}: ${j.rel} (${Math.floor(100 * o / data.length)} %)`); ctx.progress(n + o / data.length, total); };
+            const t0 = performance.now();
+            for (let left = raw ? 2 : 1; left; left--) {     // a raw send that broke off is tried once more, from its BEGIN
+              await call(LIB.BEGIN, D.libBegin(w.frames.length, f, w.rate, long, D.fmtOf(snd)), 10000);
+              if (!raw) { await byMidi(data, step); break; }
+              try { await raw.send(data, { progress: step, stopped: () => stopWanted }); break; } catch (e) { if (stopWanted || left === 1) throw e; }
             }
             await call(LIB.END, D.le32(D.adler(data)), 20000, 1);
+            sent += data.length; spent += performance.now() - t0;
             ok++;
           } catch (e) {
+            if (stopWanted) break;
             bad++;
             st.set(`${j.rel}: ${errorText(e)}`, "bad");
             if (/library has no room|no answer/.test(errorText(e))) throw e;   // nothing after it would land either
@@ -313,11 +349,14 @@ export function mountSamples(panel, ctx) {
         }
       }, { pause }), { pause });
     } finally {
+      let stuck = "";
+      if (raw) await ctx.job("Turning off fast transfer", () => raw.close().catch((e) => { stuck = errorText(e); throw e; }), { pause: false });
       sending = false; stopBtn.hidden = true; ctx.progress(null);
       await read();
       if (into != null) chain(into).forEach((g) => opened.add(g));
       render(); panes?.sync();
-      st.set(`${ok} of ${total} sent${bad ? `, ${bad} failed (named above in the log of this line)` : ""}${stopWanted ? ", stopped" : ""}.`, bad ? "warn" : "ok");
+      st.set(`${ok} of ${total} sent${bad ? `, ${bad} failed (named above in the log of this line)` : ""}${stopWanted ? ", stopped" : ""}${raw && spent ? ` by fast transfer, ${(sent / 1000 / spent).toFixed(1)} MB/s` : ""}.`
+        + (fast?.why ? ` By MIDI: ${fast.why}.` : "") + (stuck ? ` The DN2 did not leave fast transfer (${stuck}); it does so by itself within a minute.` : ""), bad || stuck ? "warn" : "ok");
     }
   }
   /** the left pane's NAMES -> jobs, each kept below its base (a whole folder keeps its name) */
@@ -329,7 +368,9 @@ export function mountSamples(panel, ctx) {
     const take = (n) => AUDIO.some((x) => n.toLowerCase().endsWith(x)) && !n.startsWith(".");
     async function walk(entry, path) {
       if (entry.isFile) {
-        if (take(entry.name)) out.push({ rel: path ? `${path}/${entry.name}` : entry.name, bytes: async () => (await new Promise((res, rej) => entry.file(res, rej))).arrayBuffer() });
+        if (!take(entry.name)) return;
+        const f = await new Promise((res, rej) => entry.file(res, rej));
+        out.push({ rel: path ? `${path}/${entry.name}` : entry.name, size: f.size, bytes: () => f.arrayBuffer() });
       } else if (entry.isDirectory) {
         const rd = entry.createReader(), sub = path ? `${path}/${entry.name}` : entry.name;
         for (;;) { const batch = await new Promise((res, rej) => rd.readEntries(res, rej)); if (!batch.length) break; for (const e of batch) await walk(e, sub); }
@@ -355,12 +396,13 @@ export function mountSamples(panel, ctx) {
   });
   render();
   panes.node.classList.add("half");                   // the computer | the DN2, half each (the User, 2026-11-27)
-  panel.append(el("section", {}, el("div", { class: "row" }, st.node, stopBtn), panes.node));   // (the sub-tab names it)
+  panel.append(el("section", {}, el("div", { class: "row" }, el("label", { class: "check keep-stereo" }, stereoIn, " Keep stereo ", stereoWhy), st.node, stopBtn), panes.node));   // (the sub-tab names it)
   // the sample link connects by itself when the DN2 does (the page's connection): read the library once it is up,
   // forget it when the link goes (a JS check a second, no traffic on the port)
   let wasUp = false;
   setInterval(() => {
     const up = !!ctx.link()?.dev, shown = !panel.closest("[hidden]");
+    if (shown) syncStereo();
     if (up && !wasUp && shown) { wasUp = true; read(); }
     else if (!up) { wasUp = false; if (lib) { lib = null; panes?.sync(); } if (shown) render(); }   // the line follows the link
   }, 1000);

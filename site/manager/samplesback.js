@@ -1,6 +1,7 @@
 // Our samples in backups: read back over Wishes' sample link (F0 00 20 3C 7D 01), sample link 8 (dn2-wishes
 // docs/sampler.md, "Reading back (backup)"; docs/project-pools.md; the host reference tools/dn2readback.py).
 //   11 READ       u32 sector, u8 quarter -> u32 sector, u8 quarter, 128 bytes (sectors 0x600000 .. the device's end)
+//                 2026-12-25: quarter 0x81..0x83 -> that many whole sectors in one reply (an older Wishes refuses it: status 1)
 //   14 POOL       u8 op first, echoed: 0 LIST u8 project -> 48 bytes; 1 BEGIN, 2 WRITE, 3 END (PUT); 4 REREAD
 //   15 LIB ENTRY  u16 k -> u16 k, the entry's 64 bytes
 // Every field is little-endian; status 4 is busy (asked again). `link` is the host's sample link:
@@ -16,7 +17,9 @@ const LIST = 0, PUT_BEGIN = 1, PUT_WRITE = 2, PUT_END = 3;
 const QUARTER = 128, IMAGE_SECTOR = 0x600000, DSP_RATE = 48000;
 const DATA_OFFSET = 0x1000, NAMES_OFFSET = 0x808, NAME_BYTES = 8, SLOTS = 128;
 const META_MAGIC = 0x54454D53, META_SLOTS_AT = 12 + 64 * 32, META_SLOT_BYTES = 40, META_NAME_BYTES = 36;
-const L_META_AT = 10, META_ROOM = 0x2000, FMT_I16 = 1;
+const L_META_AT = 10, META_ROOM = 0x2000, FMT_I16 = 1, FMT_ST = 2;
+/** bytes a frame of a sample's format (0 float32, 1 int16, 2 int16 left and right) */
+const frameBytes = (fmt) => (fmt === FMT_I16 ? 2 : 4);
 const LIST_SECTORS = [10, 26, 218];
 const POOL_KEYS = ["project", "flags", "listFlags", "copy", "sector", "sectors", "seq", "generation", "owner",
   "bankSector", "bankSectors", "imageSector", "imageSectors", "poolDdr", "dataOffset"];
@@ -74,9 +77,26 @@ export async function readSector(link, sector) {
   }
   return out;
 }
+const MANY = 3, quartersOnly = new WeakSet();                 // (the connections whose firmware refused whole sectors)
+/** N whole sectors from SECTOR in one reply, or null: this firmware has quarters only */
+async function readWhole(link, sector, n) {
+  let r;
+  try { r = await call(link, READ, [...put32(sector), 0x80 + n]); } catch (e) {
+    if (!/: refused$/.test(String(e && e.message))) throw e;
+    quartersOnly.add(link.dev);
+    return null;
+  }
+  if (r.length !== 5 + 512 * n || le32(r, 0) !== sector || r[4] !== 0x80 + n) throw new Error(`READ ${sector}+${n}: a reply that is not its sectors`);
+  return r.subarray(5);
+}
 export async function readSectors(link, first, count, progress = () => {}) {
   const out = new Uint8Array(512 * count);
-  for (let k = 0; k < count; k++) { out.set(await readSector(link, first + k), 512 * k); progress(k + 1, count); }
+  for (let k = 0; k < count;) {
+    const n = Math.min(MANY, count - k), whole = quartersOnly.has(link.dev) ? null : await readWhole(link, first + k, n);
+    out.set(whole || await readSector(link, first + k), 512 * k);
+    k += whole ? n : 1;
+    progress(k, count);
+  }
   return out;
 }
 
@@ -106,12 +126,13 @@ export function slotsOf(dirpage, meta = null) {
   return out;
 }
 
-/** a mono WAV: 16-bit PCM (format 1) or 32-bit float (0), at the sample's own rate */
+/** a WAV at the sample's own rate: 16-bit PCM mono (format 1) or stereo (2, left first), or 32-bit float mono (0) */
 export function wavBytes(frames, fmt, rateRatio) {
-  const rate = Math.max(1, Math.round(rateRatio * DSP_RATE)), width = fmt === FMT_I16 ? 2 : 4, tag = fmt === FMT_I16 ? 1 : 3;
+  const rate = Math.max(1, Math.round(rateRatio * DSP_RATE)), pcm = fmt === FMT_I16 || fmt === FMT_ST;
+  const width = frameBytes(fmt), tag = pcm ? 1 : 3, ch = fmt === FMT_ST ? 2 : 1;
   const body = frames.length & 1 ? [...frames, 0] : frames;
   const u16 = (v) => [v & 255, (v >>> 8) & 255];
-  const fmtChunk = [...u16(tag), ...u16(1), ...put32(rate), ...put32(rate * width), ...u16(width), ...u16(8 * width)];
+  const fmtChunk = [...u16(tag), ...u16(ch), ...put32(rate), ...put32(rate * width), ...u16(width), ...u16(8 * width / ch)];
   const head = [..."RIFF"].map((c) => c.charCodeAt(0)).concat(put32(4 + 8 + fmtChunk.length + 8 + body.length),
     [..."WAVEfmt "].map((c) => c.charCodeAt(0)), put32(fmtChunk.length), fmtChunk, [..."data"].map((c) => c.charCodeAt(0)), put32(frames.length));
   const out = new Uint8Array(head.length + body.length);
@@ -124,7 +145,7 @@ const pad3 = (n) => String(n).padStart(3, "0");
 
 /** a slot's frames, read from the pool image (its byte 0 is sector IMAGE_SECTOR + 1) */
 async function imageFrames(link, slot, ddr) {
-  const off = slot.addr - ddr, n = slot.frames * (slot.fmt === FMT_I16 ? 2 : 4);
+  const off = slot.addr - ddr, n = slot.frames * frameBytes(slot.fmt);
   const first = IMAGE_SECTOR + 1 + Math.floor(off / 512), count = Math.ceil((off % 512 + n) / 512);
   return (await readSectors(link, first, count)).slice(off % 512, off % 512 + n);
 }
@@ -181,7 +202,7 @@ export async function allSamples(link, say = () => {}, progress = () => {}, stop
     const r = await call(link, LIB_ENTRY, [e.k & 255, e.k >> 8]);
     if (r.length !== 66) throw new Error(`ENTRY ${e.k}: a reply of ${r.length} bytes`);
     const x = r.subarray(2), start = le32(x, 0), frames = le32(x, 4), fmt = x[12], sum = le32(x, 16);
-    const n = frames * (fmt === FMT_I16 ? 2 : 4);
+    const n = frames * frameBytes(fmt);
     say(`Samples, +Drive library: ${e.name} (${i + 1} of ${rows.length})`);
     const data = (await readSectors(link, start, Math.ceil(n / 512))).slice(0, n);
     if (adler32(data) !== sum) throw new Error(`library sample ${e.k}: the frames read back do not match its check`);

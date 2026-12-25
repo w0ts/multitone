@@ -56,8 +56,10 @@ function fakeDN2({ proto = 8 } = {}) {
   function answer(cmd, p) {
     if (cmd === 11) {
       const s = rd(p, 0), q = p[4], head = [...le(s), q];
-      if (q > 3 || s < 0x600000 || s >= END) return [1, head];
+      const many = d.long && q > 0x80 && q <= 0x83 ? q - 0x80 : 0;
+      if ((q > 3 && !many) || s < 0x600000 || s + (many || 1) > END) return [1, head];
       if (d.busy > 0) { d.busy--; return [4, head]; }
+      if (many) return [0, [...head, ...Array.from({ length: many }, (_, j) => [...d.sec(s + j)]).flat()]];
       return [0, [...head, ...d.sec(s).subarray(128 * q, 128 * q + 128)]];
     }
     if (cmd === 14) return pool(p);
@@ -108,6 +110,16 @@ try {
   check("READ: below 0x600000 refused", await S.readSector(d.link, 0x5FFFFF).then(() => false, () => true));
   d.busy = 2;
   check("READ: busy (status 4) asked again", same(await S.readSector(d.link, 0x600010), s0));
+
+  // whole sectors, and quarters on a firmware without them
+  const long = rand(512 * 20, 9), counts = [];
+  for (const on of [true, false]) {
+    const f = fakeDN2();
+    f.long = on; f.place(0x600020, long); f.busy = 1;
+    check(`20 sectors ${on ? "three a reply" : "by quarters, whole ones refused once"}: their bytes`, same(await S.readSectors(f.link, 0x600020, 20), long));
+    counts.push(f.calls);
+  }
+  check("a tenth of the questions", counts[0] === 8 && counts[1] === 82, String(counts));
 
   // project 7's list: header, sums, the directory page (sectors 2..9), as POOL LIST names it
   const frames = [rand(1000, 3), rand(3000, 4)];

@@ -147,19 +147,39 @@ void mt112_boot(void)
     mt112_state = 2;
 }
 
+#ifdef MT_WIDE_RUNS                             /* (mtdata.h) a firmware with lamps: the stamps name its wide machines too */
+#define KSEC_ROOM (96u + 12u + 4u * MT_WUSES_MAX)
+static u32 ksec_wide(u8 *ksec, u32 klen, const struct mt_self *me)
+{
+    extern void mt112_wuses(struct mt_wuses *u);
+    struct mt_wuses w;
+    u8 v[8u + 4u * MT_WUSES_MAX];
+    int n;
+
+    mt112_wuses(&w);
+    if (!klen || (!w.n && !w.more))
+        return klen;
+    n = mt_tlv_put(ksec, klen, MT_K_WUSES, v, mt_wuses_bytes(&w, me->id, v), KSEC_ROOM);
+    return n < 0 ? klen : (u32)n;
+}
+#else
+#define KSEC_ROOM 96u
+#define ksec_wide(ksec, klen, me) (klen)
+#endif
+
 /* the kernel's section of the live project, and its working stamp written when it changed (the UI task) */
 static void ws_refresh(void)
 {
     struct mt_self me;
     struct mt_uses u;
-    u8 ksec[96];
+    u8 ksec[KSEC_ROOM];
     int next = NEXT_BANK;
     u32 klen, bank, crc;
 
     if (mt112_armed || next < 0 || next > 1 || !drive_ok() || mt112_self(&me))
         return;
     mt112_uses(&u);
-    klen = mt_ksec_build(ksec, sizeof ksec, me.id, &u);
+    klen = ksec_wide(ksec, mt_ksec_build(ksec, sizeof ksec, me.id, &u), &me);
     bank = next ? MT_WS_BANK_B : MT_WS_BANK_A;
     if (!klen || mt_ws_claim(dma, bank, ksec, klen, ws_keep))
         return;
@@ -179,13 +199,13 @@ void mt112_slot_written(u32 slot, u32 ok)
 {
     struct mt_self me;
     struct mt_uses u;
-    u8 ksec[96];
+    u8 ksec[KSEC_ROOM];
     u32 klen;
 
     if (!(ok & 0xFFu) || slot > 128u || !drive_ok() || mt112_self(&me))
         return;
     mt112_uses(&u);
-    klen = mt_ksec_build(ksec, sizeof ksec, me.id, &u);
+    klen = ksec_wide(ksec, mt_ksec_build(ksec, sizeof ksec, me.id, &u), &me);
     if (klen && !mt_slot_stamp(&io, slot, dma, ksec, klen))
         mt112_slot_writes++;
     else

@@ -126,6 +126,17 @@ void mt_sid_feed_le(struct mt_l3 *s, const mt_u8 *p, mt_u32 n, mt_u32 *carry);
 #define MT_IDS_LIB    16384u
 #define MT_IDS_POOL   512u
 #define MT_IDS_PASS   4096u
+/* THE SWEEPS, IN SLICES (2026-12-22, Wishes' CPU study cfcpu2, the User's yes): a poll looks at a slice of the pool's
+ * slots and of the library's entries, not all of them, sized by the audio frames since the last poll so that a whole
+ * pool sweep takes at most MT_IDS_POOL_TICKS (0.5 s) and a whole library sweep MT_IDS_LIB_TICKS (4 s) at any poll
+ * rate, never fewer than the _MIN a poll, never more than before (all the pool, 512 entries). The same identities and
+ * sidecars, found as many frames later at most. The library's sweep runs only once a whole pool sweep found every
+ * slot known (p_complete): the pool's slots first, as before. */
+#define MT_IDS_POOL_TICKS 750u
+#define MT_IDS_LIB_TICKS  6000u
+#define MT_IDS_POOL_MIN   64u
+#define MT_IDS_LIB_MIN    64u
+#define MT_IDS_LIB_MAX    512u
 
 struct mt_ids_host {
     const struct mt_io *io;     /* sectors: read (any), write (the guest lets DN2H's and the MTSP places through) */
@@ -169,6 +180,7 @@ struct mt_ids {
     int uin_state, uin_at, uin_found, uin_unknown;     /* USED IN: 0 none, 1 searching, 2 done, 3 no identity yet */
     mt_u32 uin_used[4], uin_hash, uin_size;
     mt_u32 refs[MT_IDS_POOL / 32];
+    mt_u32 scan_at;                                     /* (2026-12-22) the ticks at the last poll's slices */
 };
 
 /* the block: the state, then the buffers, then the arrays */

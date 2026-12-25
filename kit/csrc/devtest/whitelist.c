@@ -11,11 +11,9 @@ const struct dt_switch dt_switches[DT_SW_N] = {
     [DT_SW_HOLD]    = {"HOLD",    0, 1, 1},     /* DRONE's HOLD latch: off = every HOLD track plays as HOLD OFF */
     [DT_SW_LABELS]  = {"LABELS",  0, 1, 1},     /* the load labels: off = no events (forced ones still show) */
     [DT_SW_ARMTIME] = {"ARMTIME", 30, 1800, 300},   /* injection auto-disarms this many seconds after the last command */
-    [DT_SW_OBCACHE] = {"OBCACHE", 0, 1, 0},     /* Overbridge's builder: the receive half through the cache (csrc/obfast) */
 };
-_Static_assert(DT_SW_OBCACHE == 3, "csrc/obfast/hooks.S reads OBCACHE at dt_sw + 12");
 /* the words themselves, at their defaults (the same as .def above: test_devtest checks it) */
-volatile u32 dt_sw[DT_SW_N] __attribute__((section(".data"))) = {1, 1, 300, 0};
+volatile u32 dt_sw[DT_SW_N] __attribute__((section(".data"))) = {1, 1, 300};
 
 /* PEEK reads (at most 128 bytes a request) only inside these: the DDR the firmware runs in (code, data,
  * BSS: the screen buffers, the panel state, our RAM) and the SRAM's first 64 KB (the frame, the

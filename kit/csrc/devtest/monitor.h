@@ -13,6 +13,12 @@
 #define MBX_ON 1u                               /* the DSP peek (mbx.asm, the sample link's MBX_MAGIC packet): 0: this build has none */
 #endif
 #define MBX_WORDS 7u
+/* 2026-12-12 (stage 2 M6 on the DN2: the DSP peek answered status 5 every time): wr_ld's page (dnfw.waverider.loader, OUT_TAG
+ * seqs, bit 15 set) rides the same MBX_MAGIC packet every 4th DSP block (~2.7 ms at 1,500 blocks a second) and replaced the
+ * peek's answer long before the host's READ came. The answer is now held until READ takes it, a new REQUEST, or MBX_HOLD
+ * other packets (~2 s of pages) went by; the peek's seqs stay below 0x8000, so a page is never taken for an answer. */
+#define MBX_HOLD 750u
+#define MBX_SEQ_MASK 0x7FFFu
 
 
 #define FRAMES (*(volatile u32 *)0x4058F8D4u)
@@ -109,6 +115,7 @@ struct mon {
     u8 dtab[DUMP_FIELDS * ENTRY];
     u8 dval[DUMP_VALS];
     u8 dbuf[12 + DUMP_FIELDS * ENTRY + DUMP_VALS];
+    u32 rep_hold;                               /* (last: the fields above keep their offsets) the packets the answer may still hold off */
 };
 _Static_assert(sizeof(struct mon) <= MON_BYTES - SCRATCH_BYTES, "the monitor's state fits its RAM below the scratch");
 #define M ((struct mon *)(PROF_RAM + MON_AT))

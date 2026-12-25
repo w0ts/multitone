@@ -135,6 +135,14 @@ int mt_wuses_put(mt_u8 *rec, mt_u32 len, mt_u32 *version, mt_u32 max, const mt_u
  * and its installed lamps') */
 int mt_wide_compatible(const struct mt_self *s, const mt_u8 *ksec, mt_u32 klen, mt_u8 *last_out,
                        int (*runs)(mt_u32 owner, mt_u32 machine));
+/* the checks of boot.c and slotchk.c: a firmware with lamps names its RUNS (MT_WIDE_RUNS, a compiler define) and builds
+ * wtype.c; one without (stage 1's stock 1.12) has the narrow check, as before */
+#ifdef MT_WIDE_RUNS
+int MT_WIDE_RUNS(mt_u32 owner, mt_u32 machine);
+#define MT_COMPATIBLE(s, ksec, klen, last) mt_wide_compatible(s, ksec, klen, last, MT_WIDE_RUNS)
+#else
+#define MT_COMPATIBLE(s, ksec, klen, last) mt_compatible(s, ksec, klen, last)
+#endif
 
 /* -- the +Drive stamps, format MTWS (spec/envelope.md 6) ------------------------------------------------------- */
 

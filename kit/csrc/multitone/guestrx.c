@@ -1195,10 +1195,14 @@ int mt_rx(const u8 *msg, u32 len, u32 source)
 }
 
 /* RESTART's second half, from the UI loop every pass (Wishes: page.c; stage 1: mt1_poll): 200 ms after the request,
- * unless something now holds the receiver (an erase, a FORGET, an install opened since), our soft reset as stage 1's
- * reset_with: the panel link quiet (guest.h: returns with interrupts masked), the kernel's mark and the bootstrap's
- * reboot marker word cleared, RCR SOFTRST. The same reset stage 1 makes before every chain, so the DN2 boots as at
- * power-on (the card keeps its power). */
+ * our soft reset as stage 1's reset_with: the panel link quiet (guest.h: returns with interrupts masked), the kernel's
+ * mark and the bootstrap's reboot marker word cleared, RCR SOFTRST. The same reset stage 1 makes before every chain,
+ * so the DN2 boots as at power-on (the card keeps its power). An install opened since the request cancels it (a
+ * request is taken only with none open; the host asks again). A pass that finds the receiver at work (rx_busy: a 7D 03
+ * request in the MIDI task, an INFO inside its +Drive read) or held (an erase, a FORGET) keeps it, and a later pass
+ * resets (Wishes 2.0.1, stage 1 1.2.2: such a pass dropped it, silently, and the installer asked for the DN2 off and
+ * on). Written for stage 1's kernel (8 bytes free in 1.2.1): the one exit as before, and the request's word set to
+ * rx_on - 1 there: 0 (cancelled) with an install open (rx_on is 0 or 1), all ones (nonzero: kept) without. */
 void mt_rx_poll(void)
 {
     if (lk_state)
@@ -1206,7 +1210,7 @@ void mt_rx_poll(void)
     if (!rx_restart || RX_DTCN0 - rx_restart_at < RX_RESTART_WAIT)
         return;
     if (rx_busy || rx_on || RX_HELD()) {
-        rx_restart = 0;                                        /* dropped: the host sees no restart and asks again */
+        rx_restart = rx_on - 1u;                               /* opened since: 0, cancelled; else kept (nonzero) */
         return;
     }
     mt1_panel_quiet();

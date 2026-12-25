@@ -42,7 +42,7 @@ int mt_slot_verdict(const struct mt_self *me, const mt_u8 *head, const mt_u8 *st
         ksec = none;                            /* unstamped: as stock 1.12's own project (mt_compatible) */
         klen = 0;
     }
-    return mt_compatible(me, ksec, klen, last_out);
+    return MT_COMPATIBLE(me, ksec, klen, last_out);
 }
 
 static mt_u32 put_text(char *o, mt_u32 at, mt_u32 room, const char *s)

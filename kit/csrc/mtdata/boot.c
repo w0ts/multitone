@@ -117,7 +117,7 @@ int mt_boot_check(const struct mt_self *me, const struct mt_io *io, mt_u8 *buf, 
         ksec = 0;
         klen = 0;
     }
-    return mt_compatible(me, ksec, klen, last_out);
+    return MT_COMPATIBLE(me, ksec, klen, last_out);
 }
 
 /* the stamp of BANK in the stamp sector SEC (either half) into KEEP (MT_WS_HALF bytes) -> 1; none: KEEP zeros, 0 */

@@ -370,14 +370,21 @@ NOJT void mon_poll(void)
  * as ampsw.asm reads its word): word 0 = seq << 16 | kind << 8 | words, word 1 = the address (kind 1: relative to the DSP's stack
  * pointer I7). The DSP (mbx.asm, once a block) puts the seq and the words in a buffer and the sample link's next idle packet
  * carries them (an MBX_MAGIC packet; smp_tdm hands it to mbx_in below). READ: status 5 until the answer's seq is the request's,
- * then the seq and the 7 words. */
+ * then the seq and the 7 words. The answer stays until READ takes it (MBX_HOLD, monitor.h: wr_ld's page shares the packet). */
 /* link.c's smp_tdm: an MBX_MAGIC packet's units (the seq, then 7 words as low and high halves): the DSP's answer to the last request */
 void mbx_in(const u16 *u)
 {
     if (M->magic != MON_MAGIC)
         return;
+    if (M->rep_hold > MBX_HOLD)                  /* (a word the struct did not have before this build: not ours) */
+        M->rep_hold = 0;
+    if (M->rep_hold && M->dsp_seq && M->rep_seq == M->dsp_seq && u[0] != M->rep_seq) {
+        M->rep_hold--;                           /* the answer waits for READ: another packet (wr_ld's page) is dropped */
+        return;
+    }
     for (u32 k = 0; k < MBX_WORDS; k++)
         M->rep[k] = (u32)u[1 + 2 * k] | (u32)u[2 + 2 * k] << 16;
+    M->rep_hold = M->dsp_seq && u[0] == M->dsp_seq ? MBX_HOLD : 0u;
     M->rep_seq = u[0];                           /* last: the seq says the words are whole */
 }
 
@@ -393,9 +400,10 @@ static u32 do_dsp(const u8 *rq, u32 n, u8 *rp, u32 r, u8 *st)
             *st = ST_ARGS;
             return r;
         }
-        M->dsp_seq = (M->dsp_seq + 1u) & 0xFFFFu;
+        M->dsp_seq = (M->dsp_seq + 1u) & MBX_SEQ_MASK;   /* below 0x8000: never a page's seq (OUT_TAG) */
         if (!M->dsp_seq)
             M->dsp_seq = 1;
+        M->rep_hold = 0;
         M->rep_seq = 0;                          /* the old answer is not this one's */
         M->mbx_req[1] = get32(rq + 6);
         M->mbx_req[0] = M->dsp_seq << 16 | (u32)rq[5] << 8 | rq[10];
@@ -411,6 +419,7 @@ static u32 do_dsp(const u8 *rq, u32 n, u8 *rp, u32 r, u8 *st)
         for (u32 k = 0; k < MBX_WORDS; k++) {
             put32(rp + r, M->rep[k]); r += 4;
         }
+        M->rep_hold = 0;                         /* taken: the next page may replace it */
     }
     return r;
 }

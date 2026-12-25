@@ -16,10 +16,10 @@ if (!base || !chrome) { console.log(JSON.stringify({ skip: base ? "no Chrome" : 
 // localStorage "fake.fast": {old: no USB TRANSFER, granted: the device chosen before, bad: blocks damaged on the way, busy: a reason}
 const FAKE = `(() => {
   const cfg = JSON.parse(localStorage.getItem("fake.fast") || "{}");
-  const d = window.__dn2 = (${LINK})(1), x = window.__x = { mode: 5, cut: 0, switches: [], refused: [], blocks: 0, asked: 0, held: false, bad: cfg.bad || 0, stops: 0 };
+  const d = window.__dn2 = (${LINK})(1), x = window.__x = { mode: 5, cut: 0, switches: [], refused: [], blocks: 0, asked: 0, held: false, bad: cfg.bad || 0, stops: 0, busy: cfg.busy || 0 };
   let flagged = -1e9, moving = false, run = null, halted = false;
   const be32 = (v) => [v >>> 24 & 255, v >>> 16 & 255, v >>> 8 & 255, v & 255];
-  const state = (reason) => [1, 0, reason, 0, 0, 200, x.mode, 0, 5, 2, 0, 0, 0, 0, ...be32(cfg.old ? 100 : 262244)];
+  const state = (reason) => [1, 0, reason, 0, 0, 200, x.mode, 0, 5, 2, x.busy, 0, 0, 0, ...be32(cfg.old ? 100 : 262244)];
   const ports = {}, ls = new Set();
   const access = { inputs: new Map(), outputs: new Map(), sysexEnabled: true, onstatechange: null,
     addEventListener(t, f) { if (t === "statechange") ls.add(f); }, removeEventListener(t, f) { ls.delete(f); } };
@@ -36,7 +36,7 @@ const FAKE = `(() => {
     if (cmd === 87) {
       d.asked.push(87);
       if (p[0] === 0) return [0, state(0)];
-      const why = cfg.busy || (performance.now() - flagged < 2000 ? 8 : 0);
+      const why = x.busy || (performance.now() - flagged < 2000 ? 8 : 0);
       if (why) { x.refused.push(why); return [4, state(why)]; }
       if (d.w) { x.refused.push(5); return [4, state(5)]; }
       if (p[0] === 1) x.lease = p[3] << 8 | p[4];
@@ -159,6 +159,23 @@ try {
     line = await end(60000); s = await x();
     check(`${name}: sent by MIDI, the reason said`, (await b.evaluate(SAME)) && want.test(line) && s.switches.length === 0, line);
   }
+  // USB audio in use: said before anything is sent, asked before a long send by MIDI, gone once the audio stops
+  const NOTE = "(() => { const n = document.querySelector('#p-samples [data-notice=usb-audio]'); return !!n && n.offsetHeight > 0 && n.textContent; })()";
+  const STATUS = "[...document.querySelectorAll('#p-samples .note')].map((n) => n.textContent).find((t) => /Nothing sent/.test(t)) || ''";
+  await start({ busy: 9, granted: true }, 2200000);
+  const asked = await b.waitFor("document.getElementById('mgrDlg').open && document.getElementById('mgrDlgBody').innerText", 8000);
+  check("a long send with USB audio in use: asked first, with the reason and the time", /streaming audio over USB/.test(asked) && /Overbridge/.test(asked) && /about 1 minutes?\b/.test(asked), asked);
+  await b.click("#mgrDlg button[value=no]");
+  line = await b.waitFor(`${STATUS}`, 5000); s = await x();
+  check("Cancel there: nothing sent, no switch", /^Nothing sent: /.test(line) && s.writes === 0 && s.entries === 0 && s.switches.length === 0, line);
+  const note = await b.waitFor(NOTE, 5000);
+  check("the notice says what to stop", /USB audio is in use/.test(note) && /Overbridge/.test(note) && /sound output/.test(note), note);
+  await b.evaluate("window.__x.busy = 0");
+  check("the audio stopped: the notice goes by itself", await b.waitFor(`!${NOTE}`, 8000));
+  await b.evaluate(DROP(BIG));
+  line = await end(); s = await x();
+  check("... and the next send is fast", /by fast transfer/.test(line) && String(s.switches) === "18,5", line);
+
   await start({}, 600000);
   await answer(false);
   line = await end(60000); s = await x();

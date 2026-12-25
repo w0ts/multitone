@@ -11,7 +11,7 @@ import { el, statusLine, bytesText, errorText, multiSelect, ask, linkTransfer } 
 import { localPane } from "./localdir.js";
 import { twoPanes } from "./twopanes.js";
 import { readAll as readSidecars, usedInByName } from "./sidecar.js";
-import { openFast, FAST_FROM } from "./fastlink.js";
+import { openFast, audioInUse, FAST_FROM, FREE_AUDIO } from "./fastlink.js";
 
 const AUDIO = [".wav", ".wave", ".aif", ".aiff", ".aifc", ".flac", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".caf"];
 const DRAG = { local: "application/x-multitone-sample", device: "application/x-multitone-libentry" };
@@ -72,6 +72,10 @@ export async function readLibrary(link, progress = () => {}) {
   }
   return whole(rows, folders, parents);
 }
+
+/** a send this big asks before it goes by MIDI (about a minute there), and MIDI's measured speed */
+const ASK_FROM = 8 << 20, MIDI_RATE = 134_000;
+const timeText = (s) => { const m = Math.max(1, Math.round(s / 60)); return m >= 90 ? `${(s / 3600).toFixed(1)} hours` : `${m} minute${m > 1 ? "s" : ""}`; };
 
 export function mountSamples(panel, ctx) {
   const st = statusLine();
@@ -228,6 +232,7 @@ export function mountSamples(panel, ctx) {
       st.set(`${lib.rows.length} of ${lib.cap.toLocaleString()} samples in ${lib.folders.filter(Boolean).length} folders${free}.`, "ok");
     }, { pause: false }).catch((e) => st.set(errorText(e), "bad")).finally(() => ctx.progress(null));
     render(); panes?.sync();
+    checkAudio();
   }
 
   const right = el("div", { class: "pane device" },
@@ -246,6 +251,20 @@ export function mountSamples(panel, ctx) {
     const s = ctx.link()?.stereo || { takes: false, on: false, why: "connect first" };
     stereoIn.checked = s.on; stereoIn.disabled = !s.takes || sending;
     stereoWhy.textContent = s.why ? `(${s.why})` : "";
+  }
+  // the DN2's USB audio in use: fast transfer cannot start, said before anything is sent (the User, 2026-12-25). Asked when
+  // the library is read and when the tab is shown again, then every 3 s only while the notice is up
+  const audioNote = el("p", { class: "msg warn", role: "status", "data-notice": "usb-audio", hidden: true },
+    `The DN2's USB audio is in use, so samples would go by MIDI, about 40 times slower. For fast transfer: ${FREE_AUDIO}.`);
+  let asking = false, askedAt = 0, unsure = false;
+  async function checkAudio() {
+    const link = ctx.link();
+    if (asking || sending || !link?.dev) return;
+    asking = true;
+    const used = await audioInUse(link);
+    asking = false; askedAt = performance.now();
+    unsure = used === null;
+    if (!sending && !unsure) audioNote.hidden = !used;
   }
   const stopBtn = el("button", { class: "quiet", hidden: true, onclick: () => { stopWanted = true; stopBtn.disabled = true; } }, "Stop");
   async function readAudio(buf) {
@@ -305,6 +324,17 @@ export function mountSamples(panel, ctx) {
       fast = (await ctx.job("Turning on fast transfer", () => openFast(ctx), { pause: false })) || null;
     }
     const raw = fast?.send ? fast : null;
+    // a long send by MIDI that the User can still avoid: asked first, not found out hours later (2026-12-25)
+    const bytes = jobs.reduce((a, j) => a + (j.size || 0), 0);
+    if (fast?.audio) audioNote.hidden = false;
+    if (!raw && fast?.fix && bytes >= ASK_FROM && !(await ask([`Fast transfer cannot start: ${fast.why}.`,
+      ...(fast.audio ? [`To use it: Cancel, ${FREE_AUDIO}, then send again.`] : []),
+      `Send by MIDI instead? ${bytesText(bytes)} takes about ${timeText(bytes / MIDI_RATE)}.`]))) {
+      sending = false; stopBtn.hidden = true; panes?.sync();
+      st.set(`Nothing sent: ${fast.why}.`, "warn");
+      return;
+    }
+    const slow = fast?.why ? ` · by MIDI: ${fast.why}` : "";
     const byMidi = async (data, step) => {
       for (let o = 0; o < data.length; o += 512) {
         await call(LIB.WRITE, [...D.le32(o), ...data.subarray(o, Math.min(o + 512, data.length))], 5000, 1);
@@ -319,7 +349,7 @@ export function mountSamples(panel, ctx) {
           if (stopWanted) break;
           const parts = j.rel.split("/"), file = parts.pop();
           const long = file.replace(/\.[^.]*$/, "").slice(0, LONG_MAX);
-          st.set(`Sending ${n + 1} of ${total}: ${j.rel}`);
+          st.set(`Sending ${n + 1} of ${total}: ${j.rel}${slow}`);
           ctx.progress(n, total);
           try {
             const w = await readAudio(await j.bytes());
@@ -330,7 +360,7 @@ export function mountSamples(panel, ctx) {
             if (f === 0xFF) throw new Error("the folder was refused");
             const snd = keep && w.L ? { frames: w.frames, L: w.L, R: w.R } : { frames: w.frames };
             const data = D.libSample(snd);
-            const step = (o) => { st.set(`Sending ${n + 1} of ${total}: ${j.rel} (${Math.floor(100 * o / data.length)} %)`); ctx.progress(n + o / data.length, total); };
+            const step = (o) => { st.set(`Sending ${n + 1} of ${total}: ${j.rel} (${Math.floor(100 * o / data.length)} %)${slow}`); ctx.progress(n + o / data.length, total); };
             const t0 = performance.now();
             for (let left = raw ? 2 : 1; left; left--) {     // a raw send that broke off is tried once more, from its BEGIN
               await call(LIB.BEGIN, D.libBegin(w.frames.length, f, w.rate, long, D.fmtOf(snd)), 10000);
@@ -396,13 +426,16 @@ export function mountSamples(panel, ctx) {
   });
   render();
   panes.node.classList.add("half");                   // the computer | the DN2, half each (the User, 2026-11-27)
-  panel.append(el("section", {}, el("div", { class: "row" }, el("label", { class: "check keep-stereo" }, stereoIn, " Keep stereo ", stereoWhy), st.node, stopBtn), panes.node));   // (the sub-tab names it)
+  panel.append(el("section", {}, el("div", { class: "row" }, el("label", { class: "check keep-stereo" }, stereoIn, " Keep stereo ", stereoWhy), st.node, stopBtn), audioNote, panes.node));   // (the sub-tab names it)
   // the sample link connects by itself when the DN2 does (the page's connection): read the library once it is up,
   // forget it when the link goes (a JS check a second, no traffic on the port)
-  let wasUp = false;
+  let wasUp = false, wasShown = false;
   setInterval(() => {
     const up = !!ctx.link()?.dev, shown = !panel.closest("[hidden]");
     if (shown) syncStereo();
+    if (shown && up && lib && (!wasShown || ((unsure || !audioNote.hidden) && performance.now() - askedAt > 3000))) checkAudio();
+    if (!up) audioNote.hidden = true;
+    wasShown = shown && !!lib;
     if (up && !wasUp && shown) { wasUp = true; read(); }
     else if (!up) { wasUp = false; if (lib) { lib = null; panes?.sync(); } if (shown) render(); }   // the line follows the link
   }, 1000);

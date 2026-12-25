@@ -5,7 +5,8 @@
 // END are the sample link's own. Any "no" (another firmware, no WebUSB, the DN2 busy) gives the reason, and the caller
 // sends by MIDI as before.
 //
-//   const fast = await openFast(ctx)            {send, close} or {why}; not inside a job that holds the engine (the DN2
+//   const fast = await openFast(ctx)            {send, close} or {why, fix}; fix: the User can do
+//                                               something about it; not inside a job that holds the engine (the DN2
 //                                               refuses a switch while a transfer with the pause bit goes on)
 //   await fast.send(bytes, {progress, stopped}) between BEGIN and END
 //   await fast.close()                          always: the DN2 back in the mode USB CONFIG holds
@@ -23,6 +24,18 @@ const le32 = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 25
 const ERRORS = ["", "a bad block header", "a block out of order", "a short block", "a block arrived damaged", "the +Drive refused the write", "no USB descriptor left", "the transfer was ended"];
 const BUSY = { 4: "the DN2 is on a slow USB port", 5: "another sample transfer is open", 6: "a firmware is being installed", 7: "an Elektron transfer is running",
   8: "a transfer is running", 9: "the DN2 is streaming audio over USB", 10: "a program is using the DN2's USB audio", 11: "the DN2's USB is busy", 17: "mod data is being erased" };
+const AUDIO = new Set([9, 10]);                              // the computer streams the DN2's USB audio: a switch would cut it
+/** what to do about it (the User, 2026-12-25: "a notice on the page that says we need to stop overbridge and usb audio") */
+export const FREE_AUDIO = "choose another sound output on the computer, and close Overbridge and any program that uses the DN2's audio";
+/** the DN2 offers fast transfer, but its USB audio is in use now: true; null: not known this
+ *  moment (a transfer just ended, the DN2 says that first). Only asks: nothing is switched */
+export async function audioInUse(link) {
+  try {
+    const now = modeState((await link.call(USB_MODE, [0], 1500, 1)).payload);
+    if (!((now.offered >>> TRANSFER) & 1)) return false;
+    return PASSING.has(now.busy) ? null : AUDIO.has(now.busy);
+  } catch (_) { return false; }                              // (no such command: no fast transfer to speak of)
+}
 const PASSING = new Set([7, 8, 11, 12]);                     // over by themselves within seconds
 
 /** a block's 32-byte header: 'WX01', its number, place, length and two sums over its big-endian words */
@@ -49,7 +62,7 @@ async function openDevice() {
   let usb = null;
   for (const end = performance.now() + 1500; !(usb = await mine()) && performance.now() < end;) await sleep(100);
   if (!usb) {                                                // the first time in this browser: it wants a click and a choice
-    if (!(await ask(["Fast transfer: the browser now asks for the Digitone II.", "Choose it in the list. This is asked once; Cancel sends by MIDI, which is much slower."]))) throw new Error("not allowed in the browser");
+    if (!(await ask(["Fast transfer: the browser now asks for the Digitone II.", "Choose it in the list. This is asked once; Cancel sends by MIDI, which is much slower."]))) throw Object.assign(new Error("not allowed in the browser"), { declined: true });
     usb = await navigator.usb.requestDevice({ filters: [DEVICE] }).catch((e) => { throw new Error(e.name === "NotFoundError" ? "the DN2 was not chosen" : errorText(e)); });
   }
   await usb.open();
@@ -76,7 +89,7 @@ export async function openFast(ctx) {
       for (const end = performance.now() + patience; ;) {
         try { await command(args); break; } catch (e) {
           const why = e.payload?.length >= 18 ? modeState(e.payload).reason : 0;
-          if (!PASSING.has(why) || performance.now() > end) throw new Error(BUSY[why] || errorText(e));
+          if (!PASSING.has(why) || performance.now() > end) throw Object.assign(new Error(BUSY[why] || errorText(e)), { audio: AUDIO.has(why) });
           await sleep(500);
         }
       }
@@ -98,7 +111,7 @@ export async function openFast(ctx) {
     usb = await openDevice();
   } catch (e) {
     await close().catch(() => {});                           // (its lease ends the mode if this fails too)
-    return { why: errorText(e) };
+    return { why: errorText(e), fix: !e?.declined, audio: !!e?.audio };
   }
 
   const status = async () => {

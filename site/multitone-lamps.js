@@ -199,8 +199,8 @@
    *  OPTS.other: the lamps are for another Wishes than the one running (a slot's, for its next power-on): the running
    *  one's lamp ABI need not fit them.
    *  -> {error, text} when it cannot start; else
-   *  {drop: the release's own lamps already in (its ids, its ABI; every one: ours are always sent again, the record has
-   *   no CRC to tell them the same),
+   *  {drop: the release's own lamps already in (its ids, of its ABI or keyed; every one: ours are always sent again, the
+   *   record has no CRC to tell them the same),
    *   dead: other lamps built for another base (keyed lamps, refused at power-on): the user is asked, one by one,
    *   others: every other lamp, those of another Wishes' lamp ABI included: kept, asked only when the library has no room,
    *   send: the release's lamps, need: entries to free among dead and others before sending (0: room enough)} */
@@ -215,9 +215,9 @@
     if (release.lamps.length > LIB_LAMPS_MAX)
       return { error: "count", text: `${release.lamps.length} lamps: the library holds ${LIB_LAMPS_MAX}` };
     const ids = new Set(release.lamps.map((l) => l.id));
-    // ours: the same id and the same ABI (a keyed release: the same id, keyed); the same id of another ABI is another
-    // Wishes' lamp and stays (2.0's WISHES SYNTH beside 2.1's)
-    const ours = (r) => ids.has(r.id) && (release.abi ? r.abi === release.abi : !r.abi);
+    // ours: the same id and the same ABI, or the same id keyed (a test build's before 2.0: no ABI Wishes loads it); the
+    // same id of another ABI is another Wishes' lamp and stays (2.0's WISHES SYNTH beside 2.1's)
+    const ours = (r) => ids.has(r.id) && (release.abi ? r.abi === release.abi || !r.abi : !r.abi);
     const drop = recs.filter(ours);
     const dead = recs.filter((r) => !ours(r) && r.state === 5);    // built for another base
     const others = recs.filter((r) => !ours(r) && r.state !== 5);

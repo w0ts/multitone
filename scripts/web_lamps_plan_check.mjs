@@ -231,17 +231,18 @@ async function abiChecks() {
     // 2.1 (lamp ABI 1.1) running, 2.0's lamps (1.0) in the library: installing 2.1's replaces only 2.1's own
     const lamps = [rec({ k: 3, id: "wishes", state: 10, abi: "1.0", order: 0 }), rec({ k: 4, id: "md", state: 10, abi: "1.0", order: 1 }),
       rec({ k: 5, id: "wishes", abi: "1.1", order: 2 }), rec({ k: 6, id: "old", state: 5, key: OLD, order: 3 }),
-      rec({ k: 7, id: "terra", state: 10, abi: "1.4", order: 4 })];
+      rec({ k: 7, id: "terra", state: 10, abi: "1.4", order: 4 }), rec({ k: 8, id: "md", state: 5, key: OLD, order: 5 })];
     const { link, st } = device(lamps, { abi: "1.1" });
     const { sum, recs } = await M.readStatus(link);
     const rel11 = { abi: "1.1", lamps: release.lamps };
     const p = M.plan(sum, recs, rel11);
-    check("plan: the same id of another lamp ABI is another Wishes' lamp: kept, not replaced", p.drop.map((r) => r.k).join() === "5"
+    check("plan: the same id of another lamp ABI is another Wishes' lamp: kept, not replaced; the same id keyed (before 2.0) replaced",
+      p.drop.map((r) => r.k).join() === "5,8"
       && p.others.map((r) => r.k).join() === "3,4,7" && p.dead.map((r) => r.k).join() === "6", JSON.stringify(p));
     const asked = [];
     const out = await M.apply(link, p, files, { ask: async (t) => { asked.push(t); return false; } });
     check("apply: lamps of another lamp ABI never asked about; a keyed lamp of another base asked; only ours deleted",
-      asked.length === 1 && /OLD/.test(asked[0]) && st.deleted.join() === "5", asked.join("|") + " / " + st.deleted.join());
+      asked.length === 1 && /OLD/.test(asked[0]) && st.deleted.join() === "5,8", asked.join("|") + " / " + st.deleted.join());
     const o = st.orders;
     check("LAMP ORDER: ours first, the other Wishes' and the user's after in their order",
       o[out.sent[0].k] === 0 && o[out.sent[1].k] === 1 && o[3] === 2 && o[4] === 3 && o[6] === 4 && o[7] === 5, JSON.stringify(o));

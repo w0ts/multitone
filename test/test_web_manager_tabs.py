@@ -73,13 +73,17 @@ def test_load_in_current_track_preview(site):
 def test_the_lamps_tab_shows_only_with_lamps_status(site):
     """the Lamps tab (site/parts/lamps.html) against a fake sample link: hidden without LAMPS STATUS (84) and shown with it;
     the summary, each lamp's state and why, install (BEGIN / WRITE / END with the lamp format), files refused before
-    sending, LAMP ORDER, DELETE after the confirm, and hidden again when the link goes"""
+    sending, LAMP ORDER, DELETE after the confirm, and hidden again when the link goes; the lamps grouped by lamp ABI with
+    their Wishes versions, and "Add this release's lamps…" for the selected slot's Wishes"""
     url, _ = site
     rep = run_check("web_lamps_check.mjs", url)
     names = {c["name"] for c in rep["checks"]}
     assert "no LAMPS STATUS (command 84 unknown): the Lamps tab stays hidden" in names
     assert "LAMPS STATUS answers: the Lamps tab shows" in names
     assert "WRITE: every byte, in 512-byte pieces; END: the bytes' Adler-32" in names
+    # several Wishes versions (the User, 2026-12-25): grouped by lamp ABI, another ABI's lamp never an error, the button
+    assert "2.0's lamp: for another Wishes, shown neutrally, never as an error" in names
+    assert "only the release's own copy (same id, same lamp ABI) deleted: 931, not 2.0's 930" in names
 
 
 def test_tabs_switch_while_dnx_never_answers(site):

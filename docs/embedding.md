@@ -75,6 +75,22 @@ the right end. The tabs switch in this plain script, before and without `manager
 
 One manager per page (ids `writeSw`, `mgrState`, `mgrDlg`, `mgrPop`, `mtPanel`, `p-<tab>`).
 
+**Lamps of several Wishes versions** (the User, 2026-12-25). The Lamps tab lists the lamps by the lamp ABI they need,
+each group named by the Wishes versions of that ABI ("For Wishes 2.0.0, 2.0.1 · lamp ABI 1.0"), the selected slot's
+group first and marked. A lamp of another ABI ("for another Wishes", LAMPS STATUS state 10) is normal: another slot's
+Wishes loads it; it is never shown as an error. The host page may give its releases:
+
+    window.WishesLampReleases = {
+      rows: () => Promise<[{ release, mod_version, lamp_abi, lamps }]>,   // newest first (Wishes' wishes.json)
+      fetch: (row) => Promise<{ files, abi, lamps }>,                    // each file checked (Wishes' fetchLamps)
+    };
+
+With it the tab names each ABI's Wishes versions and shows **Add this release's lamps…**: the lamps of the Wishes in
+the selected slot (Multitone's INFO pick and its identity, `createManager().picked()`), else of the Wishes running.
+They replace only their own older copies (the same id and the same lamp ABI); lamps for other Wishes versions stay.
+A slot whose Wishes is not a listed release, or has no lamps, or a file of another ABI than its release's, is refused
+with a plain line. Without the hook: no such button, the groups named by their ABI only.
+
 **Projects**: each project has **Download** (the `.dn2prj`) and **Download with samples** (a `.wishesprj.zip`: the
 `.dn2prj` and `wishes/`: `list.bin`, `pool.json`, a WAV a sample), read back over Wishes' sample link 8 (HELLO protocol
 ≥ 8: dn2-wishes main since 2026-11-25, in no released build yet; off with a short tooltip otherwise). Uploading a

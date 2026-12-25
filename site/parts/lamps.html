@@ -5,14 +5,25 @@
      is the same client on the command line). It uses the Samples part's link (window.WishesLink) and never opens a port.
      The tab shows only while the running firmware answers LAMPS STATUS (multitone-manager.js). Its parsers (DN2Lamps) are
      the shared component multitone-lamps.js, which the page template loads before this part (dn2-wishes' builder page
-     installs a release's lamps with the same file). -->
+     installs a release's lamps with the same file).
+     Several Wishes versions, several lamp ABIs (the User, 2026-12-25): the lamps are listed by the lamp ABI they need,
+     each group named by the Wishes versions of that ABI; the selected slot's group first and marked. A lamp of another
+     ABI is normal (another slot's Wishes loads it), never an error. "Add this release's lamps…" installs the lamps of
+     the Wishes in the selected slot (Multitone's INFO pick and its identity, through manager/main.js's
+     window.MultitoneManagerMt), else of the Wishes running; the releases and their files come from the host page:
+       window.WishesLampReleases = { rows() -> Promise<[{release, mod_version, lamp_abi, lamps}]> (newest first),
+                                     fetch(row) -> Promise<{files, abi, lamps}> (each file checked: sha256, id, ABI) }
+     (dn2-wishes' manager.html: wishes/wishes.json and site/wishes-lamps.js fetchLamps). Without it, no such button. -->
 <style>
 #lampsPart .lamptbl td, #lampsPart .lamptbl th { white-space: nowrap; }
 #lampsPart .lamptbl td.why { white-space: normal; color: var(--dim); }
 #lampsPart .lamptbl input[type=number] { width: 4.5em; min-height: 26px; padding: 2px 6px; font-family: var(--font-mono); }
 #lampsPart .lamptbl .mono, #lampsPart .lampsum .mono { font-family: var(--font-mono); }
-#lampsPart .st-ok { color: var(--accent-text); } #lampsPart .st-bad { color: var(--err); }
+#lampsPart .st-ok { color: var(--accent-text); } #lampsPart .st-bad { color: var(--err); } #lampsPart .st-other { color: var(--dim); }
 #lampsPart .lampsum { margin: 0 0 var(--sp-2); }
+#lampsPart .lamptbl tr.lgrp th { text-align: left; font-weight: 600; padding-top: var(--sp-2); }
+#lampsPart .lamptbl tr.lgrp.here th { background: var(--accent-soft); }
+#lampsPart .lamptbl tr.lgrp .pill { margin-left: var(--sp-2); font-weight: 400; }
 #lampsPart .lamptbl button.gn { all: unset; cursor: pointer; text-decoration: underline dotted; }
 #lampsPart .lamptbl button.gn:focus-visible { outline: 2px solid var(--accent-text); }
 #lampsPart .lamptbl td.genies { white-space: normal; padding-left: var(--sp-4, 2em); }
@@ -24,30 +35,39 @@
   <section id="lampsPart">
     <div class="row">
       <b>Lamps on the Digitone II</b><span class="spacer"></span>
+      <button class="quiet" id="lampRelBtn" hidden>Add this release's lamps…</button>
       <button class="quiet" id="lampAddBtn">Add a lamp file…</button>
       <button class="quiet" id="lampReadBtn">Read again</button>
       <input id="lampFileIn" type="file" accept=".lamp" multiple hidden>
     </div>
     <p id="lampSum" class="note lampsum"></p>
+    <p id="lampFor" class="note lampsum"></p>
     <table class="lamptbl">
-      <thead><tr><th class="num">Entry</th><th>Name</th><th>Version</th><th>State</th><th class="num">Genies in</th><th class="num">Order</th><th></th></tr></thead>
+      <thead><tr><th class="num">Entry</th><th>Name</th><th>Version</th><th>Lamp ABI</th><th>State</th><th class="num">Genies in</th><th class="num">Order</th><th></th></tr></thead>
       <tbody id="lampRows"></tbody>
     </table>
     <p id="lampNew" class="note"></p>
     <p id="lampMsg" class="note"></p>
     <p class="note">A lamp is read at power-on: a lamp added, deleted or moved in the order takes effect when the Digitone II
-      is restarted. When two lamps want the same machine or place, the one earlier in the order gets it.</p>
+      is restarted. When two lamps want the same machine or place, the one earlier in the order gets it. Each Wishes
+      version loads only the lamps of its own lamp ABI; lamps for other versions stay for the slots that run them.</p>
   </section>
   </div>
 <script id="lampsPage">
 (() => {
-  const L = DN2Lamps, C = L.C, $ = (id) => document.getElementById(id);
+  const L = DN2Lamps, C = L.C, ML = MultitoneLamps, $ = (id) => document.getElementById(id);
+  const COLS = 8;
+  const WISHES = 3;                      // Wishes' registry number (registry/firmwares.txt)
   const link = () => window.WishesLink;
   const sent = [];                       // lamps sent since the power-on (STATUS lists only what the power-on read)
-  let dev = null, sum = null, busy = false;
+  let dev = null, sum = null, busy = false, sending = false;   // busy: the link in use (a read, a send); sending: a release
+  let lamps = [];                        // [{r, i, why}]: every lamp the power-on read, I its index in LAMPS STATUS
+  let slot = null;                       // the selected slot: {n, text, version, wishes}, null when not known
+  let rels = null;                       // the host's releases (window.WishesLampReleases.rows()), null: none
   const openG = new Set();               // lamps whose genie list is open: kept open when the table is read again
   const msg = (t, cls = "") => { $("lampMsg").textContent = t; $("lampMsg").className = "note " + cls; };
   const cell = (tr, t, cls = "") => { const td = document.createElement("td"); td.textContent = t; if (cls) td.className = cls; tr.append(td); return td; };
+  const byAbi = () => ML.byAbi(rels || []);
   function ask(text) {
     const d = document.getElementById("mgrDlg");
     if (!d || !d.showModal) return Promise.resolve(window.confirm(text));
@@ -63,7 +83,6 @@
       return `entries ${bits.join(", ")} refused: their machine or place is taken, or they do not fit`;
     }
     if (r.state === 5) return `built for base ${L.hex(r.key)}; this base is ${L.hex(sum.key)}`;
-    if (r.state === 10) return `needs lamp ABI ${r.abi || "?"}; this Wishes has ${sum.abi || "none"} (the same major, at least its minor)`;
     if (r.state === 7) {
       try {
         const ls = L.libs((await link().call(C.STATUS, [2, i])).payload);
@@ -71,7 +90,12 @@
       } catch (e) { return String(e.message || e); }
     }
     if (r.state === 9) return "another lamp with the same id is earlier in the order";
-    return "";
+    return "";                           // (state 10, another Wishes' lamp: draw() says whose, from the releases)
+  }
+  /** state 10: whose lamp it is, in plain words (not an error) */
+  function otherText(r) {
+    const w = ML.wishesOf(byAbi(), r.abi);
+    return `for lamp ABI ${r.abi || "?"}: ${w ? `loaded by ${w}` : "no Wishes release listed here has it"}; this Wishes has lamp ABI ${sum.abi || "none"}`;
   }
   async function genieList(i) {        // every genie of lamp I, 8 a reply
     const all = [];
@@ -86,7 +110,7 @@
     if (open) { tr.nextElementSibling.remove(); openG.delete(r.k); return; }
     openG.add(r.k);
     const w = document.createElement("tr"); w.dataset.genies = String(r.k);
-    const c = cell(w, "Reading its genies…", "genies"); c.colSpan = 7; tr.after(w);
+    const c = cell(w, "Reading its genies…", "genies"); c.colSpan = COLS; tr.after(w);
     try {
       const gs = await genieList(i), ul = document.createElement("ul");
       for (const g of gs) {
@@ -107,7 +131,8 @@
     cell(tr, String(r.k), "num mono");
     cell(tr, r.name || r.id).title = `id ${r.id}, ${r.bytes.toLocaleString("en")} bytes`;
     cell(tr, r.version, "mono");
-    cell(tr, L.stateText(r.state), r.state <= 1 ? "st-ok" : "st-bad");
+    cell(tr, r.abi || "", "mono");
+    cell(tr, L.stateText(r.state), r.state <= 1 ? "st-ok" : r.state === 10 ? "st-other" : "st-bad");
     const gc = cell(tr, "", "num");
     if (r.state <= 1) {
       const gb = document.createElement("button"); gb.className = "gn"; gb.dataset.k = String(r.k); gb.textContent = `${r.in} of ${r.genies}`;
@@ -120,8 +145,73 @@
     const act = cell(tr, "", "acts"), del = document.createElement("button");
     del.className = "quiet"; del.textContent = "Delete"; del.onclick = () => remove(r.k, r.name || r.id);
     act.append(del);
-    if (why_) { const w = document.createElement("tr"); const c = cell(w, why_, "why"); c.colSpan = 7; return [tr, w]; }
+    const text = r.state === 10 ? otherText(r) : why_;
+    if (text) { const w = document.createElement("tr"); const c = cell(w, text, "why"); c.colSpan = COLS; return [tr, w]; }
     return [tr];
+  }
+
+  /** the release the button installs: the selected slot's Wishes, else the Wishes running -> {row, label} or {error} */
+  function target() {
+    if (!rels) return { error: "the release list is not read" };
+    const want = slot && slot.wishes ? { version: slot.version } : { abi: sum && sum.abi };
+    if (slot && slot.wishes && !slot.version) return { error: `slot ${slot.n} names no Wishes version` };
+    const t = ML.releaseFor(rels, want);
+    return t.error ? t : { row: t.row, label: slot && slot.wishes ? `slot ${slot.n}` : "this Wishes" };
+  }
+  /** the lamp ABI marked in the table: the target release's, else the running Wishes' */
+  function hereAbi() {
+    const t = target();
+    return t.row ? String(t.row.lamp_abi) : slot && slot.wishes ? null : sum && sum.abi;
+  }
+  function drawSum() {
+    $("lampSum").innerHTML = "";
+    const w = ML.wishesOf(byAbi(), sum.abi);
+    const parts = [["Base key ", L.hex(sum.key)], ...(sum.abi ? [[" · lamp ABI ", sum.abi], ...(w ? [[` (${w})`, null]] : [])] : []),
+      [` · at power-on: ${sum.lamps} lamp${sum.lamps === 1 ? "" : "s"}, ${sum.units} DSP unit${sum.units === 1 ? "" : "s"} in, a ${sum.lib.toLocaleString("en")} B library sent`, null]];
+    for (const [t, v] of parts) { $("lampSum").append(t); if (v) { const s = document.createElement("span"); s.className = "mono"; s.textContent = v; $("lampSum").append(s); } }
+    const t = target(), abi = t.row ? String(t.row.lamp_abi) : "";
+    $("lampFor").textContent = !slot ? ""
+      : !slot.wishes ? `Selected slot ${slot.n}: ${slot.text}, not Wishes.`
+        : `Selected slot ${slot.n}: ${slot.text}${abi ? `, lamp ABI ${abi}` : ""}.`
+          + (abi && sum.abi && abi !== sum.abi ? ` The Wishes running has lamp ABI ${sum.abi}: the slot's lamps are used when the slot starts.` : "");
+    const b = $("lampRelBtn");
+    b.hidden = !window.WishesLampReleases;
+    b.title = t.row ? `Wishes ${t.row.release}'s ${t.row.lamps.length} lamps (lamp ABI ${t.row.lamp_abi}), for ${t.label}` : t.error;
+    b.disabled = sending;
+  }
+  function draw() {
+    if (!sum) return;
+    drawSum();
+    const here = hereAbi(), out = [];
+    for (const g of ML.groups(lamps.map((x) => x.r), byAbi(), here)) {
+      const tr = document.createElement("tr"), th = document.createElement("th");
+      tr.className = "lgrp" + (g.here ? " here" : ""); th.colSpan = COLS; th.textContent = g.title;
+      if (g.here) { const p = document.createElement("span"); p.className = "pill ok"; p.textContent = slot && slot.wishes ? "the selected slot" : "this Wishes"; th.append(" ", p); }
+      tr.append(th); out.push(tr);
+      for (const r of g.recs) { const x = lamps.find((y) => y.r === r); out.push(...row(r, x.why, x.i)); }
+    }
+    $("lampRows").replaceChildren(...out);
+    for (const t of [...$("lampRows").querySelectorAll("button.gn")]) if (openG.has(Number(t.dataset.k))) t.click();
+    if (!lamps.length) { const tr = document.createElement("tr"); cell(tr, "No lamp was read at the last power-on.", "why").colSpan = COLS; $("lampRows").append(tr); }
+    const fresh = sum.now - sum.lamps;
+    $("lampNew").textContent = sent.length ? `Sent since the power-on: ${sent.map((s) => `${s.name} (entry ${s.k})`).join(", ")}. Restart the Digitone II to use them.`
+      : fresh > 0 ? `${fresh} lamp entr${fresh === 1 ? "y" : "ies"} added since the power-on: restart the Digitone II to use ${fresh === 1 ? "it" : "them"}.` : "";
+  }
+  /** the selected slot through Multitone's receiver (7D 03): null when the DN2 has none or it does not answer */
+  async function readSlot() {
+    const get = window.MultitoneManagerMt, mt = typeof get === "function" ? get() : null, Fw = window.MultitoneFw;
+    if (!mt || typeof mt.picked !== "function" || !Fw) return null;
+    try {
+      const p = await mt.picked();
+      if (!p.slot) return { n: 0, text: "1.12 + Multitone", version: null, wishes: false };
+      const id = p.slot.identity;
+      return { n: p.slot.slot, text: Fw.slotText(p.slot), version: id ? Fw.versionText(id.version) : null, wishes: p.slot.number === WISHES };
+    } catch (_) { return null; }
+  }
+  async function readReleases() {
+    const h = window.WishesLampReleases;
+    if (rels || !h || typeof h.rows !== "function") return;
+    try { const r = await h.rows(); rels = Array.isArray(r) ? r : null; } catch (_) { rels = null; }
   }
   async function read() {
     const l = link();
@@ -130,21 +220,16 @@
     try {
       sum = L.summary((await l.call(C.STATUS, [0])).payload);
       shown(true);
-      $("lampSum").innerHTML = "";
-      const parts = [["Base key ", L.hex(sum.key)], ...(sum.abi ? [[" · lamp ABI ", sum.abi]] : []),
-        [` · at power-on: ${sum.lamps} lamp${sum.lamps === 1 ? "" : "s"}, ${sum.units} DSP unit${sum.units === 1 ? "" : "s"} in, a ${sum.lib.toLocaleString("en")} B library sent`, null]];
-      for (const [t, v] of parts) { $("lampSum").append(t); if (v) { const s = document.createElement("span"); s.className = "mono"; s.textContent = v; $("lampSum").append(s); } }
-      const rows = [];
+      const got = [];
       for (let i = 0; i < sum.lamps; i++) {
         const r = L.record((await l.call(C.STATUS, [1, i])).payload);
-        rows.push(...row(r, await why(r, i), i));
+        got.push({ r, i, why: await why(r, i) });
       }
-      $("lampRows").replaceChildren(...rows);
-      for (const t of [...$("lampRows").querySelectorAll("button.gn")]) if (openG.has(Number(t.dataset.k))) t.click();
-      if (!rows.length) { const tr = document.createElement("tr"); cell(tr, "No lamp was read at the last power-on.", "why").colSpan = 7; $("lampRows").append(tr); }
-      const fresh = sum.now - sum.lamps;
-      $("lampNew").textContent = sent.length ? `Sent since the power-on: ${sent.map((s) => `${s.name} (entry ${s.k})`).join(", ")}. Restart the Digitone II to use them.`
-        : fresh > 0 ? `${fresh} lamp entr${fresh === 1 ? "y" : "ies"} added since the power-on: restart the Digitone II to use ${fresh === 1 ? "it" : "them"}.` : "";
+      lamps = got;
+      draw();
+      await readReleases();
+      slot = await readSlot();
+      draw();
     } catch (e) {
       if (/unknown command/.test(String(e.message || e))) { shown(false); sum = null; }
       else msg(`Reading the lamps failed: ${e.message || e}`, "bad");
@@ -167,8 +252,9 @@
   async function install(file) {
     const b = new Uint8Array(await file.arrayBuffer()), h = L.read(b), name = file.name.replace(/\.lamp$/i, "");
     if (h.bad) return msg(`${file.name}: not sent, ${h.bad}.`, "bad");
-    if (sum && h.abi && !L.fits(h.abi, sum.abi)) return msg(`${file.name}: not sent, it needs lamp ABI ${h.abi} and this Wishes has ${sum.abi || "none"}: the Digitone II would refuse it.`, "bad");
     if (sum && !h.abi && h.key !== sum.key) return msg(`${file.name}: not sent, it is built for base ${L.hex(h.key)} and this base is ${L.hex(sum.key)}: the Digitone II would refuse it.`, "bad");
+    // a lamp of another lamp ABI goes in: another slot's Wishes loads it (the User, 2026-12-25: not an error)
+    const w = h.abi && sum && !L.fits(h.abi, sum.abi) ? ML.wishesOf(byAbi(), h.abi) : null;
     const l = link();
     await l.transfer(async () => {
       const r = (await l.call(C.BEGIN, L.begin(b.length, name), 10000)).payload;
@@ -176,9 +262,43 @@
       for (let o = 0; o < b.length; o += 512) await l.call(C.WRITE, [...L.le32(o), ...b.subarray(o, Math.min(o + 512, b.length))], 5000, 1);
       await l.call(C.END, L.le32(L.adler(b)), 20000, 1);
       sent.push({ k, name: h.name || name });
-      msg(`${file.name}: in the +Drive library (entry ${k}), used at the next power-on.`);
+      msg(w !== null ? `${file.name}: in the +Drive library (entry ${k}), for lamp ABI ${h.abi}${w ? ` (${w})` : ""}: this Wishes (lamp ABI ${sum.abi || "none"}) does not load it.`
+        : `${file.name}: in the +Drive library (entry ${k}), used at the next power-on.`);
     });
   }
+  /** "Add this release's lamps…": the target release's lamps, each file checked, then sent (its own older copies, the
+   *  same ids and lamp ABI, replaced; every other lamp kept, asked about only when the library is full) */
+  async function addRelease() {
+    if (sending || !sum) return;
+    sending = true; $("lampRelBtn").disabled = true;
+    try { await addOne(); } finally { sending = false; $("lampRelBtn").disabled = false; }
+    await read();
+  }
+  async function addOne() {
+    while (busy) await new Promise((r) => setTimeout(r, 50));      // a read under way: after it
+    const t = target();
+    if (t.error) return msg(`No lamps added: ${t.error}.`, "bad");
+    const row = t.row, abi = String(row.lamp_abi), n = row.lamps.length;
+    const bytes = row.lamps.reduce((a, e) => a + (e.bytes || 0), 0);
+    if (!(await ask(`Add Wishes ${row.release}'s ${n} lamp${n === 1 ? "" : "s"} (lamp ABI ${abi}, ${bytes.toLocaleString("en")} bytes) to the +Drive, for ${t.label}?`
+      + ` Older copies of these lamps for lamp ABI ${abi} are replaced; lamps for other Wishes versions stay.`))) return;
+    while (busy) await new Promise((r) => setTimeout(r, 50));
+    busy = true;
+    try {
+      msg("Reading the lamps: each file is checked before anything is sent…");
+      const got = await window.WishesLampReleases.fetch(row);
+      if (got.abi !== abi) throw new Error(`the files need lamp ABI ${got.abi}, Wishes ${row.release} has ${abi}`);
+      const st = await ML.readStatus(link());
+      const p = ML.plan(st.sum, st.recs, { abi, lamps: got.lamps }, { other: true });
+      if (p.error) throw new Error(p.text);
+      const out = await ML.apply(link(), p, got.files, { ask,
+        progress: (k, total) => msg(`Sending the lamps · ${total ? Math.floor(100 * k / total) : 0} %: ${k.toLocaleString("en")} of ${total.toLocaleString("en")} bytes. Keep the Digitone II connected.`) });
+      for (const s of out.sent) sent.push({ k: s.k, name: (got.lamps.find((x) => x.id === s.id) || {}).name || s.id });
+      msg(`Wishes ${row.release}'s lamps: ${out.sent.length} sent${out.deleted.length ? `, ${out.deleted.length} deleted` : ""}. Used when Wishes ${row.release} next starts.`, "ok");
+    } catch (e) { msg(`No lamps added: ${e.message || e}.`, "bad"); }
+    finally { busy = false; }
+  }
+  $("lampRelBtn").onclick = () => addRelease();
   $("lampAddBtn").onclick = () => $("lampFileIn").click();
   $("lampFileIn").onchange = async (e) => {
     const files = [...e.target.files]; e.target.value = "";

@@ -11,8 +11,10 @@
  * bytes the device gets are the files'; LAMP ORDER puts ours first, the user's after them in their own order; an
  * unfinished send leaves no entry (END last) and the next BEGIN starts again; verify names every lamp's state.
  * (Wishes 2.0, lamp ABI 1.0) an ABI lamp file (format 2, key 0, the ABI at +40) reads with its ABI; a release of ABI lamps
- * goes to a Wishes whose lamp ABI fits it (same major, at least its minor), whatever its base key, and is refused by
- * another; a lamp in state 10 (needs another lamp ABI) is a dead lamp, asked about by its ABI; verify matches by ABI.
+ * goes to a Wishes of the same lamp ABI (exactly: the User, 2026-12-25, "refuse. wrong abi"), whatever its base key, and
+ * is refused by another unless it is for another slot's Wishes (plan's other); (2026-12-25, several Wishes versions) a
+ * lamp of another ABI (state 10) is kept and never asked about, the same id of another ABI is not replaced, a full
+ * library may ask about it; verify matches by ABI; byAbi / groups / releaseFor: which Wishes version needs which ABI.
  * Prints one JSON report and exits 1 if a check fails.
  */
 import { createRequire } from "node:module";
@@ -201,15 +203,23 @@ async function abiChecks() {
   new DataView(bad.buffer).setUint32(36, KEY, true);
   new DataView(bad.buffer).setUint32(52, L.crc32(bad.subarray(0, 52)), true);
   check("a format 2 file with a base key is not a lamp file", /not a lamp file/.test(L.read(bad).bad || ""));
-  check("fits: the same major, at least its minor", L.fits("1.0", "1.3") && L.fits("1.3", "1.3") && !L.fits("1.4", "1.3")
-    && !L.fits("1.0", "2.0") && !L.fits("1.0", null));
+  check("fits: the same lamp ABI exactly", L.fits("1.0", "1.0") && L.fits("1.3", "1.3") && !L.fits("1.0", "1.3")
+    && !L.fits("1.4", "1.3") && !L.fits("1.0", "2.0") && !L.fits("1.0", null));
   const rel = { abi: "1.0", lamps: release.lamps };
   {
-    const { link } = device([rec({ k: 1, id: "wishes", abi: "1.0" })], { key: OLD, abi: "1.2" });
+    const { link } = device([rec({ k: 1, id: "wishes", abi: "1.0" })], { key: OLD, abi: "1.0" });
     const { sum, recs } = await M.readStatus(link);
     const p = M.plan(sum, recs, rel);
-    check("ABI lamps: a later 1.x Wishes of another base key takes them", !p.error && sum.abi === "1.2" && recs[0].abi === "1.0"
+    check("ABI lamps: a Wishes of the same lamp ABI and another base key takes them", !p.error && recs[0].abi === "1.0"
       && p.drop.length === 1, JSON.stringify(p.error ? p : sum));
+  }
+  {
+    const { link } = device([], { abi: "1.2" });
+    const { sum, recs } = await M.readStatus(link);
+    const p = M.plan(sum, recs, rel);
+    check("ABI lamps: a later 1.x Wishes refuses them (exact ABI)", p.error === "abi" && /1\.2.*1\.0/.test(p.text), p.text);
+    const q = M.plan(sum, recs, rel, { other: true });
+    check("... unless they are for another slot's Wishes (other): planned, nothing refused", !q.error && q.send.length === 2, JSON.stringify(q));
   }
   {
     const { link } = device([], { abi: "0.22" });
@@ -218,19 +228,78 @@ async function abiChecks() {
     check("ABI lamps: a Wishes of another lamp ABI refuses before anything is sent", p.error === "abi" && /0\.22.*1\.0/.test(p.text), p.text);
   }
   {
+    // 2.1 (lamp ABI 1.1) running, 2.0's lamps (1.0) in the library: installing 2.1's replaces only 2.1's own
+    const lamps = [rec({ k: 3, id: "wishes", state: 10, abi: "1.0", order: 0 }), rec({ k: 4, id: "md", state: 10, abi: "1.0", order: 1 }),
+      rec({ k: 5, id: "wishes", abi: "1.1", order: 2 }), rec({ k: 6, id: "old", state: 5, key: OLD, order: 3 }),
+      rec({ k: 7, id: "terra", state: 10, abi: "1.4", order: 4 })];
+    const { link, st } = device(lamps, { abi: "1.1" });
+    const { sum, recs } = await M.readStatus(link);
+    const rel11 = { abi: "1.1", lamps: release.lamps };
+    const p = M.plan(sum, recs, rel11);
+    check("plan: the same id of another lamp ABI is another Wishes' lamp: kept, not replaced", p.drop.map((r) => r.k).join() === "5"
+      && p.others.map((r) => r.k).join() === "3,4,7" && p.dead.map((r) => r.k).join() === "6", JSON.stringify(p));
+    const asked = [];
+    const out = await M.apply(link, p, files, { ask: async (t) => { asked.push(t); return false; } });
+    check("apply: lamps of another lamp ABI never asked about; a keyed lamp of another base asked; only ours deleted",
+      asked.length === 1 && /OLD/.test(asked[0]) && st.deleted.join() === "5", asked.join("|") + " / " + st.deleted.join());
+    const o = st.orders;
+    check("LAMP ORDER: ours first, the other Wishes' and the user's after in their order",
+      o[out.sent[0].k] === 0 && o[out.sent[1].k] === 1 && o[3] === 2 && o[4] === 3 && o[6] === 4 && o[7] === 5, JSON.stringify(o));
+    check("state 10 reads as another Wishes' lamp, not an error", L.stateText(10) === "for another Wishes");
+  }
+  {
+    const lamps = Array.from({ length: 32 }, (_, i) => rec({ k: 10 + i, id: `w${i}`, state: 10, abi: "1.0", order: i }));
+    const { link } = device(lamps, { abi: "1.1" });
+    const { sum, recs } = await M.readStatus(link);
+    const asked = [];
+    let err = null;
+    try { await M.apply(link, M.plan(sum, recs, { abi: "1.1", lamps: release.lamps }), files, { ask: async (t) => { asked.push(t); return false; } }); } catch (e) { err = e; }
+    check("a full library: lamps of another lamp ABI may be asked about, by their ABI", err && err.code === "room" && asked.length === 32
+      && /W0 \(entry 10, lamp ABI 1\.0\)/.test(asked[0]), asked[0]);
+  }
+  {
     const lamps = [rec({ k: 3, id: "terra", state: 10, abi: "1.4" }), rec({ k: 4, id: "old", state: 5, key: OLD }),
       rec({ k: 5, id: "mine", abi: "1.0", order: 1 })];
     const { link, st } = device(lamps, { abi: "1.0" });
     const { sum, recs } = await M.readStatus(link);
     const p = M.plan(sum, recs, rel);
     const asked = [];
-    await M.apply(link, p, files, { ask: async (t) => { asked.push(t); return t.includes("TERRA"); } });
-    check("state 10 is a dead lamp: asked by its ABI, deleted on a yes; state 5 kept on a no; a live lamp not asked",
-      p.dead.map((r) => r.k).join() === "3,4" && asked.length === 2 && /needs lamp ABI 1\.4/.test(asked[0])
-      && st.deleted.includes(3) && !st.deleted.includes(4) && !st.deleted.includes(5), asked.join("|"));
+    await M.apply(link, p, files, { ask: async (t) => { asked.push(t); return true; } });
+    check("state 5 is a dead lamp: asked, deleted on a yes; state 10 and a live lamp kept, not asked",
+      p.dead.map((r) => r.k).join() === "4" && asked.length === 1 && st.deleted.includes(4) && !st.deleted.includes(3) && !st.deleted.includes(5), asked.join("|"));
     const v = M.verify(sum, [rec({ k: 900, id: "wishes", abi: "1.0" }), rec({ k: 901, id: "md", abi: "1.0" })].map(L.record), rel);
     check("verify an ABI release: each lamp by its ABI", v.every((r) => r.ok), JSON.stringify(v));
+    const v2 = M.verify(sum, [rec({ k: 902, id: "wishes", abi: "1.1", state: 10 }), rec({ k: 903, id: "wishes", abi: "1.0" })].map(L.record), rel);
+    check("verify: the lamp of its own ABI, not another Wishes' of the same id", v2[0].ok && v2[0].k === 903, JSON.stringify(v2));
   }
+  releaseChecks();
+}
+
+/** the host's releases (Wishes' wishes.json rows, newest first): which Wishes version needs which lamp ABI */
+function releaseChecks() {
+  const lampsOf = (n) => Array.from({ length: n }, (_, i) => ({ id: `l${i}`, name: `L${i}`, bytes: 10 }));
+  const rows = [{ release: "2.1.0", mod_version: "2.1.0", lamp_abi: "1.1", lamps: lampsOf(9) },
+    { release: "2.0.1", mod_version: "2.0.1", lamp_abi: "1.0", lamps: lampsOf(9) },
+    { release: "2.0.0", mod_version: "2.0.0", lamp_abi: "1.0", lamps: lampsOf(9) },
+    { release: "1.1.1", mod_version: "1.1.1" }, { release: "1.0", mod_version: "1.0.0" }];
+  const m = M.byAbi(rows);
+  check("byAbi: each lamp ABI and its Wishes versions, oldest first; releases without lamps left out",
+    JSON.stringify([...m]) === JSON.stringify([["1.1", ["2.1.0"]], ["1.0", ["2.0.0", "2.0.1"]]]), JSON.stringify([...m]));
+  check("wishesOf: the versions in words, or nothing", M.wishesOf(m, "1.0") === "Wishes 2.0.0, 2.0.1" && M.wishesOf(m, "1.7") === "" && M.wishesOf(m, null) === "");
+  const recs = [{ k: 1, abi: "1.0" }, { k: 2, abi: "1.1" }, { k: 3, abi: null }, { k: 4, abi: "1.4" }, { k: 5, abi: "1.0" }];
+  const g = M.groups(recs, m, "1.1");
+  check("groups: HERE's ABI first and marked, then newest ABI first, keyed lamps last; each named by its Wishes",
+    JSON.stringify(g.map((x) => [x.abi, x.here, x.recs.map((r) => r.k)])) === JSON.stringify([["1.1", true, [2]], ["1.4", false, [4]], ["1.0", false, [1, 5]], [null, false, [3]]])
+      && g[0].title === "For Wishes 2.1.0 · lamp ABI 1.1" && g[1].title === "Lamp ABI 1.4 (no Wishes release listed)"
+      && g[2].title === "For Wishes 2.0.0, 2.0.1 · lamp ABI 1.0" && g[3].title === "Keyed lamps (before Wishes 2.0)", JSON.stringify(g.map((x) => x.title)));
+  check("groups: no HERE, none marked", M.groups(recs, m, null).every((x) => !x.here));
+  const r1 = M.releaseFor(rows, { version: "2.0.0" }), r2 = M.releaseFor(rows, { version: "1.0.0" });
+  check("releaseFor: a slot's version picks its own row (by release or mod_version)", r1.row === rows[2] && !!r2.error && /has no lamps/.test(r2.error), JSON.stringify([r1, r2]));
+  check("releaseFor: a slot's identity without trailing zeros (2.1, 2.0) names 2.1.0, 2.0.0", M.releaseFor(rows, { version: "2.1" }).row === rows[0]
+    && M.releaseFor(rows, { version: "2.0" }).row === rows[2] && M.releaseFor(rows, { version: "2.0.1.0" }).row === rows[1]);
+  check("releaseFor: a version not listed is refused in plain words", /Wishes 2\.1\.0-t3 is not a release listed here/.test(M.releaseFor(rows, { version: "2.1.0-t3" }).error || ""));
+  check("releaseFor: no version, the newest row of the running lamp ABI", M.releaseFor(rows, { abi: "1.0" }).row === rows[1]
+    && /no Wishes release listed here has lamp ABI 1\.9/.test(M.releaseFor(rows, { abi: "1.9" }).error) && /no lamp ABI/.test(M.releaseFor(rows, { abi: null }).error));
 }
 
 main().catch((e) => check("ran", false, e.stack)).finally(() => {

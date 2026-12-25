@@ -10,6 +10,14 @@
  *   plan(sum, recs, release)      what installing RELEASE's lamps takes (pure)
  *   apply(link, p, files, hooks)  runs a plan: deletes, sends, LAMP ORDER (ours first)
  *   verify(sum, recs, release)    after the restart: one row a lamp of the release
+ *   byAbi(rows)                   a host's release list ([{release, lamp_abi, lamps}], newest first) -> Map ABI -> [release]
+ *   groups(recs, byAbi, here)     the Lamps tab's groups: one a lamp ABI, HERE's first (pure)
+ *   releaseFor(rows, want)        the release row whose lamps a slot takes: by its version, else by its lamp ABI (pure)
+ *
+ * Several slots may run different Wishes versions, each with its own lamp ABI (the User, 2026-12-25: "we will for sure
+ * have 1.0 and 1.1 version when we build 2.1"): the library holds the lamps of each, and a Wishes loads only those of
+ * its own lamp ABI. A lamp of another ABI is normal (state 10, "for another Wishes"), never an error, and installing a
+ * release replaces only its own lamps (the same id and the same ABI).
  *
  * A lamp is read at power-on only, so a release's lamps are installed with the DN2 restarted before (STATUS then lists
  * every lamp in the library) and after (the lamps sent are read). An unfinished send leaves nothing: lib.c writes the
@@ -24,7 +32,7 @@
       HDR: 64, FILE_MAX: 0x20000 };          // lamps.c LAMP_FILE_MAX (128 KiB; RIFT's lamps are 104-110 KiB)
     const STATE = ["accepted", "accepted, some genies refused", "the +Drive refused the read", "not a lamp file",
       "a CRC failed", "built for another base", "too large", "a lib it needs is missing", "not read",
-      "a lamp with this id is in already", "needs another lamp ABI"];
+      "a lamp with this id is in already", "for another Wishes"];   // 10: a lamp ABI not this Wishes' (normal)
     const CRC = (() => { const t = new Uint32Array(256);
       for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
       return t; })();
@@ -35,11 +43,13 @@
     const hex = (v) => "0x" + (v >>> 0).toString(16).padStart(8, "0");
     /** "X.Y" of a lamp ABI word (major << 16 | minor), null for 0 */
     const abiText = (v) => (v >>> 0) ? `${v >>> 16}.${v & 0xFFFF}` : null;
-    /** a lamp needing lamp ABI NEED ("X.Y") loads on a base of lamp ABI HAVE: the same major, a minor up to the base's */
+    /** a lamp needing lamp ABI NEED ("X.Y") loads on a base of lamp ABI HAVE: the same ABI exactly (the User, 2026-12-25:
+     *  "refuse. wrong abi": from Wishes 2.1 a lamp of another ABI is OTHER VERSION; 2.0.0, ABI 1.0, is the only earlier
+     *  one, so the exact rule and its "same major, a minor up to the base's" agree on every released Wishes) */
     function fits(need, have) {
       if (!need || !have) return false;
       const [a, b] = need.split(".").map(Number), [c, d] = have.split(".").map(Number);
-      return a === c && b <= d;
+      return a === c && b === d;
     }
     /** a lamp file's bytes -> {id, name, version, key, abi, genies} or {bad: why}: the checks the Digitone II makes first.
      *  Format 1: a keyed lamp (key: the base it was built for, abi null). Format 2 (Wishes 2.0, lamp ABI 1.0): an ABI
@@ -186,14 +196,17 @@
   }
 
   /** what installing RELEASE ({key, lamps: [{id, name, bytes}] in its order}) takes, from LAMPS STATUS. Pure.
+   *  OPTS.other: the lamps are for another Wishes than the one running (a slot's, for its next power-on): the running
+   *  one's lamp ABI need not fit them.
    *  -> {error, text} when it cannot start; else
-   *  {drop: our lamps' entries (every one: ours are always sent again, the record has no CRC to tell them the same),
-   *   dead: other lamps built for another base (refused at power-on): the user is asked, one by one,
-   *   others: other lamps that work: kept, asked only when the library has no room,
+   *  {drop: the release's own lamps already in (its ids, its ABI; every one: ours are always sent again, the record has
+   *   no CRC to tell them the same),
+   *   dead: other lamps built for another base (keyed lamps, refused at power-on): the user is asked, one by one,
+   *   others: every other lamp, those of another Wishes' lamp ABI included: kept, asked only when the library has no room,
    *   send: the release's lamps, need: entries to free among dead and others before sending (0: room enough)} */
-  function plan(sum, recs, release) {
+  function plan(sum, recs, release, opts = {}) {
     if (release.abi) {                 // (Wishes 2.0) ABI lamps: the DN2's lamp ABI (LAMPS STATUS op 0) must fit them
-      if (!L.fits(release.abi, sum.abi))
+      if (!opts.other && !L.fits(release.abi, sum.abi))
         return { error: "abi", text: sum.abi ? `the Digitone II runs lamp ABI ${sum.abi}, these lamps need ${release.abi}: it does not run a Wishes build they fit` : `the Digitone II's Wishes has no lamp ABI (before 2.0), these lamps need ${release.abi}` };
     } else if (sum.key >>> 0 !== release.key >>> 0)
       return { error: "key", text: `the Digitone II runs base ${L.hex(sum.key)}, these lamps are for ${L.hex(release.key)}: it does not run this Wishes build` };
@@ -202,10 +215,12 @@
     if (release.lamps.length > LIB_LAMPS_MAX)
       return { error: "count", text: `${release.lamps.length} lamps: the library holds ${LIB_LAMPS_MAX}` };
     const ids = new Set(release.lamps.map((l) => l.id));
-    const drop = recs.filter((r) => ids.has(r.id));
-    const deadState = (r) => r.state === 5 || r.state === 10;      // built for another base, or needs another lamp ABI
-    const dead = recs.filter((r) => !ids.has(r.id) && deadState(r));
-    const others = recs.filter((r) => !ids.has(r.id) && !deadState(r));
+    // ours: the same id and the same ABI (a keyed release: the same id, keyed); the same id of another ABI is another
+    // Wishes' lamp and stays (2.0's WISHES SYNTH beside 2.1's)
+    const ours = (r) => ids.has(r.id) && (release.abi ? r.abi === release.abi : !r.abi);
+    const drop = recs.filter(ours);
+    const dead = recs.filter((r) => !ours(r) && r.state === 5);    // built for another base
+    const others = recs.filter((r) => !ours(r) && r.state !== 5);
     const need = Math.max(0, sum.now - drop.length + release.lamps.length - LIB_LAMPS_MAX);
     return { drop, dead, others, send: release.lamps.slice(), need };
   }
@@ -248,12 +263,12 @@
     for (const r of p.drop) await del(r);
     for (const r of p.dead)
       if (await ask(`The lamp ${recName(r)} (entry ${r.k}) is not part of Wishes and was built for another firmware `
-          + `(${r.state === 10 ? `it needs lamp ABI ${r.abi}` : `base ${L.hex(r.key)}`}): the Digitone II refuses it at power-on. Delete it from the +Drive?`)) await del(r);
+          + `(base ${L.hex(r.key)}): the Digitone II refuses it at power-on. Delete it from the +Drive?`)) await del(r);
     let need = Math.max(0, p.need - p.dead.filter((r) => gone.has(r.k)).length);
     for (const r of p.others) {
       if (need <= 0) break;
       if (await ask(`The lamp library is full: ${need} more entr${need === 1 ? "y is" : "ies are"} needed for Wishes' lamps. `
-          + `Delete your lamp ${recName(r)} (entry ${r.k}) from the +Drive to make room?`)) { await del(r); need--; }
+          + `Delete the lamp ${recName(r)} (entry ${r.k}${r.abi ? `, lamp ABI ${r.abi}` : ""}) from the +Drive to make room?`)) { await del(r); need--; }
     }
     if (need > 0)
       throw new LinkError("room", `the lamp library is full: ${need} more entr${need === 1 ? "y" : "ies"} needed. Nothing was sent; delete lamps you no longer use (the manager's Lamps tab) and install the lamps again`);
@@ -283,7 +298,60 @@
     });
   }
 
-  const api = { DN2Lamps, LIB_LAMPS_MAX, createLink, parseReply, frame, LinkError, readStatus, plan, orders, apply, verify };
+  // -- the host's releases (Wishes' wishes.json rows: {release, mod_version, lamp_abi, lamps}, newest first) --
+  const ABI_RE = /^[1-9]\d*\.\d+$/;
+  const hasLamps = (r) => r && ABI_RE.test(String(r.lamp_abi || "")) && Array.isArray(r.lamps) && r.lamps.length > 0;
+  /** ROWS -> Map lamp ABI ("X.Y") -> [release, ...] oldest first: which Wishes version needs which lamp ABI */
+  function byAbi(rows) {
+    const m = new Map();
+    for (const r of Array.isArray(rows) ? rows : []) {
+      if (!hasLamps(r)) continue;
+      const a = String(r.lamp_abi);
+      if (!m.has(a)) m.set(a, []);
+      m.get(a).unshift(String(r.release));       // (oldest first: "Wishes 2.0.0, 2.0.1")
+    }
+    return m;
+  }
+  const abiKey = (a) => { const [x, y] = String(a).split(".").map(Number); return x * 65536 + y; };
+  /** "Wishes 2.0.0, 2.0.1" for lamp ABI A, or "" when no release of the list has it */
+  function wishesOf(map, a) { const v = map && a ? map.get(a) : null; return v && v.length ? `Wishes ${v.join(", ")}` : ""; }
+  /** the Lamps tab's groups of RECS (LAMPS STATUS records): one a lamp ABI, then the keyed lamps (before 2.0). HERE (a
+   *  lamp ABI): its group first and marked; the others newest ABI first. Pure.
+   *  -> [{abi (null: keyed), title, here, recs}] */
+  function groups(recs, map, here) {
+    const by = new Map();
+    for (const r of recs) { const a = r.abi || null; if (!by.has(a)) by.set(a, []); by.get(a).push(r); }
+    const keys = [...by.keys()].sort((a, b) => (a === null) - (b === null) || (b === here) - (a === here) || (a && b ? abiKey(b) - abiKey(a) : 0));
+    return keys.map((a) => {
+      const w = wishesOf(map, a);
+      const title = a === null ? "Keyed lamps (before Wishes 2.0)" : w ? `For ${w} · lamp ABI ${a}` : `Lamp ABI ${a} (no Wishes release listed)`;
+      return { abi: a, title, here: !!here && a === here, recs: by.get(a) };
+    });
+  }
+  /** "2.1", "2.1.0" and "2.1.0.0" name one version (a slot's identity drops trailing zeros: MultitoneFw.versionText) */
+  const sameVersion = (a, b) => {
+    const n = (v) => { const p = String(v).split(".").map(Number); while (p.length > 1 && p[p.length - 1] === 0) p.pop(); return p.join("."); };
+    return /^\d+(\.\d+)*$/.test(String(a)) && /^\d+(\.\d+)*$/.test(String(b)) && n(a) === n(b);
+  };
+  /** the row whose lamps a Wishes takes. WANT: {version (its slot's identity, "2.1"), abi (the running one's)}: the row
+   *  of that version (its release or mod_version), else, with no version, the newest row of that lamp ABI.
+   *  -> {row} or {error: a plain reason} */
+  function releaseFor(rows, want) {
+    const list = Array.isArray(rows) ? rows : [];
+    if (want.version) {
+      const v = String(want.version);
+      const row = list.find((r) => r && (sameVersion(r.release, v) || sameVersion(r.mod_version, v)));
+      if (!row) return { error: `Wishes ${v} is not a release listed here: no lamps to add` };
+      if (!hasLamps(row)) return { error: `Wishes ${v} has no lamps (lamps came with Wishes 2.0)` };
+      return { row };
+    }
+    if (!want.abi) return { error: "this Wishes has no lamp ABI (before 2.0): no lamps to add" };
+    const row = list.find((r) => hasLamps(r) && String(r.lamp_abi) === want.abi);
+    return row ? { row } : { error: `no Wishes release listed here has lamp ABI ${want.abi}` };
+  }
+
+  const api = { DN2Lamps, LIB_LAMPS_MAX, createLink, parseReply, frame, LinkError, readStatus, plan, orders, apply, verify,
+    byAbi, wishesOf, groups, releaseFor };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else { root.DN2Lamps = DN2Lamps; root.MultitoneLamps = api; }
 })(typeof self !== "undefined" ? self : this);

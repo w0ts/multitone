@@ -142,6 +142,8 @@ export function start(opts = {}) {
     mtPorts.input.addEventListener("midimessage", (e) => { const b = e.data; if (mtSession === m && b && b.length > 6 && b[4] === 0x7D && b[5] === 0x03) m.receive(b); });
     return (mtSession = m);
   }
+  // the Lamps part (a plain script, site/parts/lamps.html) asks the selected slot through it: which Wishes boots next
+  window.MultitoneManagerMt = mtManager;
   const ctx = { get dnx() { return dnx; }, job, getDevice, say, link, progress, mt: mtManager, connection: opts.connection || null, preview: null };
   ctx.preview = preview = createPreview(ctx, prevNode);
 

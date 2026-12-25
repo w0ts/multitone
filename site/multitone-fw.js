@@ -1313,24 +1313,31 @@
      *  without them (claude/lock-erase 56e1373b: bit 2 is 0, and SLOT ignores the part word) is never asked, and its
      *  slots are not identified (stock 1.12 by its image CRC alone): they share nothing and block nothing (4.2 rule 5) */
     async function readIdentities(i, each = () => {}) {
-      const out = [];
-      const records = i.proto >= o.ERASE_MIN && i.caps !== null && !!(i.caps & o.CAP_IDENT);
-      const notes = i.proto >= o.NOTE_MIN && i.caps !== null && !!(i.caps & o.CAP_NOTE);   // (part 1's bytes 64..127)
-      for (let n = o.FIRST; n <= o.LAST; n++) {
-        const s = await readSlot(n);
-        let rec = null, note = "";
-        if (s.used && (records || notes)) {
-          const r = await request(CMD.SLOT, [...be32(n), ...be32(1)], o.INFO_TIMEOUT_MS);
-          rec = r.status === 0 && records ? parseIdentity(r.data) : null;
-          note = r.status === 0 && notes ? parseNote(r.data, 64) : "";
-        }
-        const x = Object.assign({}, s, slotIdentity(s, rec), { note, notes });
-        out.push(x); each(x);
-      }
+      const out = [];   // (each: SLOT part 1, its bytes 64..127 the note, when the capabilities say so: readIdentity)
+      for (let n = o.FIRST; n <= o.LAST; n++) { const x = await readIdentity(i, n); out.push(x); each(x); }
       return out;
+    }
+    async function readIdentity(i, n) {
+      const records = i.proto >= o.ERASE_MIN && i.caps !== null && !!(i.caps & o.CAP_IDENT);
+      const notes = i.proto >= o.NOTE_MIN && i.caps !== null && !!(i.caps & o.CAP_NOTE);
+      const s = await readSlot(n);
+      let rec = null, note = "";
+      if (s.used && (records || notes)) {
+        const r = await request(CMD.SLOT, [...be32(n), ...be32(1)], o.INFO_TIMEOUT_MS);
+        rec = r.status === 0 && records ? parseIdentity(r.data) : null;
+        note = r.status === 0 && notes ? parseNote(r.data, 64) : "";
+      }
+      return Object.assign({}, s, slotIdentity(s, rec), { note, notes });
     }
     /** the slots with their identities (a receiver below protocol 6: only stock 1.12 slots are identified) */
     async function identitiesNow(each) { aborted = false; const i = await readInfo(o.TRIES); return readIdentities(i, each); }
+    /** the selected slot (INFO's pick) with its identity, as identities() gives each slot -> {info, slot} (slot null:
+     *  slot 0, the flash, is selected). The manager's Lamps tab asks it: which Wishes boots next, and so which lamps */
+    async function picked() {
+      aborted = false;
+      const i = await readInfo(1);
+      return { info: i, slot: i.pick ? await readIdentity(i, i.pick) : null };
+    }
     async function freshPlan(op, target, i, each) {
       const slots = op === ERASE_OP.DATA ? await readIdentities(i, each) : [];
       return planErase(op, target, { sectors: i.sectors, slots });
@@ -1446,7 +1453,7 @@
     const install = (...a) => transfer(() => installNow(...a));
     const slots = slotsNow, identities = identitiesNow;
     const note = setNote;
-    return { info, slot, slots, install, pick, forget, route, restart, identities, erasePlan, erase, eraseStatus, lock, note, sidecar, abort, portLost, receive };
+    return { info, slot, slots, install, pick, forget, route, restart, identities, picked, erasePlan, erase, eraseStatus, lock, note, sidecar, abort, portLost, receive };
   }
 
   // -- the panel: mount(panelEl, midi, opts) builds its own DOM in panelEl and talks over MIDI (a MIDIAccess with

@@ -607,6 +607,13 @@ async function noteChecks() {
   check("NOTE 4: rewritten, read back; the header untouched (one header write: the install's)",
     got === "edited later" && ids[3].note === "edited later" && d.noteWrites === 1
     && d.headerWrites.filter(([n, v]) => n === 4 && v).length === 1, JSON.stringify([got, d.headerWrites]));
+  await m.pick(4);
+  const pk = await m.picked();
+  await m.pick(0);
+  const pk0 = await m.picked();
+  check("picked(): the selected slot with its identity, as identities() gives it (the Lamps tab's which Wishes); slot 0: none",
+    pk.info.pick === 4 && pk.slot && pk.slot.slot === 4 && pk.slot.note === "edited later"
+      && JSON.stringify(pk.slot) === JSON.stringify(ids[3]) && pk0.info.pick === 0 && pk0.slot === null, JSON.stringify([pk, pk0]));
   check("NOTE \"\": the note removed", (await m.note(4, "")) === "" && !d.notes.has(4));
   const refused = await code(m.note(5, "x"));
   check("NOTE of an empty slot: refused (\"refused\"), nothing written", refused === "refused" && d.noteWrites === 2, `${refused} ${d.noteWrites}`);

@@ -635,6 +635,7 @@ if (typeof module !== "undefined") module.exports = DN2;
         const r = DN2.parse(e.data);
         if (r && waiting && r.seq === waiting.seq && r.cmd === (waiting.cmd | 0x80)) { const w = waiting; waiting = null; clearTimeout(w.timer); w.resolve(r); }
       };
+      if (moving) return;       /* the same DN2, back from a USB mode switch (manager/fastlink.js): its ports are all that changed */
       const p = (await call(C.CMD.HELLO)).payload;
       const proto = (p[0] << 8) | p[1];
       /* asked before anything else uses the link (dev set: the manager reads the library by itself) */
@@ -656,7 +657,7 @@ if (typeof module !== "undefined") module.exports = DN2;
   /* PAUSE (Multitone's docs/protocol-7d03.md section 1, the User 2026-11-28): bit 15 of the seq on every message of a
    * transfer whose "pause engine" is on (default on); the DN2 resumes its engine 2 s after the last flagged message.
    * The counter runs in bits 0..14; replies echo all 16 bits */
-  let transferring = 0, pauseOn = true;
+  let transferring = 0, pauseOn = true, moving = false;
   async function linkTransfer(fn, { pause = true } = {}) {
     const was = pauseOn;
     pauseOn = pause; transferring++;
@@ -668,7 +669,7 @@ if (typeof module !== "undefined") module.exports = DN2;
         seq = ((seq + 1) & 0x7FFF) || 1;
         const s = seq | (transferring && pauseOn ? 0x8000 : 0);
         const timer = setTimeout(() => { waiting = null; left > 1 ? go(left - 1) : reject(new Error("no answer from the instrument")); }, timeout);
-        waiting = { seq: s, cmd, timer, resolve: r => r.status ? reject(new Error(`command ${cmd}: ${["ok", "refused", "unknown command", "the +Drive refused the write"][r.status] || r.status}`)) : resolve(r) };
+        waiting = { seq: s, cmd, timer, resolve: r => r.status ? reject(Object.assign(new Error(`command ${cmd}: ${["ok", "refused", "unknown command", "the +Drive refused the write"][r.status] || r.status}`), { status: r.status, payload: r.payload })) : resolve(r) };
         out.send(DN2.request(s, cmd, payload));
       };
       go(tries);
@@ -1245,6 +1246,8 @@ if (typeof module !== "undefined") module.exports = DN2;
     /** FN's messages carry PAUSE (a transfer: uploads, read-backs); OPTS.pause false: not */
     transfer: (fn, opts) => linkTransfer(fn, opts),
     get dev() { return dev; },
+    /** ON while the DN2 changes its USB mode: a connection then only takes the ports again */
+    moving(on) { moving = !!on; },
     /** the Keep stereo tick, one for the page and the manager's own views: takes (the DN2 takes stereo), on, why (off) */
     get stereo() { return { takes: !!(dev && dev.stereo), on: keepStereo(), why: stereoWhy() }; },
     keepStereo(on) { wantStereo = !!on; refresh(); },

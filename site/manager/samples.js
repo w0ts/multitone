@@ -11,6 +11,7 @@ import { el, statusLine, bytesText, errorText, multiSelect, ask, linkTransfer } 
 import { localPane } from "./localdir.js";
 import { twoPanes } from "./twopanes.js";
 import { readAll as readSidecars, usedInByName } from "./sidecar.js";
+import { openFast, FAST_FROM } from "./fastlink.js";
 
 const AUDIO = [".wav", ".wave", ".aif", ".aiff", ".aifc", ".flac", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".caf"];
 const DRAG = { local: "application/x-multitone-sample", device: "application/x-multitone-libentry" };
@@ -288,8 +289,21 @@ export function mountSamples(panel, ctx) {
       return at < 0 ? (await call(LIB.FOLDER, folderBytes("INCOMING"))).payload[0] : at;
     }
     sending = true; stopWanted = false; stopBtn.hidden = false; stopBtn.disabled = false; panes?.sync();
-    let ok = 0, bad = 0;
+    let ok = 0, bad = 0, fast = null, sent = 0, spent = 0;
     const total = jobs.length;
+    // much to send: as raw USB blocks when the DN2 and this browser can (fastlink.js), switched before the job below holds
+    // the engine and back after it; else by MIDI, the reason in the last line
+    if (jobs.reduce((a, j) => a + (j.size || 0), 0) >= FAST_FROM) {
+      st.set("Turning on fast transfer…");
+      fast = (await ctx.job("Turning on fast transfer", () => openFast(ctx), { pause: false })) || null;
+    }
+    const raw = fast?.send ? fast : null;
+    const byMidi = async (data, step) => {
+      for (let o = 0; o < data.length; o += 512) {
+        await call(LIB.WRITE, [...D.le32(o), ...data.subarray(o, Math.min(o + 512, data.length))], 5000, 1);
+        if ((o & 0xFFFF) === 0) step(o);
+      }
+    };
     try {
       // the engine held unless it is one small sample (the User, 2026-11-28: the manager decides; one item, no pause)
       const pause = jobs.length > 1 || !(jobs[0].size < 65536);
@@ -309,14 +323,18 @@ export function mountSamples(panel, ctx) {
             if (f === 0xFF) throw new Error("the folder was refused");
             const snd = keep && w.L ? { frames: w.frames, L: w.L, R: w.R } : { frames: w.frames };
             const data = D.libSample(snd);
-            await call(LIB.BEGIN, D.libBegin(w.frames.length, f, w.rate, long, D.fmtOf(snd)), 10000);
-            for (let o = 0; o < data.length; o += 512) {
-              await call(LIB.WRITE, [...D.le32(o), ...data.subarray(o, Math.min(o + 512, data.length))], 5000, 1);
-              if ((o & 0xFFFF) === 0) { st.set(`Sending ${n + 1} of ${total}: ${j.rel} (${Math.floor(100 * o / data.length)} %)`); ctx.progress(n + o / data.length, total); }
+            const step = (o) => { st.set(`Sending ${n + 1} of ${total}: ${j.rel} (${Math.floor(100 * o / data.length)} %)`); ctx.progress(n + o / data.length, total); };
+            const t0 = performance.now();
+            for (let left = raw ? 2 : 1; left; left--) {     // a raw send that broke off is tried once more, from its BEGIN
+              await call(LIB.BEGIN, D.libBegin(w.frames.length, f, w.rate, long, D.fmtOf(snd)), 10000);
+              if (!raw) { await byMidi(data, step); break; }
+              try { await raw.send(data, { progress: step, stopped: () => stopWanted }); break; } catch (e) { if (stopWanted || left === 1) throw e; }
             }
             await call(LIB.END, D.le32(D.adler(data)), 20000, 1);
+            sent += data.length; spent += performance.now() - t0;
             ok++;
           } catch (e) {
+            if (stopWanted) break;
             bad++;
             st.set(`${j.rel}: ${errorText(e)}`, "bad");
             if (/library has no room|no answer/.test(errorText(e))) throw e;   // nothing after it would land either
@@ -324,11 +342,14 @@ export function mountSamples(panel, ctx) {
         }
       }, { pause }), { pause });
     } finally {
+      let stuck = "";
+      if (raw) await ctx.job("Turning off fast transfer", () => raw.close().catch((e) => { stuck = errorText(e); throw e; }), { pause: false });
       sending = false; stopBtn.hidden = true; ctx.progress(null);
       await read();
       if (into != null) chain(into).forEach((g) => opened.add(g));
       render(); panes?.sync();
-      st.set(`${ok} of ${total} sent${bad ? `, ${bad} failed (named above in the log of this line)` : ""}${stopWanted ? ", stopped" : ""}.`, bad ? "warn" : "ok");
+      st.set(`${ok} of ${total} sent${bad ? `, ${bad} failed (named above in the log of this line)` : ""}${stopWanted ? ", stopped" : ""}${raw && spent ? ` by fast transfer, ${(sent / 1000 / spent).toFixed(1)} MB/s` : ""}.`
+        + (fast?.why ? ` By MIDI: ${fast.why}.` : "") + (stuck ? ` The DN2 did not leave fast transfer (${stuck}); it does so by itself within a minute.` : ""), bad || stuck ? "warn" : "ok");
     }
   }
   /** the left pane's NAMES -> jobs, each kept below its base (a whole folder keeps its name) */
@@ -340,7 +361,9 @@ export function mountSamples(panel, ctx) {
     const take = (n) => AUDIO.some((x) => n.toLowerCase().endsWith(x)) && !n.startsWith(".");
     async function walk(entry, path) {
       if (entry.isFile) {
-        if (take(entry.name)) out.push({ rel: path ? `${path}/${entry.name}` : entry.name, bytes: async () => (await new Promise((res, rej) => entry.file(res, rej))).arrayBuffer() });
+        if (!take(entry.name)) return;
+        const f = await new Promise((res, rej) => entry.file(res, rej));
+        out.push({ rel: path ? `${path}/${entry.name}` : entry.name, size: f.size, bytes: () => f.arrayBuffer() });
       } else if (entry.isDirectory) {
         const rd = entry.createReader(), sub = path ? `${path}/${entry.name}` : entry.name;
         for (;;) { const batch = await new Promise((res, rej) => rd.readEntries(res, rej)); if (!batch.length) break; for (const e of batch) await walk(e, sub); }

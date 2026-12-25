@@ -1,6 +1,7 @@
 // Our samples in backups: read back over Wishes' sample link (F0 00 20 3C 7D 01), sample link 8 (dn2-wishes
 // docs/sampler.md, "Reading back (backup)"; docs/project-pools.md; the host reference tools/dn2readback.py).
 //   11 READ       u32 sector, u8 quarter -> u32 sector, u8 quarter, 128 bytes (sectors 0x600000 .. the device's end)
+//                 2026-12-25: quarter 0x81..0x83 -> that many whole sectors in one reply (an older Wishes refuses it: status 1)
 //   14 POOL       u8 op first, echoed: 0 LIST u8 project -> 48 bytes; 1 BEGIN, 2 WRITE, 3 END (PUT); 4 REREAD
 //   15 LIB ENTRY  u16 k -> u16 k, the entry's 64 bytes
 // Every field is little-endian; status 4 is busy (asked again). `link` is the host's sample link:
@@ -76,9 +77,26 @@ export async function readSector(link, sector) {
   }
   return out;
 }
+const MANY = 3, quartersOnly = new WeakSet();                 // (the connections whose firmware refused whole sectors)
+/** N whole sectors from SECTOR in one reply, or null: this firmware has quarters only */
+async function readWhole(link, sector, n) {
+  let r;
+  try { r = await call(link, READ, [...put32(sector), 0x80 + n]); } catch (e) {
+    if (!/: refused$/.test(String(e && e.message))) throw e;
+    quartersOnly.add(link.dev);
+    return null;
+  }
+  if (r.length !== 5 + 512 * n || le32(r, 0) !== sector || r[4] !== 0x80 + n) throw new Error(`READ ${sector}+${n}: a reply that is not its sectors`);
+  return r.subarray(5);
+}
 export async function readSectors(link, first, count, progress = () => {}) {
   const out = new Uint8Array(512 * count);
-  for (let k = 0; k < count; k++) { out.set(await readSector(link, first + k), 512 * k); progress(k + 1, count); }
+  for (let k = 0; k < count;) {
+    const n = Math.min(MANY, count - k), whole = quartersOnly.has(link.dev) ? null : await readWhole(link, first + k, n);
+    out.set(whole || await readSector(link, first + k), 512 * k);
+    k += whole ? n : 1;
+    progress(k, count);
+  }
   return out;
 }
 

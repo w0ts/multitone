@@ -25,7 +25,7 @@ export const LINK = `(stereo) => {
       }
       return [0, stereo ? [...o, ...fm] : o];
     }
-    if (cmd === 16) return [0, [...le(d.state), ...le(2048), ...le(d.entries.length), ...le(1 << 24), ...le(1 << 20), ...le(64)]];
+    if (cmd === 16) return [0, [...le(d.state), ...le(2048), ...le(d.entries.length), ...le(1 << 24), ...le(1 << 20), ...le(d.nf || 64)]];
     if (cmd === 17) return [0, [0]];
     if (cmd === 18 && d.full) return [1, []];
     if (cmd === 18) { d.state = 2; d.w = { frames: rd(p, 0), fmt: p[4], folder: p[5], name: String.fromCharCode(...p.slice(10)), data: [] }; d.begins.push(d.w.name + "/" + d.w.fmt); return [0, [...le(d.entries.length), ...le(0)]]; }
@@ -37,8 +37,23 @@ export const LINK = `(stereo) => {
       return [0, stereo ? [...o, ...fm] : o];
     }
     if (cmd === 23) return [0, [0, 1, 2, 3].flatMap((j) => txt(d.folders[p[0] + j] || "", 24))];
-    if (cmd === 30) { d.folders.push(String.fromCharCode(...p.slice(1))); return [0, [d.folders.length - 1, 0]]; }
-    if (cmd === 31) return [0, [0, ...Array(64).fill(255)]];
+    const parent = (f) => (d.parents || [])[f] ?? 255, find = (at, name) => d.folders.findIndex((n, f) => n && n === name && parent(f) === at);
+    if (cmd === 30) {                                        // the folder there, else made; refused past NF
+      const name = String.fromCharCode(...p.slice(1)), was = d.parents ? find(p[0], name) : -1;
+      if (was >= 0) return [0, [was, 0]];
+      if (d.folders.length >= (d.nf || 64)) return [1, []];
+      d.folders.push(name); if (d.parents) d.parents[d.folders.length - 1] = p[0];
+      return [0, [d.folders.length - 1, 0]];
+    }
+    if (cmd === 77 && d.parents) { const e = d.entries[p[0] | p[1] << 8]; if (!e || !d.folders[p[2]]) return [1, []]; e.folder = p[2]; return [0, []]; }
+    if (cmd === 78 && d.parents) { if (p[0] < 2 || find(p[1], d.folders[p[0]]) >= 0) return [1, []]; d.parents[p[0]] = p[1]; return [0, []]; }
+    if (cmd === 103 && d.renames) {                         // RENAME (lib.c smp_lib_name_set)
+      const k = p[1] | p[2] << 8, name = String.fromCharCode(...p.slice(3));
+      if (!name || (p[0] ? k < 2 || !d.folders[k] || find(parent(k), name) >= 0 : !d.entries[k])) return [1, []];
+      if (p[0]) d.folders[k] = name; else d.entries[k].name = name;
+      return [0, []];
+    }
+    if (cmd === 31) return [0, [0, ...Array.from({ length: 64 }, (_, f) => (d.parents || [])[f] ?? 255)]];
     if (cmd === 102 && d.long) {                            // PAGE, D.long: the bytes a reply may have (lib.c lib_page)
       const op = p[0], of = op ? d.folders : d.entries, o = [];
       let k = p[1] | p[2] << 8;

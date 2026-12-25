@@ -7,16 +7,16 @@
 // The +Drive library is Wishes' (its sample link, the host's WishesLink: call(cmd, payload, timeout, tries), dev);
 // its commands and replies: Wishes' site/index.html (C.LIB, libList, libTree, readLib), csrc/sampler/lib.c.
 // STAGE 1 (shown to the User first): both trees and the drag; sending lands in stage 2.
-import { el, statusLine, bytesText, errorText, multiSelect, ask, linkTransfer } from "./ui.js";
+import { el, statusLine, bytesText, errorText, multiSelect, ask, askText, icon, iconButton, linkTransfer } from "./ui.js";
 import { localPane } from "./localdir.js";
 import { twoPanes } from "./twopanes.js";
 import { readAll as readSidecars, usedInByName } from "./sidecar.js";
 import { openFast, audioInUse, FAST_FROM, FREE_AUDIO } from "./fastlink.js";
 
 const AUDIO = [".wav", ".wave", ".aif", ".aiff", ".aifc", ".flac", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".caf"];
-const DRAG = { local: "application/x-multitone-sample", device: "application/x-multitone-libentry" };
+const DRAG = { local: "application/x-multitone-sample", device: "application/x-multitone-libentry", move: "application/x-multitone-libmove" };
 // Wishes' sample link 5+ (v0.31): the +Drive library, little-endian; 7 (v0.40): folders inside folders
-const LIB = { ENTRY: 15, INFO: 16, FOLDER: 17, BEGIN: 18, WRITE: 19, END: 20, LIST: 21, DELETE: 22, FOLDERS: 23, DROP: 26, FOLDER_IN: 30, TREE: 31 };
+const LIB = { ENTRY: 15, INFO: 16, FOLDER: 17, BEGIN: 18, WRITE: 19, END: 20, LIST: 21, DELETE: 22, FOLDERS: 23, DROP: 26, FOLDER_IN: 30, TREE: 31, MOVE: 77, MOVE_FOLDER: 78, RENAME: 103 };
 const DSP_RATE = 48000, LONG_MAX = 35, FOLDER_MAX = 31;
 // Wishes' sample code (the host's page: its classic script's global DN2, site/index.html): WAV/AIFF reading, the
 // library's sample bytes and BEGIN payload, folder levels, adler-32. Used as it is, never copied (one proven path)
@@ -94,7 +94,7 @@ export function mountSamples(panel, ctx) {
   let shownIds = [];
   const dsel = multiSelect("Delete the ticked ones from the +Drive", (ids) => delLib(ids));
   dsel.bind(() => shownIds, () => render());
-  dsel.onchange = () => { usedBtn.disabled = !oneSample(); panes?.sync(); };
+  dsel.onchange = () => { usedBtn.disabled = !oneSample(); moveBtn.disabled = !dsel.chosen.size || !canMove(); panes?.sync(); };
   const again = el("button", { class: "quiet", title: "Read the +Drive library again", "aria-label": "Read the +Drive library again", onclick: () => read() }, "↻");
   const upBtn = el("button", { class: "quiet", title: "One level up", "aria-label": "One level up", disabled: true, onclick: () => go(parentOf(here)) }, "↑");
   // USED IN (2026-12-10, spec/sample-sidecar.md 6.1): the projects whose sidecar lists the one ticked sample, read
@@ -117,6 +117,80 @@ export function mountSamples(panel, ctx) {
         + (r.unknown.length ? `; ${r.unknown.length} unknown (no current sidecar)` : ""), "ok");
     } catch (x) { st.set(`Used in: ${errorText(x)}`, "err"); }
   }
+  // ---- folders and names (the User, 2026-12-25: "a button to create folder, rename etc.") ----
+  // New folder: sample link 7 (FOLDER_IN); Move: link 9; Rename: RENAME, asked for once a connection (an older firmware has
+  // no such command: no pencils)
+  const newBtn = el("button", { class: "quiet", disabled: true, title: "New folder", "aria-label": "New folder", "data-act": "newfolder", onclick: () => newFolder() }, icon("newfolder"));
+  const moveBtn = el("button", { class: "quiet", disabled: true, title: "Move the ticked ones to a folder (or drag them onto it)", "aria-label": "Move to a folder", "data-act": "move", onclick: () => moveTo() }, icon("moveto"));
+  const proto = () => ctx.link()?.dev?.proto ?? 0;
+  const canMove = () => !!lib && proto() >= 9;
+  let renames = false, renamesOf = null;                   // RENAME is there: known for this connection (link.dev)
+  async function askRename(link) {
+    if (renamesOf === link.dev) return;
+    const dev = link.dev;
+    renames = await link.call(LIB.RENAME, [0, 0xFF, 0xFF], 1500, 2).then(() => true, (e) => e.status === 1);   // (no name: refused)
+    renamesOf = dev;
+  }
+  const FULL = () => `The DN2 holds ${lib.nf || 64} folders at most, every folder inside a folder counts`;
+  /** what the DN2 keeps of a name: capitals, plain letters, MAX of them */
+  const nameBytes = (s, max) => [...String(s).trim().toUpperCase()].map((ch) => ch.charCodeAt(0)).map((c) => (c >= 32 && c < 127 ? c : 63)).slice(0, max);
+  const kept = (s, max) => String.fromCharCode(...nameBytes(s, max));
+  const folderIn = (p, name) => lib.folders.findIndex((n, f) => n && parentOf(f) === p && n === name);
+  /** a change on the DN2's library, then the library read again */
+  async function change(label, fn, done) {
+    if (sending) return;
+    let bad = "";
+    await linkTransfer(ctx.link(), () => ctx.job(label, fn)).catch((e) => { bad = errorText(e); });
+    await read();
+    st.set(bad ? `${label}: ${bad}` : done, bad ? "bad" : "ok");
+  }
+  async function newFolder() {
+    if (!lib || linkWhy()) return;
+    if (lib.folders.filter(Boolean).length >= (lib.nf || 64)) { st.set(`${FULL()}: delete or merge some first.`, "warn"); return; }
+    const inside = here >= 0, max = inside ? FOLDER_MAX - 1 : FOLDER_MAX;
+    const name = kept((await askText(inside ? `New folder in ${pathOf(here)}` : "New folder", "", max)) ?? "", max);
+    if (!name) return;
+    if (folderIn(here, name) >= 0) { st.set(`${name} is there already.`, "warn"); return; }
+    if (chain(here).length >= 6) { st.set("The DN2 keeps folders 6 levels deep at most.", "warn"); return; }
+    await change(`New folder ${name}`, () => ctx.link().call(LIB.FOLDER_IN, [inside ? here : 0xFF, ...nameBytes(name, max)], 10000), `Folder ${name} made.`);
+  }
+  /** a sample's or a folder's new name (its pencil) */
+  async function rename(kind, k, was, max) {
+    const name = kept((await askText(`Rename ${was}`, was, max)) ?? "", max);
+    if (!name || name === was || !lib) return;
+    if (kind && folderIn(parentOf(k), name) >= 0) { st.set(`${name} is there already.`, "warn"); return; }
+    await change(`Rename ${was}`, () => ctx.link().call(LIB.RENAME, [kind, k & 255, k >> 8, ...nameBytes(name, max)], 10000), `${was} is now ${name}.`);
+  }
+  const pencil = (kind, k, was, max) => el("td", { class: "acts" }, renames && (!kind || k >= 2) && iconButton("rename", "Rename", () => rename(kind, k, was, max)));
+  /** move IDS (entry numbers, "f<N>" folders with all they hold) into folder TO (-1: the top, folders only) */
+  async function moveInto(ids, to) {
+    if (!canMove() || linkWhy() || sending) return;
+    const picked = ids.filter((x) => typeof x === "string").map((x) => +x.slice(1)).filter((f) => f >= 2);
+    // what is inside a picked folder goes with it
+    const folders = picked.filter((f) => !picked.some((g) => g !== f && under(f, g)) && parentOf(f) !== to);
+    const rows = lib.rows.filter((e) => ids.includes(e.k) && e.folder !== to && !picked.some((f) => under(e.folder, f)));
+    const why = to < 0 && rows.length ? "A sample is always in a folder: pick one." : folders.some((f) => under(to, f)) ? "A folder cannot go into itself."
+      : folders.map((f) => folderIn(to, libName(f)) >= 0 && `${libName(f)} is there already.`).find(Boolean) || "";
+    if (why) { st.set(why, "warn"); return; }
+    if (!rows.length && !folders.length) return;
+    const n = rows.length + folders.length, where = to < 0 ? "the top" : pathOf(to), failed = [];
+    await change(`Moving ${n} to ${where}`, async () => {
+      for (const f of folders) await ctx.link().call(LIB.MOVE_FOLDER, [f, to < 0 ? 0xFF : to], 10000).catch((e) => { failed.push(libName(f)); if (!e.status) throw e; });
+      for (const [i, e] of rows.entries()) { ctx.progress(i, rows.length); await ctx.link().call(LIB.MOVE, [e.k & 255, e.k >> 8, to], 10000).catch((x) => { failed.push(e.name); if (!x.status) throw x; }); }
+    }, `${n} moved to ${where}.`);
+    ctx.progress(null); dsel.clear();
+    if (failed.length) st.set(`Not moved: ${failed.join(", ")} (too deep, or a name too long there).`, "warn");
+  }
+  async function moveTo() {
+    const ids = [...dsel.chosen];
+    if (!ids.length || !canMove()) return;
+    const list = lib.folders.map((n, f) => (n ? f : -1)).filter((f) => f >= 0).sort((a, b) => pathOf(a).localeCompare(pathOf(b), undefined, { numeric: true }));
+    const pick = el("select", { "aria-label": "Folder" }, ...(ids.every((x) => typeof x === "string") ? [el("option", { value: "-1" }, "+DRIVE (the top)")] : []), ...list.map((f) => el("option", { value: String(f) }, pathOf(f))));
+    if (await ask([`Move ${ids.length} to`, pick])) await moveInto(ids, +pick.value);
+  }
+  /** a row that can be dragged onto a folder of the same side: its ID, or all the ticked ones when it is one of them */
+  const dragging = (id) => ({ draggable: canMove() ? "true" : null, ondragstart: (ev) => {
+    ev.dataTransfer.setData(DRAG.move, JSON.stringify(dsel.chosen.has(id) ? [...dsel.chosen] : [id])); ev.dataTransfer.effectAllowed = "copyMove"; } });
   /** show folder F (-1 the top); the folder shown is where Send goes */
   function go(f) { here = f; target = f < 0 ? null : f; render(); panes?.sync(); }
   const libName = (f) => (lib && lib.folders[f]) || `FOLDER ${f + 1}`;
@@ -148,6 +222,7 @@ export function mountSamples(panel, ctx) {
       target !== (here < 0 ? null : here) ? ` · Send → ${target == null ? "+DRIVE" : libName(target)}` : "");
   }
   function render() {
+    newBtn.disabled = !lib || proto() < 7;
     if (lib && here >= 0 && !lib.folders[here] && !lib.rows.some((e) => under(e.folder, here))) here = -1;   // gone: the top
     drawCrumb();
     if (!lib) { shownIds = []; tbody.replaceChildren(el("tr", {}, el("td", {}), el("td", { class: "note", colspan: "2" }, linkWhy() || "Reading the +Drive library…"))); return; }
@@ -159,10 +234,10 @@ export function mountSamples(panel, ctx) {
     // a sample's row: its tick, a click selects it (the same selection as everywhere: the User, 2026-11-27)
     const sampleRow = (e, f, depth) => {
       ids.push(e.k);
-      return el("tr", { "data-slot": `f${f}`, class: dsel.chosen.has(e.k) ? "sel" : null, onclick: (ev) => dsel.rowClick(ev, e.k) },
+      return el("tr", { ...dragging(e.k), "data-slot": `f${f}`, class: dsel.chosen.has(e.k) ? "sel" : null, onclick: (ev) => dsel.rowClick(ev, e.k) },
         el("td", {}, dsel.box(e.k)),
         el("td", { style: `padding-left:${pad(depth)}`, title: `entry ${e.k}` }, e.name, e.fmt === 2 && el("span", { class: "tag", title: "stereo", style: "margin-left:6px" }, "ST")),
-        el("td", { class: "num note" }, bytesText(sizeOf(e))));
+        el("td", { class: "num note" }, bytesText(sizeOf(e))), pencil(0, e.k, e.name, LONG_MAX));
     };
     const samplesIn = (f) => lib.rows.filter((e) => e.folder === f).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
     const walk = (p, depth) => {
@@ -173,7 +248,7 @@ export function mountSamples(panel, ctx) {
         const key = `f${f}`, can = held.length || (f >= 2 && (ctx.link()?.dev?.proto ?? 0) >= 6);   // (folders 0-1: the instrument's own)
         if (can) ids.push(key);
         // ▸ opens it, its name picks where Send goes, a click elsewhere selects it (all it holds), a double-click goes in
-        rows.push(el("tr", { class: "folder" + (f === target ? " here" : "") + (dsel.chosen.has(key) ? " sel" : ""), "data-slot": key, title: "Double-click to go in",
+        rows.push(el("tr", { ...(f >= 2 ? dragging(key) : {}), class: "folder" + (f === target ? " here" : "") + (dsel.chosen.has(key) ? " sel" : ""), "data-slot": key, title: "Double-click to go in",
           onclick: (ev) => {
             if (ev.detail > 1) return;
             if (ev.target.closest(".lname")) { pickTarget(f); return; }
@@ -184,7 +259,7 @@ export function mountSamples(panel, ctx) {
           el("td", {}, can && dsel.box(key)),
           el("td", { style: `padding-left:${pad(depth)}`, title: pathOf(f) }, el("span", { class: "tw" }, open ? "▾" : "▸"),
             el("b", { class: "lname", title: "Send goes here" }, libName(f)), el("span", { class: "note" }, ` ${what}`)),
-          el("td", { class: "num note" }, held.length ? bytesText(held.reduce((a, e) => a + sizeOf(e), 0)) : "")));
+          el("td", { class: "num note" }, held.length ? bytesText(held.reduce((a, e) => a + sizeOf(e), 0)) : ""), pencil(1, f, libName(f), parentOf(f) < 0 ? FOLDER_MAX : FOLDER_MAX - 1)));
         if (open) {
           walk(f, depth + 1);
           samplesIn(f).forEach((e) => rows.push(sampleRow(e, f, depth + 1)));
@@ -228,6 +303,7 @@ export function mountSamples(panel, ctx) {
     await ctx.job("Reading the +Drive library", async () => {
       ctx.progress(0, 0);
       lib = await readLibrary(link, (d, n) => ctx.progress(d, n));
+      await askRename(link);
       const free = lib.room != null ? ` · ${bytesText(Math.max(0, lib.room - lib.used))} free` : "";
       st.set(`${lib.rows.length} of ${lib.cap.toLocaleString()} samples in ${lib.folders.filter(Boolean).length} folders${free}.`, "ok");
     }, { pause: false }).catch((e) => st.set(errorText(e), "bad")).finally(() => ctx.progress(null));
@@ -236,8 +312,16 @@ export function mountSamples(panel, ctx) {
   }
 
   const right = el("div", { class: "pane device" },
-    el("div", { class: "pane-head oneline" }, dsel.head, upBtn, el("span", { class: "where" }, crumb), again, usedBtn, dsel.btn),
+    el("div", { class: "pane-head oneline" }, dsel.head, upBtn, el("span", { class: "where" }, crumb), again, newBtn, moveBtn, usedBtn, dsel.btn),
     el("div", { class: "pane-body" }, el("table", {}, tbody)));
+  // the +Drive's own rows dropped on one of its folders (or on the path above: the folder shown): moved there
+  right.addEventListener("dragover", (ev) => { if (ev.dataTransfer.types.includes(DRAG.move)) { ev.preventDefault(); ev.dataTransfer.dropEffect = "move"; } });
+  right.addEventListener("drop", (ev) => {
+    if (!ev.dataTransfer.types.includes(DRAG.move)) return;
+    ev.preventDefault();
+    const row = ev.target.closest?.("tr[data-slot]");
+    moveInto(JSON.parse(ev.dataTransfer.getData(DRAG.move)), row ? +row.dataset.slot.slice(1) : here);
+  });
 
   // ---- sending (stage 2): each sample read, then BEGIN / WRITE / END into its folder; folders made level by level
   //      (FOLDER_IN) under the folder Send goes to; a whole folder keeps its own name (the User: "keeping at least
@@ -295,15 +379,6 @@ export function mountSamples(panel, ctx) {
     const nested = (link.dev.proto ?? 0) >= 7;
     const call = (cmd, payload, timeout, tries) => link.call(cmd, payload, timeout, tries);
     const made = new Map();                                // "parent/level" -> folder index
-    let swept = false;
-    async function dropEmptyFolders() {                    // the library full of folders: empty ones go, deepest first
-      let freed = 0, again = true;
-      while (again) {
-        again = false;
-        for (let f = (had.nf || 64) - 1; f >= 2; f--) if (f !== into && await call(LIB.DROP, [f], 10000, 1).catch(() => null)) { freed++; again = true; }
-      }
-      return freed;
-    }
     async function folderFor(levels) {
       let at = into == null ? -1 : into, key = String(at);
       for (const lv of levels) {
@@ -311,10 +386,8 @@ export function mountSamples(panel, ctx) {
         if (!made.has(key)) {
           const make = () => call(LIB.FOLDER_IN, [at < 0 ? 0xFF : at, ...folderBytes(lv)], 10000);
           const got = await make().catch(async (e) => {
-            if (/refused/.test(e.message) && !swept) { swept = true; if (await dropEmptyFolders()) return null; }
             throw new Error(/refused/.test(e.message) ? `folder ${lv}: the +Drive library has no room for another folder (${had.nf || 64} at most, every level counts)` : e.message);
           });
-          if (!got) { made.clear(); return folderFor(levels); }   // (the sweep took folders made here too: from the top)
           const p = got.payload;
           if (p[0] === 0xFF) throw new Error(`folder ${lv}: refused (${had.nf || 64} folders at most)`);
           made.set(key, p[0]);
@@ -322,6 +395,26 @@ export function mountSamples(panel, ctx) {
         at = made.get(key);
       }
       return at < 0 ? (await call(LIB.FOLDER, folderBytes("INCOMING"))).payload[0] : at;
+    }
+    // the folders this send needs and the DN2 does not have, against the room left: said before, not at the 129th
+    // (the User's send, 2026-12-25)
+    if (nested) {
+      const free = (had.nf || 64) - had.folders.filter(Boolean).length, fresh = new Set(), all = new Set();
+      let out = 0;
+      for (const j of jobs) {
+        let at = into ?? -1, key = `${at}`, inside = at >= 0, want = [];
+        for (const lv of D.folderLevels(j.rel.split("/").slice(0, -1).join("/"))) {
+          const name = String.fromCharCode(...folderBytes(lv)).slice(0, inside ? FOLDER_MAX - 1 : FOLDER_MAX);
+          const known = at === null ? -1 : had.folders.findIndex((n, f) => n === name && (had.parents[f] ?? -1) === at);
+          at = known >= 0 ? known : null; key = known >= 0 ? `${known}` : `${key}/${name}`; inside = true;
+          if (known < 0) want.push(key);
+        }
+        want.forEach((k) => all.add(k)); want = want.filter((k) => !fresh.has(k));
+        if (fresh.size + want.length > free) out++; else want.forEach((k) => fresh.add(k));
+      }
+      const empty = had.folders.filter((n, f) => n && f >= 2 && !had.rows.some((e) => e.folder === f) && !had.parents.includes(f)).length;
+      if (out && !(await ask([`Not enough folders on the DN2: these samples need ${all.size} more, and there is room for ${free}. It holds ${had.nf || 64} at most, every folder inside a folder counts.${empty ? ` ${empty} of them ${empty > 1 ? "are" : "is"} empty.` : ""}`,
+        `Send what fits? ${out} of ${jobs.length} would be left out. Cancel to delete or merge some folders first.`]))) { st.set("Nothing sent.", "warn"); return; }
     }
     sending = true; stopWanted = false; stopBtn.hidden = false; stopBtn.disabled = false; panes?.sync();
     let ok = 0, same = 0, fast = null, sent = 0, spent = 0, next = 0, idle = 0, okThen = 0;
@@ -391,7 +484,7 @@ export function mountSamples(panel, ctx) {
             if (raw && (e.lost || /no answer/.test(errorText(e)))) return true;   // turned on again below, this sample first
             failed.push([j.rel, errorText(e)]); showFailed(failed);
             st.set(`${j.rel}: ${errorText(e)}`, "bad");
-            if (/library has no room|no answer/.test(errorText(e))) { next++; throw e; }   // nothing after it would land either
+            if (/no answer/.test(errorText(e))) { next++; throw e; }   // nothing after it would land either
           }
         }
         return false;

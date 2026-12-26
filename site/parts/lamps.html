@@ -105,6 +105,15 @@
       if (!g.list.length || g0 + 8 >= g.total) return all;
     }
   }
+  /** (Wishes 2.1) lamp R's machines that cannot play 16 voices at their default settings: the release row's lamp entry
+   *  of its id and version, its info.short16 (dn2-wishes tools/dn2lamps.py lamp_short16), upper case; none without it */
+  function short16(r) {
+    for (const row of rels || []) {
+      const e = (row.lamps || []).find((x) => x && x.id === r.id && x.version === r.version);
+      if (e && e.info && Array.isArray(e.info.short16)) return new Set(e.info.short16.map((n) => String(n).toUpperCase()));
+    }
+    return new Set();
+  }
   async function toggle(i, r, tr) {
     const open = tr.nextElementSibling && tr.nextElementSibling.dataset.genies === String(r.k);
     if (open) { tr.nextElementSibling.remove(); openG.delete(r.k); return; }
@@ -112,15 +121,18 @@
     const w = document.createElement("tr"); w.dataset.genies = String(r.k);
     const c = cell(w, "Reading its genies…", "genies"); c.colSpan = COLS; tr.after(w);
     try {
-      const gs = await genieList(i), ul = document.createElement("ul");
+      const gs = await genieList(i), ul = document.createElement("ul"), short = short16(r);
+      let starred = false;
       for (const g of gs) {
-        const li = document.createElement("li");
-        li.append(`${g.name || `entry ${g.entry}`} `);
+        const li = document.createElement("li"), st = !!g.name && short.has(String(g.name).toUpperCase());
+        starred = starred || st;
+        li.append(`${g.name || `entry ${g.entry}`}${st ? "*" : ""} `);
         const k = document.createElement("span"); k.className = "gk"; k.textContent = `${g.kind} · `; li.append(k);
         const s = document.createElement("span"); s.className = g.state === 0 ? "st-ok" : "st-bad"; s.textContent = g.stateText; li.append(s);
         if (g.state === 0 && g.pool) { const q = document.createElement("span"); q.className = g.pool === "POOL FULL" ? "st-bad" : "gk"; q.textContent = ` · ${g.pool}`; li.append(q); }
         ul.append(li);
       }
+      if (starred) { const li = document.createElement("li"); li.className = "gk"; li.textContent = "* cannot play 16 voices at its default settings"; ul.append(li); }
       c.replaceChildren(gs.length ? ul : "No genie listed.");
     } catch (e) {
       c.textContent = /refused|unknown command|args|argument/i.test(String(e.message || e)) ? "This firmware does not list a lamp's genies (Wishes 2.0 does)." : `Reading its genies failed: ${e.message || e}`;

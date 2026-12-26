@@ -82,11 +82,11 @@ const FAKE_LINK = `
             return resolve({ status: 0, payload: p });
           }
           if (payload[0] === 1) return payload[1] < st.lamps.length ? resolve({ status: 0, payload: st.lamps[payload[1]] }) : fail(1);
-          if (payload[0] === 3) {          // op 3 I G: lamp 0 has one genie, TRX-SD, a machine, in, loaded
-            if (payload[1] !== 0 || window.fakeLink.noOp3) return fail(1);   // noOp3: a 2.0 build before op 3 refuses it
-            const g0 = payload[2] || 0, m = g0 === 0 ? 1 : 0, p = new Uint8Array(4 + 18 * m);
+          if (payload[0] === 3) {          // op 3 I G: lamp 0 has one genie, TRX-SD, a machine, in, loaded (multi: lamp 1, JUNO)
+            if (payload[1] !== (multi ? 1 : 0) || window.fakeLink.noOp3) return fail(1);   // noOp3: a 2.0 build before op 3 refuses it
+            const g0 = payload[2] || 0, m = g0 === 0 ? 1 : 0, p = new Uint8Array(4 + 18 * m), gn = multi ? "JUNO" : "TRX-SD";
             p[0] = 1; p[1] = 1; p[2] = g0; p[3] = m;
-            if (m) { p[4] = 0; p[5] = 2; p[6] = 0; p[7] = 0; p[8] = 2; p[9] = 58; [..."TRX-SD"].forEach((c, i) => { p[10 + i] = c.charCodeAt(0); }); }
+            if (m) { p[4] = 0; p[5] = 2; p[6] = 0; p[7] = 0; p[8] = 2; p[9] = multi ? 57 : 58; [...gn].forEach((c, i) => { p[10 + i] = c.charCodeAt(0); }); }
             return resolve({ status: 0, payload: p });
           }
           return resolve({ status: 0, payload: new Uint8Array([0]) });
@@ -106,7 +106,9 @@ const FAKE_LINK = `
   if (!multi) return;
   // the host's releases (dn2-wishes manager.html: wishes.json, wishes-lamps.js fetchLamps) and Multitone's selected slot
   const ver = (v) => v.split(".").reduce((a, x, i) => a | (Number(x) << (24 - 8 * i)), 0) >>> 0;
-  const rows = [{ release: "2.1.0", mod_version: "2.1.0", lamp_abi: "1.1", lamps: [{ id: "wishes", name: "WISHES SYNTH", bytes: 1500 }] },
+  // (Wishes 2.1) the lamp's info: what it adds, and its 16-voice star by the names the page and the DN2 show
+  const rows = [{ release: "2.1.0", mod_version: "2.1.0", lamp_abi: "1.1", lamps: [{ id: "wishes", name: "WISHES SYNTH", bytes: 1500, version: "0.1",
+    info: { adds: "2 machines: PLAITS, JUNO", short16: ["JUNO"], star16: ["JUNO"] } }] },
     { release: "2.0.0", mod_version: "2.0.0", lamp_abi: "1.0", lamps: [{ id: "wishes", name: "WISHES SYNTH", bytes: 1400 }] },
     { release: "1.1.1", mod_version: "1.1.1" }];
   const fetched = [];
@@ -148,7 +150,9 @@ async function multiChecks(b, url) {
   check("the selected slot's group first, marked: For Wishes 2.1.0 · lamp ABI 1.1, the selected slot",
     /^For Wishes 2\.1\.0 · lamp ABI 1\.1 the selected slot$/.test(rows[0])
       && await b.evaluate("document.querySelector('#lampRows tr.lgrp').classList.contains('here')"), rows[0]);
-  check("2.1's lamp in its group: entry 931, its version and lamp ABI, accepted", /^931 WISHES SYNTH 0\.1 1\.1 accepted 7 of 7/.test(rows[1]), rows[1]);
+  check("2.1's lamp in its group: entry 931, its version and lamp ABI, accepted", /^931 WISHES SYNTH JUNO\* 0\.1 1\.1 accepted 7 of 7/.test(rows[1]), rows[1]);
+  check("(2.1) its machines in its row, starred from the release's star16: JUNO*",
+    await b.evaluate("(() => { const d = [...document.querySelectorAll('#lampRows .lampin')][0]; return !!d && d.textContent === 'JUNO*' && /cannot play 16 voices/.test(d.title); })()"));
   check("2.0's group after it, not marked: For Wishes 2.0.0 · lamp ABI 1.0", rows[2] === "For Wishes 2.0.0 · lamp ABI 1.0"
     && !(await b.evaluate("document.querySelectorAll('#lampRows tr.lgrp')[1].classList.contains('here')")), rows[2]);
   check("2.0's lamp: for another Wishes, shown neutrally, never as an error",
@@ -168,6 +172,9 @@ async function multiChecks(b, url) {
   await b.click("#lampRelBtn");
   check("Add this release's lamps… asks first, with what it adds",
     await b.waitFor("document.getElementById('mgrDlg').open && /Add Wishes 2\\.1\\.0's 1 lamp \\(lamp ABI 1\\.1, 1,500 bytes\\) to the \\+Drive, for slot 12\\?/.test(document.getElementById('mgrDlgBody').textContent)", 2000),
+    await b.evaluate("document.getElementById('mgrDlgBody').textContent"));
+  check("(2.1) ... with each lamp's machines and their 16-voice star",
+    await b.evaluate("/WISHES SYNTH: PLAITS, JUNO\\*/.test(document.getElementById('mgrDlgBody').textContent) && /\\* cannot play 16 voices at its default settings/.test(document.getElementById('mgrDlgBody').textContent)"),
     await b.evaluate("document.getElementById('mgrDlgBody').textContent"));
   await b.evaluate("document.getElementById('mgrDlg').close('yes'); true");
   check("... sent: 1 sent, 1 deleted, used when Wishes 2.1.0 next starts",
@@ -244,7 +251,10 @@ try {
   check("Add this release's lamps… only with the host's release list (none on Multitone's site, wishes.json on Wishes')",
     await b.evaluate("document.getElementById('lampRelBtn').hidden === !window.WishesLampReleases"));
   check("keyed lamps grouped under their heading", rows[0] === "Keyed lamps (before Wishes 2.0)", rows[0]);
-  check("TRX-SD's row: entry 919, accepted, 1 of 1", /^919 TRX-SD TEST 0\.1 accepted 1 of 1/.test(rows[1]), rows[1]);
+  check("TRX-SD's row: entry 919, accepted, 1 of 1", /^919 TRX-SD TEST TRX-SD 0\.1 accepted 1 of 1/.test(rows[1]), rows[1]);
+  check("(2.1) its machines in its row without a click: TRX-SD, read once with op 3",
+    await b.evaluate("document.querySelector('#lampRows tr:nth-child(2) .lampin')?.textContent === 'TRX-SD'"),
+    await b.evaluate("document.querySelector('#lampRows tr:nth-child(2) .lampin')?.textContent || 'none'"));
   check("RIFT's row: refused, built for another base, and why", /^920 RIFT 0\.1 built for another base/.test(rows[2]) && /built for base 0x8a423132; this base is 0xfbcf4911/.test(rows[3]), rows.slice(2, 4).join(" | "));
   await b.click("#lampRows tr:nth-child(2) button.gn");
   check("click 1 of 1: its genies under the lamp (name, kind, in)", await b.waitFor("/TRX-SD machine · in · loaded/.test(document.querySelector('#lampRows td.genies')?.innerText || '')", 3000),
@@ -280,6 +290,13 @@ try {
   check("a lamp whose CRC fails is not sent", await b.waitFor(`/bad.lamp: not sent, the body's CRC failed/.test(${msg})`, 3000) && (await b.evaluate(sends)) === 1, await b.evaluate(msg));
   await b.evaluate(put(good.slice(0, 300), "cut.lamp"));
   check("a lamp cut short is not sent", await b.waitFor(`/cut.lamp: not sent, cut short or padded/.test(${msg})`, 3000) && (await b.evaluate(sends)) === 1, await b.evaluate(msg));
+  // (2.1, the User 2026-12-26) a lamp file's machines, read from its bytes: one class 3 description, CONTUR, type 41
+  const desc = Array(24).fill(0); [0x57, 0x44, 0x53, 0x43].forEach((x, i) => { desc[i] = x; }); desc[4] = 3; desc[5] = 41;
+  [..."CONTUR"].forEach((c, i) => { desc[8 + i] = c.charCodeAt(0); });
+  const one = lamp("riftx", "RIFT*", KEY, desc); one[64] = 2;
+  const fix = Buffer.from(one); fix.writeUInt32LE(zlib.crc32(fix.subarray(64)), 48); fix.writeUInt32LE(zlib.crc32(fix.subarray(0, 52)), 52);
+  await b.evaluate(put([...fix], "riftx.lamp"));
+  check("(2.1) a picked lamp file says what it holds, read from its bytes", await b.waitFor(`/riftx.lamp: in the \\+Drive library \\(entry 922\\), used at the next power-on\\. It holds 1 machine: CONTUR\\./.test(${msg})`, 4000), await b.evaluate(msg));
 
   // -- order, delete --
   await b.evaluate("(() => { const i = document.querySelector('#lampRows input[type=number]'); i.value = '4'; i.dispatchEvent(new Event('change')); return true; })()");

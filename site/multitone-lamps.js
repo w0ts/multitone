@@ -72,6 +72,28 @@
       return { id: text(b, 8, 8), version: lampVersion(b, 16, abi), name: text(b, 20, 12), key: u32(b, 36),
         abi, libs: b[33], entries: u16(b, 34) };
     }
+    /** (Wishes 2.1, the User 2026-12-26: see what is in a lamp before installing it) a lamp file's bytes (read() passed)
+     *  -> its descriptions in the file's order: [{kind: "insert" | "machine" | "wide machine", type, name, word}], the
+     *  name as the Digitone II shows it (dn2-wishes dnfw.waverider.lamp.contents and lampgen.c lg_desc read them alike:
+     *  a machine's 6 bytes at 65, a class 3 or wide machine's 6 at 8, an insert's 4 at 8, printable ASCII up to the
+     *  first other byte); a wide machine's number (its last 4 bytes) in word. [] when an entry lies outside the file */
+    const DKIND = { 1: "insert", 2: "machine", 3: "machine", 4: "wide machine" };
+    function contents(b) {
+      const libs = b[33], n = u16(b, 34), out = [];
+      for (let k = 0; k < n; k++) {
+        const e = C.HDR + 12 * libs + 24 * k;
+        if (e + 24 > b.length) return [];
+        const off = u32(b, e + 8), len = u32(b, e + 12);
+        if (off + len > b.length) return [];
+        if (b[e] !== 2 || len < 8) continue;
+        const r = b.subarray(off, off + len), cls = r[4];
+        const [at, w] = cls === 2 ? [65, 6] : cls === 3 || cls === 4 ? [8, 6] : [8, 4];
+        let name = "";
+        for (let i = 0; i < w && at + i < r.length; i++) { const c = r[at + i]; if (c < 0x20 || c >= 0x7F) break; name += String.fromCharCode(c); }
+        out.push({ kind: DKIND[cls] || `class ${cls}`, type: r[5], name, word: cls === 4 && len >= 28 ? u32(r, len - 4) : 0 });
+      }
+      return out;
+    }
     /** LAMPS STATUS op 0 -> the summary */
     function summary(p) {
       const s = { key: u32(p, 0), lamps: p[8], units: p[9], lib: u32(p, 10), format: p.length > 14 ? p[14] : 1,
@@ -120,7 +142,7 @@
       return [...le32(n), C.FMT, 0, ...le32(0), ...nm];
     }
     function adler(b) { let a = 1, h = 0; for (let i = 0; i < b.length; i++) { a = (a + b[i]) % 65521; h = (h + a) % 65521; } return ((h << 16) | a) >>> 0; }
-    return { C, read, fits, other, abiText, summary, record, libs, genies, stateText, begin, adler, crc32, hex, le16, le32 };
+    return { C, read, contents, fits, other, abiText, summary, record, libs, genies, stateText, begin, adler, crc32, hex, le16, le32 };
   })();
 
   // -- Wishes' sample link (7D 01): the framing of site/parts/samples.html's DN2.request / DN2.parse --

@@ -28,7 +28,8 @@
 #lampsPart .lamptbl button.gn:focus-visible { outline: 2px solid var(--accent-text); }
 #lampsPart .lamptbl td.genies { white-space: normal; padding-left: var(--sp-4, 2em); }
 #lampsPart .lamptbl td.genies ul { margin: 0; padding: 0; list-style: none; }
-#lampsPart .lamptbl td.genies .gk { color: var(--dim); }
+#lampsPart .lamptbl td.genies .gk, #lampsPart .lamptbl .lampin { color: var(--dim); }
+#lampsPart .lamptbl .lampin { white-space: normal; font-size: 0.9em; max-width: 28em; }
 </style>
 <!-- shared:lamps -->
   <div id="lampsHold" hidden>
@@ -71,8 +72,9 @@
   function ask(text) {
     const d = document.getElementById("mgrDlg");
     if (!d || !d.showModal) return Promise.resolve(window.confirm(text));
-    document.getElementById("mgrDlgBody").textContent = text;
-    return new Promise((res) => { d.addEventListener("close", () => res(d.returnValue === "yes"), { once: true }); d.showModal(); });
+    const body = document.getElementById("mgrDlgBody");
+    body.textContent = text; body.style.whiteSpace = "pre-line";        // (a release's lamps: one line each)
+    return new Promise((res) => { d.addEventListener("close", () => { body.style.whiteSpace = ""; res(d.returnValue === "yes"); }, { once: true }); d.showModal(); });
   }
   function shown(ok) {                   // the tab, through multitone-manager.js
     document.dispatchEvent(new CustomEvent("lamps-status", { detail: { ok } }));
@@ -105,14 +107,40 @@
       if (!g.list.length || g0 + 8 >= g.total) return all;
     }
   }
-  /** (Wishes 2.1) lamp R's machines that cannot play 16 voices at their default settings: the release row's lamp entry
-   *  of its id and version, its info.short16 (dn2-wishes tools/dn2lamps.py lamp_short16), upper case; none without it */
-  function short16(r) {
+  /** (Wishes 2.1, the User 2026-12-26) the machines of lamp R (an installed lamp's record, or a file's header) that cannot
+   *  play 16 voices at their default settings, by the names the Digitone II shows: the release row's lamp entry of its
+   *  id and version (SHA, when given, must match too), its info.star16 (dn2-wishes tools/dn2lamps.py lamp_star16, the
+   *  same table as the SYN overview's star); none without it */
+  function star16(r, sha) {
     for (const row of rels || []) {
-      const e = (row.lamps || []).find((x) => x && x.id === r.id && x.version === r.version);
-      if (e && e.info && Array.isArray(e.info.short16)) return new Set(e.info.short16.map((n) => String(n).toUpperCase()));
+      const e = (row.lamps || []).find((x) => x && x.id === r.id && x.version === r.version && (!sha || x.sha256 === sha));
+      if (e && e.info && Array.isArray(e.info.star16)) return new Set(e.info.star16.map(String));
     }
     return new Set();
+  }
+  const STAR_NOTE = "* cannot play 16 voices at its default settings";
+  /** NAMES with a star after each of STAR's: "CONTUR*, SPALL*, ..." */
+  const starred = (names, star) => names.map((n) => n + (star.has(n) ? "*" : "")).join(", ");
+  const machinesCache = new Map();       // "k version" -> the names op 3 gave (read once a lamp, kept across reads)
+  /** lamp I's genie names through op 3, once (null when the firmware does not list genies) */
+  async function machines(i, r) {
+    const key = `${r.k} ${r.version} ${r.id}`;
+    if (machinesCache.has(key)) return machinesCache.get(key);
+    let names = null;
+    try { names = (await genieList(i)).map((g) => g.name).filter(Boolean); } catch (_) { names = null; }
+    machinesCache.set(key, names);
+    return names;
+  }
+  /** a file's bytes -> "3 machines: CONTUR*, SPALL*, ORGAN*" (the star from the release list, by its sha256) */
+  async function fileContents(b, h) {
+    const cs = L.contents(b);
+    if (!cs.length) return "";
+    let sha = "";
+    try { sha = [...new Uint8Array(await crypto.subtle.digest("SHA-256", b))].map((x) => x.toString(16).padStart(2, "0")).join(""); } catch (_) { sha = ""; }
+    const star = sha ? star16(h, sha) : new Set();
+    const kinds = [...new Set(cs.map((c) => c.kind))];
+    const what = kinds.length === 1 ? `${cs.length} ${kinds[0]}${cs.length === 1 ? "" : "s"}` : `${cs.length} genies`;
+    return `${what}: ${starred(cs.map((c) => c.name), star)}${cs.some((c) => star.has(c.name)) ? ` (${STAR_NOTE})` : ""}`;
   }
   async function toggle(i, r, tr) {
     const open = tr.nextElementSibling && tr.nextElementSibling.dataset.genies === String(r.k);
@@ -121,27 +149,33 @@
     const w = document.createElement("tr"); w.dataset.genies = String(r.k);
     const c = cell(w, "Reading its genies…", "genies"); c.colSpan = COLS; tr.after(w);
     try {
-      const gs = await genieList(i), ul = document.createElement("ul"), short = short16(r);
-      let starred = false;
+      const gs = await genieList(i), ul = document.createElement("ul"), short = star16(r);
+      let any = false;
       for (const g of gs) {
-        const li = document.createElement("li"), st = !!g.name && short.has(String(g.name).toUpperCase());
-        starred = starred || st;
+        const li = document.createElement("li"), st = !!g.name && short.has(g.name);
+        any = any || st;
         li.append(`${g.name || `entry ${g.entry}`}${st ? "*" : ""} `);
         const k = document.createElement("span"); k.className = "gk"; k.textContent = `${g.kind} · `; li.append(k);
         const s = document.createElement("span"); s.className = g.state === 0 ? "st-ok" : "st-bad"; s.textContent = g.stateText; li.append(s);
         if (g.state === 0 && g.pool) { const q = document.createElement("span"); q.className = g.pool === "POOL FULL" ? "st-bad" : "gk"; q.textContent = ` · ${g.pool}`; li.append(q); }
         ul.append(li);
       }
-      if (starred) { const li = document.createElement("li"); li.className = "gk"; li.textContent = "* cannot play 16 voices at its default settings"; ul.append(li); }
+      if (any) { const li = document.createElement("li"); li.className = "gk"; li.textContent = STAR_NOTE; ul.append(li); }
       c.replaceChildren(gs.length ? ul : "No genie listed.");
     } catch (e) {
       c.textContent = /refused|unknown command|args|argument/i.test(String(e.message || e)) ? "This firmware does not list a lamp's genies (Wishes 2.0 does)." : `Reading its genies failed: ${e.message || e}`;
     }
   }
-  function row(r, why_, i) {
+  function row(r, why_, i, names) {
     const tr = document.createElement("tr");
     cell(tr, String(r.k), "num mono");
-    cell(tr, r.name || r.id).title = `id ${r.id}, ${r.bytes.toLocaleString("en")} bytes`;
+    const nc = cell(tr, r.name || r.id);
+    nc.title = `id ${r.id}, ${r.bytes.toLocaleString("en")} bytes`;
+    if (names && names.length) {          // (Wishes 2.1, the User 2026-12-26) what is in it, without opening the list
+      const star = star16(r), d = document.createElement("div");
+      d.className = "gk lampin"; d.textContent = starred(names, star); nc.append(d);
+      if (names.some((n) => star.has(n))) d.title = STAR_NOTE;
+    }
     cell(tr, r.version, "mono");
     cell(tr, r.abi || "", "mono");
     cell(tr, L.stateText(r.state), r.state <= 1 ? "st-ok" : L.other(r.state) ? "st-other" : "st-bad");
@@ -200,7 +234,7 @@
       tr.className = "lgrp" + (g.here ? " here" : ""); th.colSpan = COLS; th.textContent = g.title;
       if (g.here) { const p = document.createElement("span"); p.className = "pill ok"; p.textContent = slot && slot.wishes ? "the selected slot" : "this Wishes"; th.append(" ", p); }
       tr.append(th); out.push(tr);
-      for (const r of g.recs) { const x = lamps.find((y) => y.r === r); out.push(...row(r, x.why, x.i)); }
+      for (const r of g.recs) { const x = lamps.find((y) => y.r === r); out.push(...row(r, x.why, x.i, x.names)); }
     }
     $("lampRows").replaceChildren(...out);
     for (const t of [...$("lampRows").querySelectorAll("button.gn")]) if (openG.has(Number(t.dataset.k))) t.click();
@@ -235,7 +269,7 @@
       const got = [];
       for (let i = 0; i < sum.lamps; i++) {
         const r = L.record((await l.call(C.STATUS, [1, i])).payload);
-        got.push({ r, i, why: await why(r, i) });
+        got.push({ r, i, why: await why(r, i), names: r.state <= 1 ? await machines(i, r) : null });
       }
       lamps = got;
       draw();
@@ -264,6 +298,8 @@
   async function install(file) {
     const b = new Uint8Array(await file.arrayBuffer()), h = L.read(b), name = file.name.replace(/\.lamp$/i, "");
     if (h.bad) return msg(`${file.name}: not sent, ${h.bad}.`, "bad");
+    const inside = await fileContents(b, h);           // (Wishes 2.1) what it holds, read from its bytes
+    if (inside) msg(`${file.name}: ${inside}. Sending…`);
     if (sum && !h.abi && h.key !== sum.key) return msg(`${file.name}: not sent, it is built for base ${L.hex(h.key)} and this base is ${L.hex(sum.key)}: the Digitone II would refuse it.`, "bad");
     // a lamp of another lamp ABI goes in: another slot's Wishes loads it (the User, 2026-12-25: not an error)
     const w = h.abi && sum && !L.fits(h.abi, sum.abi) ? ML.wishesOf(byAbi(), h.abi) : null;
@@ -274,8 +310,8 @@
       for (let o = 0; o < b.length; o += 512) await l.call(C.WRITE, [...L.le32(o), ...b.subarray(o, Math.min(o + 512, b.length))], 5000, 1);
       await l.call(C.END, L.le32(L.adler(b)), 20000, 1);
       sent.push({ k, name: h.name || name });
-      msg(w !== null ? `${file.name}: in the +Drive library (entry ${k}), for lamp ABI ${h.abi}${w ? ` (${w})` : ""}: this Wishes (lamp ABI ${sum.abi || "none"}) does not load it.`
-        : `${file.name}: in the +Drive library (entry ${k}), used at the next power-on.`);
+      msg((w !== null ? `${file.name}: in the +Drive library (entry ${k}), for lamp ABI ${h.abi}${w ? ` (${w})` : ""}: this Wishes (lamp ABI ${sum.abi || "none"}) does not load it.`
+        : `${file.name}: in the +Drive library (entry ${k}), used at the next power-on.`) + (inside ? ` It holds ${inside}.` : ""));
     });
   }
   /** "Add this release's lamps…": the target release's lamps, each file checked, then sent (its own older copies, the
@@ -292,8 +328,15 @@
     if (t.error) return msg(`No lamps added: ${t.error}.`, "bad");
     const row = t.row, abi = String(row.lamp_abi), n = row.lamps.length;
     const bytes = row.lamps.reduce((a, e) => a + (e.bytes || 0), 0);
+    const list = row.lamps.map((e) => {      // (Wishes 2.1) what each lamp holds, its 16-voice star (info, from the release)
+      const ad = e.info && e.info.adds ? String(e.info.adds).replace(/^[^:]*: /, "") : "";
+      const sh = new Set(e.info && Array.isArray(e.info.short16) ? e.info.short16 : []);
+      return `${e.name || e.id}${ad ? `: ${ad.split(", ").map((x) => x + (sh.has(x) ? "*" : "")).join(", ")}` : ""}`;
+    });
+    const anyStar = row.lamps.some((e) => e.info && Array.isArray(e.info.short16) && e.info.short16.length);
     if (!(await ask(`Add Wishes ${row.release}'s ${n} lamp${n === 1 ? "" : "s"} (lamp ABI ${abi}, ${bytes.toLocaleString("en")} bytes) to the +Drive, for ${t.label}?`
-      + ` Older copies of these lamps for lamp ABI ${abi} are replaced; lamps for other Wishes versions stay.`))) return;
+      + ` Older copies of these lamps for lamp ABI ${abi} are replaced; lamps for other Wishes versions stay.`
+      + (list.length ? `\n\n${list.join("\n")}${anyStar ? `\n\n${STAR_NOTE}` : ""}` : "")))) return;
     while (busy) await new Promise((r) => setTimeout(r, 50));
     busy = true;
     try {

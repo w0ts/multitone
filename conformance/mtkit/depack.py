@@ -9,7 +9,7 @@ from .syx import be32
 
 IMAGE = 0x40000400              # mt.h MT_IMAGE: where MAIN OS runs
 IMG_MIN = 0x00100000            # mt.h MT_IMG_MIN
-IMG_MAX = 0x00400000            # s1.h MT1_IMG_MAX
+IMG_MAX = 0x00500000            # s1.h MT1_IMG_MAX (5 MiB since stage 1 1.3.0; 4 MiB until 1.2.x)
 GAMMA_MAX = 0x02000000
 BIAS, REUSE, FAR = 767, 2, 3328
 

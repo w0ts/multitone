@@ -104,7 +104,8 @@ def check_main_os(fw: Firmware) -> list[Result]:
         return [Result(FAIL, "main-os", "section 3 is not what stage 1 reads (destination 0x40000400, stream length, byte sum)")]
     img = depack(found[0], IMG_MAX)
     if img is None:
-        return [Result(FAIL, "depack", "section 3 does not unpack within stage 1's bounds (4 MiB, no read past the stream)")]
+        return [Result(FAIL, "depack", f"section 3 does not unpack within stage 1's bounds ({IMG_MAX:,} B, no read past "
+                                       "the stream)")]
     fw.image = img
     out = [Result(PASS, "main-os", f"section 3 at {found[1]:#x}, {found[2]:,} B stored, byte sum right"),
            Result(PASS, "depack", f"MAIN OS unpacks to {len(img):,} B (CRC {crc32(img):08x})")]
@@ -222,11 +223,19 @@ def receiver_reason(payload: bytes, img_len: int, r0_len: int) -> int:
 
 def check_fit(fw: Firmware) -> list[Result]:
     c = fw.cont.data
-    ok = sl.MIN_LEN <= len(c) <= sl.ROOM
-    out = [Result(PASS if ok else FAIL, "container-size", f"container {len(c):,} B; a slot takes up to {sl.ROOM:,} B")]
-    h = sl.parse_header(sl.header_v1(c, "TEST") + bytes(64))
-    ok = h.version == 1 and h.length == len(c) and h.crc == crc32(c)
-    out.append(Result(PASS if ok else FAIL, "slot-v1", f"format v1: {len(c):,} B, CRC {crc32(c):08x}, header reads back"))
+    # a v2 slot (what every receiver since protocol 4 installs) stages only the ranges, so the container itself is
+    # bound by the SPI NOR's span its offsets live in; a whole container is staged only in format v1 (stage 1 1.3.0)
+    ok = sl.MIN_LEN <= len(c) <= sl.NOR_SPAN
+    out = [Result(PASS if ok else FAIL, "container-size",
+                  f"container {len(c):,} B; the OS container's span is {sl.NOR_SPAN:,} B")]
+    if len(c) > sl.ROOM:
+        out.append(Result(INFO, "slot-v1", f"format v1: {len(c):,} B, over stage 1's v1 room ({sl.ROOM:,} B): "
+                                           "it installs as v2 only (receivers since protocol 4 take v2 only)"))
+    else:
+        h = sl.parse_header(sl.header_v1(c, "TEST") + bytes(64))
+        ok = h.version == 1 and h.length == len(c) and h.crc == crc32(c)
+        out.append(Result(PASS if ok else FAIL, "slot-v1",
+                          f"format v1: {len(c):,} B, CRC {crc32(c):08x}, header reads back"))
     try:
         s2 = sl.slot_v2(c)
     except ValueError as e:

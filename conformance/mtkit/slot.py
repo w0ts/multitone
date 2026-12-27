@@ -14,8 +14,10 @@ from .syx import be32, crc32
 
 MAGIC_SLOT = 0x4D54534C         # 'MTSL'
 BASE = 0x0112                   # the only stock version stage 1 takes
-CONT_MAX = 0x002F0000           # s1.h MT1_CONT_MAX: MT_WIN_END - MT1_CONT_AT (3 MiB - 64 KiB since 1.1)
-ROOM = CONT_MAX - 512           # the largest v1 container (BEGIN's limit)
+CONT_MAX = 0x001F0000           # s1.h MT1_CONT_MAX: MT_WIN_END - MT1_CONT_AT (2 MiB - 64 KiB since stage 1 1.3.0;
+                                # 3 MiB - 64 KiB in 1.1..1.2.x)
+ROOM = CONT_MAX - 512           # the largest v1 container stage 1 stages whole (BEGIN's limit, slot_check's)
+CONT_TABLE = 0x20               # stage1.c CONT_TABLE: a v1 container's header and table at least
 V2_ROOM = CONT_MAX - 512        # s1.h MT1_V2_ROOM: the v2 ranges, each padded to 4
 NOR_SPAN = 0x00400000 - 0x00080000
 RANGES = 4
@@ -111,6 +113,9 @@ def parse_header(h: bytes) -> Header:
             return Header(0, "v1 header CRC differs")
         if base != BASE:
             return Header(0, f"base {base:#06x}, not 0x0112")
+        if not CONT_TABLE <= length <= ROOM:          # stage1.c slot_check (1.3.0: the container part is smaller)
+            return Header(0, f"v1 container {length:,} B outside stage 1's v1 room ({CONT_TABLE}..{ROOM:,} B): "
+                             "stage 1 boots stock instead; reinstall it as v2")
         return Header(1, "", length, crc, name)
     if ver == 2:
         if len(h) < 128 or be32(h, 124) != crc32(h[:124]):

@@ -19,7 +19,8 @@
  *   4 END     -> u32 the CRC-32 read back, u32 the reason; every sector read back from the +Drive, the CRC BEGIN's,
  *                the install checks (protocol 4, below) passed, THEN the header written (last): status 0; a CRC or a
  *                read that fails: status 3; a check that fails: status 1 and its reason; no header either way
- *   5 PICK    u32 slot (0: none) -> the root written: that pick, pending 0, tries 0 (refused for an empty slot)
+ *   5 PICK    u32 slot (0: none) -> the root written: that pick, pending 0, tries 0 (refused for an empty slot, and
+ *             since 1.3.0 for a v1 slot whose container is over the booting stage 1's v1 room: stage 1 would not boot it)
  *   6 FORGET  u32 slot -> its header zeroed; the root's pick cleared if it was that slot
  *   7 SLOT    u32 slot -> its header sector's first 128 B (a v1 header is 64 B; zeros when empty)
  *   8 BEGIN2  as BEGIN, then u32 img_len, u32 img_crc, u32 nranges, 4 x (u32 off, u32 len, u32 crc): a slot in format
@@ -342,17 +343,37 @@ static u32 rx_room(const struct mt1_slot2 *h)   /* (one copy for the two callers
 #define RX_ROOM(h) rx_room(h)
 #endif
 
+/* a valid slot for PICK and NOTE (1.3.0, the User 2026-12-27: the window's container part shrank to 2 MiB - 64 KiB):
+ * a v1 header's container must fit the v1 room of the stage 1 that boots it (s1.h MT1_CONT_MAX - 512), as stage 1
+ * refuses a v1 slot over it at boot (stock goes on, nothing written); ERASE may still remove such a slot, and it is
+ * reinstalled as v2. Stage 1's own receiver asks stage 1's own check (stage1.c mt1_slot_check: PICK takes exactly what
+ * boots, and the kernel chunk had 8 B free); a guest's uses the booting stage 1's v1_room (s1.h mt1_lim_get) */
+#ifndef MT1_KERNEL
+static u32 rx_v1room(void)
+{
+    struct mt1_lim l;
+    mt1_lim_get(&l);
+    return l.v1_room;
+}
+#endif
+
 static int slot_valid(u32 slot)
 {
     if (slot == 0 || slot >= MT_SLOTS || MT_READ(MT1_SLOT_SECTOR(slot), 512u, sec))
         return 0;
+#ifdef MT1_KERNEL
+    mt_crc_init();      /* (kernel.c's table: STOP's and the format guard's boots return before stage 1 builds it, and
+                           the receiver runs on them; a rebuild writes the same values, so a reader meanwhile is safe) */
+    return mt1_slot_check((const struct mt1_slot2 *)sec) != 0;
+#else
     const struct mt1_slot *h = (const struct mt1_slot *)sec;
     const struct mt1_slot2 *h2 = (const struct mt1_slot2 *)sec;
     if (h->magic != MT1_MAGIC_SLOT)
         return 0;
     if (h->version == MT1_VERSION)
-        return h->crc == crc(h, sizeof *h - 4u);
+        return h->crc == crc(h, sizeof *h - 4u) && h->cont_len <= rx_v1room();
     return h->version == MT1_VERSION2 && h2->crc2 == crc(h2, sizeof *h2 - 4u) && RX_ROOM(h2) != 0;
+#endif
 }
 
 /* --- the header recorder (MTHL, the User 2026-11-30; hlrec.h, docs/design/multitone/hdrlog.md) -------------------

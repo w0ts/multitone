@@ -209,14 +209,14 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
   // s1.h mt1_slot2_room over BEGIN2's fields (q: the request)
   const room2 = (q) => {
     const img = g32(q, 51), nr = g32(q, 59), len = g32(q, 7);
-    if (img < 0x100000 || img > 0x400000 || nr < 1 || nr > 4 || g32(q, 63) !== 0) return 0;
+    if (img < 0x100000 || img > 0x500000 || nr < 1 || nr > 4 || g32(q, 63) !== 0) return 0;
     let total = 0, next = 0;
     for (let k = 0; k < nr; k++) {
       const off = g32(q, 63 + 12 * k), ln = g32(q, 67 + 12 * k);
       if (ln === 0 || off < next || ln > 0x380000 || off > 0x380000 - ln) return 0;
       next = off + ln;
       const pad = (ln + 3) & ~3;
-      if (pad > 0x2F0000 - 512 - total) return 0;
+      if (pad > 0x1F0000 - 512 - total) return 0;
       total += pad;
     }
     return len === ((img + 511) & ~511) + total ? total : 0;
@@ -238,7 +238,7 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
       const len = g32(q, 7), base = g32(q, 15), v2 = cmd === 8;
       // protocol 4 (2.8; the kit's fake_dn2 _begin): format v1 refused V1, then the reasons in the receiver's order
       const why = beginReason || (proto >= 4 && !v2 ? R.V1 << 8 | 1 : q.length < (v2 ? 111 : 51) ? R.ROOM << 8 | 1 : a === 0 || a >= 63 ? R.SLOT << 8 | 1
-        : base !== 0x0112 ? R.BASE << 8 | 1 : v2 ? (room2(q) ? 0 : R.ROOM << 8 | 2) : len < 0x20 || len > 0x2F0000 - 512 ? R.ROOM << 8 | 3 : 0);
+        : base !== 0x0112 ? R.BASE << 8 | 1 : v2 ? (room2(q) ? 0 : R.ROOM << 8 | 2) : len < 0x20 || len > 0x1F0000 - 512 ? R.ROOM << 8 | 3 : 0);
       if (why) st = 1;
       else {
         d.slot = a; d.len = len; d.crc = g32(q, 11); d.base = base; d.name = q.slice(19, 51); d.fmt = v2 ? 2 : 1;
@@ -400,7 +400,12 @@ async function synthetic() {
   refuse("another instrument (product 43)", syxOf(ele3({ product: 43 })).syx, "not a Digitone II");
   refuse("built on 1.11", syxOf(ele3({ version: "1.11" })).syx, "OS 1.11");
   refuse("no MAIN OS", syxOf(ele3({ ids: [5, 2] })).syx, "section 3");
-  refuse("bigger than a slot", syxOf(ele3({ size: 0x300000 })).syx, "more than a slot");
+  refuse("bigger than the OS container's span", syxOf(ele3({ size: 0x390000 })).syx, "more than the OS container's span");
+  {   // stage 1 1.3.0: a container over a v1 slot's room is not refused (v2 stages only its ranges); only v1 is
+    const x = M.checkFirmware(syxOf(ele3({ size: 0x1F0000 })).syx);
+    check("over a v1 slot's room (2 MiB - 64 KiB - 512 B): no error, v1 marked as not possible",
+      !x.errors.length && /more than a v1 slot takes \(2031104 B\)/.test(x.v1error || ""), JSON.stringify([x.errors, x.v1error]));
+  }
   const broken = good.syx.slice(); broken[16 + 40] ^= 0x01;
   refuse("a bad packet checksum", broken, "bad checksum");
   refuse("not SysEx", random(5000, 3).map((b) => b & 0x7F), "not an Elektron OS file");
@@ -526,6 +531,13 @@ async function synthetic() {
   const nd = await m.info().catch((e) => e);
   check("no +Drive: status 4, said", nd.code === "device" && nd.message.includes("no +Drive"), nd.message);
   check("parseSlot: garbage is neither used nor empty", (() => { const x = M.parseSlot(1, random(64, 5)); return !x.used && !x.empty; })());
+  {   // stage 1 1.3.0: a v1 slot over the v1 room reads, marked v1Big (stage 1 boots stock instead; PICK refused)
+    const v1 = (len) => { const h = new Uint8Array(64); h.set([...be(0x4D54534C), ...be(1), ...be(0x0112), ...be(len)], 0);
+      h.set(be(M.crc32(h, 0, 60)), 60); return M.parseSlot(4, h); };
+    const a = v1(0x1F0000 - 512), b = v1(0x1F0000 - 511), w = v1(2135334);
+    check("parseSlot: a v1 slot at the v1 room is not v1Big, one byte over and Wishes 2.1.0's container are",
+      a.used && !a.v1Big && b.used && b.v1Big && w.used && w.v1Big, JSON.stringify([a.v1Big, b.v1Big, w.v1Big]));
+  }
   await checksProto4();
   await lockChecks();
   await noRecordChecks();

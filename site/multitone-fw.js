@@ -62,7 +62,7 @@
     FIRST: 1,
     LAST: 62,
     SECTOR: 512,
-    ROOM: 0x2F0000 - 512,      // s1.h MT1_CONT_MAX (3 MiB - 64 KiB since 1.1) - 512 (guestrx.c CONT_ROOM)
+    ROOM: 0x1F0000 - 512,      // s1.h MT1_CONT_MAX (2 MiB - 64 KiB since 1.3.0; 3 MiB - 64 KiB in 1.1..1.2.x) - 512: a v1 container
     MIN_LEN: 0x20,
     BASE: 0x0112,              // the guest's stock version: stage 1 takes 1.12 only
     NAME_BYTES: 32,            // 31 characters and a NUL
@@ -72,8 +72,8 @@
     VERSION2: 2,
     IMAGE: 0x40000400,         // mt.h MT_IMAGE
     IMG_MIN: 0x00100000,       // mt.h MT_IMG_MIN
-    IMG_MAX: 0x00400000,       // s1.h MT1_IMG_MAX
-    V2_ROOM: 0x2F0000 - 512,   // s1.h MT1_V2_ROOM: a v2 slot's ranges, each padded to 4
+    IMG_MAX: 0x00500000,       // s1.h MT1_IMG_MAX (5 MiB since 1.3.0; 4 MiB until 1.2.x: the receiver checks the booting stage 1's)
+    V2_ROOM: 0x1F0000 - 512,   // s1.h MT1_V2_ROOM: a v2 slot's ranges, each padded to 4
     NOR_SPAN: 0x00380000,      // mt.h MT_CONT_HI - MT_CONT_LO
     RANGES: 4,                 // mt.h MT_RANGES
     TRIES_MAX: 2,              // s1.h MT1_TRIES_MAX
@@ -231,7 +231,9 @@
     if (res.product !== C.PRODUCT_DN2) errors.push(`not a Digitone II firmware (product code ${res.product})`);
     if (!res.sections.includes(3)) errors.push("the file has no MAIN OS (section 3)");
     if (res.version !== "1.12") errors.push(`built on OS ${res.version || "?"}: Multitone takes firmwares built on OS 1.12 only`);
-    if (c.length > C.ROOM) errors.push(`the container is ${c.length} B, more than a slot takes (${C.ROOM} B)`);
+    // (a v2 slot stages only the ranges: the container is bound by its SPI NOR span; v1, the whole container, by ROOM)
+    if (c.length > C.NOR_SPAN) errors.push(`the container is ${c.length} B, more than the OS container's span (${C.NOR_SPAN} B)`);
+    if (c.length > C.ROOM) res.v1error = `the container is ${c.length} B, more than a v1 slot takes (${C.ROOM} B)`;
     res.crc = crc32(c);
     res.ok = !errors.length;
     if (res.ok) {                // format v2 (a receiver of protocol 2 takes it); its failure leaves v1
@@ -632,8 +634,10 @@
     for (let i = 24; i < 56 && d[i]; i++) name += String.fromCharCode(d[i]);
     // (v2: the image's length and CRC too; the CRC names a stock 1.12 slot that has no identity record, erase-split2.md 2.5)
     const v2 = version === C.VERSION2;
+    // (stage 1 1.3.0 and later stage a v1 container only up to ROOM: a larger v1 slot boots stock instead, its PICK is refused)
+    const v1Big = !v2 && get32(d, 12) > C.ROOM;
     return { slot: n, used: true, empty: false, format: version, name, base: get32(d, 8), len: get32(d, 12), crc: get32(d, 16), flags: get32(d, 20),
-      imgLen: v2 ? get32(d, 56) : null, imgCrc: v2 ? get32(d, 60) : null };
+      imgLen: v2 ? get32(d, 56) : null, imgCrc: v2 ? get32(d, 60) : null, v1Big };
   }
 
   class MtError extends Error {
@@ -1195,6 +1199,7 @@
       const v2 = i.proto >= 2 && fw.v2 ? fw.v2 : null;
       const untouched = (e) => Object.assign(e, { untouched: true });   // nothing reached the slot
       if (checks && !v2) throw untouched(new MtError("checks", `Not sent: ${reasonText(REASON.V1 << 8 | 1)}${fw.v2error ? ` (${fw.v2error})` : ""}.`));
+      if (!v2 && fw.v1error) throw untouched(new MtError("checks", `Not sent: ${fw.v1error}${fw.v2error ? ` (format v2: ${fw.v2error})` : ""}.`));
       const c = v2 ? v2.payload : fw.bytes, crc = crc32(c);
       if (v2 && crc !== v2.crc) throw new MtError("input", "the v2 payload changed since it was made");
       if (checks) {
@@ -1604,7 +1609,8 @@
       const zero = `<tr class="${pick === 0 ? "mtp-picked" : ""}"><td>0 (flash)${pick === 0 ? ' <span class="pill ok">selected</span>' : ""}</td>`
         + `<td class="mtp-name">1.12 + Multitone</td><td></td><td></td><td></td><td><div class="row"><button type="button" data-none="1">Select…</button></div></td></tr>`;
       const rows = [zero].concat(S.slots.filter((s) => !s.empty).map((s) => {
-        const name = s.used ? esc(slotText(s, { date: true })) : (s.error ? `not read: ${esc(s.error)}` : "not valid (an unfinished install, or damaged)");
+        const big = s.used && s.v1Big ? ` · format v1, ${fmt(s.len)} B: stage 1 1.3.0 and later boot a v1 slot only up to ${fmt(C.ROOM)} B; install it again (format v2)` : "";
+        const name = s.used ? esc(slotText(s, { date: true }) + big) : (s.error ? `not read: ${esc(s.error)}` : "not valid (an unfinished install, or damaged)");
         const pk = s.slot === pick ? ' <span class="pill ok">selected</span>' : "";
         const acts = `<div class="row">${s.used ? `<button type="button" data-pick="${s.slot}">Select…</button>` : ""}`
           + (s.used && s.notes ? `<button type="button" data-note="${s.slot}">Note…</button>` : "")

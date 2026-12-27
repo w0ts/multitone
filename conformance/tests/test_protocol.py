@@ -93,6 +93,47 @@ class Frames(unittest.TestCase):
                 self.assertEqual(raw[2], P.INFO | 0x80)
 
 
+def _c_define(name: str) -> int:
+    """a #define of the kit's stage 1 headers (s1.h, mt.h), evaluated: the conformance kit's twin of the C value"""
+    src = "".join((KIT.parent / "kit" / "csrc" / "multitone" / f).read_text() for f in ("mt.h", "s1.h"))
+    defs = dict(re.findall(r"^#define\s+([A-Z0-9_]+)\s+(.+?)\s*(?:/\*.*)?$", src, re.M))
+    expr = re.sub(r"\b(0x[0-9A-Fa-f]+|\d+)u\b", r"\1", defs[name])
+    return eval(re.sub(r"\b([A-Z][A-Z0-9_]+)\b", lambda m: str(_c_define(m.group(1))), expr))
+
+
+class StageOneLimits(unittest.TestCase):
+    """stage 1 1.3.0 (the User, 2026-12-27): the image part 5 MiB, the container part 2 MiB - 64 KiB"""
+
+    def test_the_kit_equals_s1h(self):
+        from mtkit import depack as D
+        self.assertEqual(D.IMG_MAX, _c_define("MT1_IMG_MAX"))
+        self.assertEqual(D.IMG_MAX, 5 << 20)
+        self.assertEqual(sl.CONT_MAX, _c_define("MT_WIN_END") - _c_define("MT1_CONT_AT"))
+        self.assertEqual(sl.CONT_MAX, (2 << 20) - (64 << 10))
+        self.assertEqual((sl.ROOM, sl.V2_ROOM), (sl.CONT_MAX - 512, _c_define("MT1_V2_ROOM")))
+
+    def test_an_image_over_4_mib_fits_v2(self):
+        rr = [(0, 16336, 0), (0x16D4DC, 639050, 0)]
+        staged = sum((n + 3) & ~3 for _, n, _ in rr)
+        for img_len in (4 << 20, (4 << 20) + 512 * 1024, sl.IMG_MAX):
+            self.assertEqual(sl.room(img_len, rr, ((img_len + 511) & ~511) + staged), staged, img_len)
+        over = sl.IMG_MAX + 4
+        self.assertEqual(sl.room(over, rr, ((over + 511) & ~511) + staged), 0)
+
+    def test_a_v1_slot_over_the_room_is_refused(self):
+        for length, ok in ((sl.ROOM, True), (sl.ROOM + 1, False), (2_135_334, False)):
+            cont = b"ELE3" + bytes(length - 4)
+            h = sl.parse_header(sl.header_v1(cont, "BIG"))
+            self.assertEqual(h.version, 1 if ok else 0, length)
+            if not ok:
+                self.assertIn("reinstall it as v2", h.why)
+            dn2 = FakeDN2(proto=P.PROTO)
+            dn2.write(slot_sector(5), sl.header_v1(cont, "BIG") + bytes(448))
+            st = Host(dn2.handle).ask(P.PICK, P.u32(5)).status
+            self.assertEqual(st, P.OK if ok else P.REFUSED, length)
+            self.assertEqual(dn2.root().pick, 5 if ok else 0)
+
+
 class Receiver(unittest.TestCase):
     def setUp(self):
         self.dn2 = FakeDN2(proto=3)                              # (protocol 3: format v1 taken; 4: ProtocolFour)

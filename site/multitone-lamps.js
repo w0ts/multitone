@@ -109,10 +109,10 @@
     }
     /** LAMPS STATUS op 3 I G -> lamp I's genies from G (Wishes 2.0 on; dn2-wishes docs/design/dsp-load/plugins.md 3.4). The
      * reply: format, the lamp's genies, G, m (0..8), then 18 bytes a genie: its entry in the lamp file, kind (1 insert,
-     * 2 machine, 3 FX, 0 no description), state (0 in, 1 refused at power-on, 2 in but its description refused), why,
+     * 2 and 3 machine, 4 wide machine, 0 no description: dn2-wishes lampgen.c), state (0 in, 1 refused at power-on, 2 in but its description refused), why,
      * pool (0 not in the pool, 1 copying in, 2 live, 3 refused by the plan: POOL FULL, 0xFF refused at power-on), type,
      * and its name (12 bytes). Ask again from G + 8 while G + 8 < the lamp's genies. */
-    const KIND = ["no description", "insert", "machine", "FX"];
+    const KIND = ["no description", "insert", "machine", "machine", "wide machine"];   // (the class of its description, as DKIND)
     const WHY = ["", "its entry is outside the file or its CRC failed", "its unit record does not check", "a relocation failed",
       "an earlier lamp has this machine", "no room in the library", "its description does not check",
       "its machine or place is taken"];

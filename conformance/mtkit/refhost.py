@@ -52,7 +52,7 @@ class Host:
             s2 = sl.slot_v2(cont)
             payload = s2.payload
             rr = list(s2.ranges) + [(0, 0, 0)] * (sl.RANGES - len(s2.ranges))
-            args = (head + P.u32(len(payload)) + P.u32(crc32(payload)) + P.u32(sl.BASE) + sl.name_bytes(name)
+            args = (head + P.u32(len(payload)) + P.u32(crc32(payload)) + P.u32(s2.base) + sl.name_bytes(name)
                     + P.u32(s2.img_len) + P.u32(s2.img_crc) + P.u32(len(s2.ranges))
                     + b"".join(P.u32(v) for r in rr for v in r))
             r = self.ask(P.BEGIN2, args)

@@ -11,7 +11,7 @@
  *   1 INFO    -> u32 proto (2: BEGIN2 taken; 3: ROUTE too), u32 receiving (0/1), u32 its slot, u32 next offset,
  *                the root's pick, pending, tries, u32 booted as a guest (1: the kernel booted this firmware), u32 slots
  *                (63)
- *   2 BEGIN   u32 slot (1..63), u32 length, u32 CRC-32, u32 base (0x0112), 32 B name: format v1 (the packed
+ *   2 BEGIN   u32 slot (1..63), u32 length, u32 CRC-32, u32 base (0x0112; BEGIN2 0x0111 too), 32 B name: format v1 (the packed
  *                container). Protocol 4: refused (1, reason V1): its MAIN OS cannot be checked here (the receiver
  *                never unpacks); every sender of protocol 2 and later sends BEGIN2
  *   3 WRITE   u32 offset, 512 B (the last: the rest) -> u32 next; one sector a message, in order; the sector just
@@ -431,10 +431,12 @@ static u32 cmd_note(u32 n)
     return MT_WRITE(MT1_SLOT_SECTOR(slot), 512u, sec) ? 3u : 0u;
 }
 
-/* --- the install checks (protocol 4, fgsites.h): on the v2 payload as END reads it back, a sector at a time --- */
-#define CK_STOCK_LEN  3196288u                   /* stock 1.12's MAIN OS: a DNFW area follows (dnfw.patch.area) */
+/* --- the install checks (protocol 4, fgsites.h): on the v2 payload as END reads it back, a sector at a time. By
+ * BEGIN2's base (MT111, 2026-12-28): its table's sites and anchors, its MAIN OS length before the DNFW area. The
+ * header's version text is no longer checked: the sites are the base's proof (Digiwerk 0.6.0, built on 1.12, says
+ * "DW07" there; the host reads the base from the code, conformance mtkit/bases.py) --- */
+#define CK_STOCK_LEN(t) ((t) == MT_FG_T111 ? 3192192u : 3196288u)   /* stock's MAIN OS: a DNFW area follows it */
 #define CK_CODES      16u
-static const u8 ck_version[9] = {0x20, 0x31, 0x2E, 0x31, 0x32, 0, 0, 0, 0};   /* " 1.12" at the header's 0x13 */
 static u32 rx_why __attribute__((section(".data"))) = 0;    /* the last BEGIN / END's reason (MT_RX_WHY) */
 static u8 ck_head[0x20] __attribute__((section(".data"))) = {0};
 static u8 ck_entry[4] __attribute__((section(".data"))) = {0};
@@ -445,6 +447,7 @@ static u32 ck_code_at[CK_CODES] __attribute__((section(".data"))) = {0};
 static u32 ck_st __attribute__((section(".data"))) = 0, ck_dk __attribute__((section(".data"))) = 0;
 static u32 ck_count __attribute__((section(".data"))) = 0, ck_ncode __attribute__((section(".data"))) = 0;
 static u32 ck_ndone __attribute__((section(".data"))) = 0;
+static u32 ck_t __attribute__((section(".data"))) = 0;      /* the base's table (fgsites.h MT_FG_T112, MT_FG_T111) */
 enum { CK_AREA_HEAD = 0, CK_AREA_DIR = 1, CK_AREA_DONE = 2 };
 
 static void ck_fail(u32 why)
@@ -467,13 +470,14 @@ static void ck_start(void)
 {
     const struct mt1_slot2 *h = &rx_h2;
     rx_why = 0;
-    ck_st = h->img_len > CK_STOCK_LEN ? CK_AREA_HEAD : CK_AREA_DONE;
+    ck_t = mt_fg_table(h->base);                /* (BEGIN refused every other base) */
+    ck_st = h->img_len > CK_STOCK_LEN(ck_t) ? CK_AREA_HEAD : CK_AREA_DONE;
     ck_dk = ck_count = ck_ncode = ck_ndone = 0;
-    if (ck_st == CK_AREA_HEAD && h->img_len - CK_STOCK_LEN < 12u)
+    if (ck_st == CK_AREA_HEAD && h->img_len - CK_STOCK_LEN(ck_t) < 12u)
         ck_fail(MT_RX_WHY(MT_RX_RAM, 0x81));
-    for (u32 k = 0; k < MT_FG_SITES; k++)
-        if (mt_fg_sites[k].va - MT_IMAGE + mt_fg_sites[k].len > h->img_len)
-            ck_fail(mt_fg_sites[k].why);
+    for (const struct mt_fgsite *f = mt_fg_sites; f < mt_fg_sites + MT_FG_SITES; f++)
+        if (mt_fg_va(ck_t, f) - MT_IMAGE + f->len > h->img_len)
+            ck_fail(f->why);
 }
 
 /* a CODE chunk's header (load, length, BSS) read: inside Multitone's RAM -> RAM, its index */
@@ -487,7 +491,7 @@ static void ck_code_check(u32 j)
 /* the DNFW area: its head, its directory (entry by entry), then each CODE chunk's header (in order) */
 static void ck_area_sector(u32 o, u32 n)
 {
-    u32 a = CK_STOCK_LEN, end = rx_h2.img_len;
+    u32 a = CK_STOCK_LEN(ck_t), end = rx_h2.img_len;
     if (ck_st == CK_AREA_HEAD && ck_grab(o, n, a, 12u, ck_area)) {
         ck_count = s7_get32(ck_area + 8);
         if (s7_get32(ck_area) != 0x444E4657u)                    /* not a DNFW area: no chunk is loaded from it */
@@ -530,10 +534,10 @@ static void ck_sector(u32 o, u32 n)
     }
     for (u32 k = 0; k < MT_FG_SITES; k++) {
         const struct mt_fgsite *f = &mt_fg_sites[k];
-        u32 at = f->va - MT_IMAGE;
+        u32 at = mt_fg_va(ck_t, f) - MT_IMAGE;
         u32 lo = at > o ? at : o, hi = at + f->len < o + n ? at + f->len : o + n;
         for (u32 x = lo; x < hi; x++)
-            if (sec[x - o] != mt_fg_byte(f->at + (x - at)))
+            if (sec[x - o] != mt_fg_tbyte(ck_t, f->at + (x - at)))
                 ck_fail(f->why);
     }
     if (ck_grab(o, n, p0, 0x20u, ck_head)) {
@@ -542,9 +546,6 @@ static void ck_sector(u32 o, u32 n)
             ck_fail(MT_RX_WHY(MT_RX_HEADER, 1));
         if (s7_get32(ck_head + 4) != 52u)
             ck_fail(MT_RX_WHY(MT_RX_PRODUCT, 1));
-        for (u32 i = 0; i < sizeof ck_version; i++)
-            if (ck_head[0x13 + i] != ck_version[i])
-                ck_fail(MT_RX_WHY(MT_RX_VERSION, 1));
     }
     if (ck_st != CK_AREA_DONE || ck_ndone != (1u << ck_ncode) - 1u)
         ck_area_sector(o, n);
@@ -750,7 +751,7 @@ static u32 cmd_begin(u32 n, int v2)
         rx_why = MT_RX_WHY(MT_RX_SLOT, 1);
         return 1;
     }
-    if (base != 0x0112u) {
+    if (mt_fg_table(base) == MT_FG_NONE) {      /* 0x0112, 0x0111 (MT111) */
         rx_why = MT_RX_WHY(MT_RX_BASE, 1);
         return 1;
     }

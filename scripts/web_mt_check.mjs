@@ -118,19 +118,25 @@ function lockReply(q, d) {
   return [d.bitmapFail ? 3 : off ? 5 : 0, [...be(cnt), ...items]];
 }
 
-// -- protocol 4's install checks, from the kit itself (conformance/mtkit/guest.py, fb31664): its SITES and ANCHORS
-//    (address, stock bytes) and reason codes are read from the file; kitReason is its receiver_reason, line for line --
+// -- protocol 4's install checks, from the kit itself (conformance/mtkit/guest.py and bases.py): its sites and anchors
+//    (address, stock bytes) of both bases (1.12, 1.11; MT111) and reason codes are read from the files; kitReason is its
+//    receiver_reason, line for line --
 const GUEST = readFileSync(new URL("../conformance/mtkit/guest.py", import.meta.url), "utf8");
-const KIT_SPOTS = [...GUEST.slice(GUEST.indexOf("SITES = ("), GUEST.indexOf("FORMAT_FN, FACTORY_FN"))
-  .matchAll(/(0x[0-9A-Fa-f]{8}),\s*bytes\.fromhex\("([0-9A-Fa-f]+)"\)/g)].map((m) => ({ va: Number(m[1]), stock: Uint8Array.from(Buffer.from(m[2], "hex")) }));
+const BASES_PY = readFileSync(new URL("../conformance/mtkit/bases.py", import.meta.url), "utf8");
+const baseBlock = (name, next) => BASES_PY.slice(BASES_PY.indexOf(`${name} = Base(`), BASES_PY.indexOf(next));
+const spots = (block) => [...block.matchAll(/(0x[0-9A-Fa-f]{8}),\s*bytes\.fromhex\("([0-9A-Fa-f]+)"\)/g)]
+  .map((m) => ({ va: Number(m[1]), stock: Uint8Array.from(Buffer.from(m[2], "hex")) }));
+const KIT_SPOTS = spots(baseBlock("B112", "B111 = Base(")), KIT_SPOTS111 = spots(baseBlock("B111", "BASES = ("));
 const KIT_SITES = KIT_SPOTS.slice(0, 3), KIT_ANCHORS = KIT_SPOTS.slice(3);
 const R = Object.fromEntries(/^(R_V1[^=]*)= range\(1, (\d+)\)/m.exec(GUEST)[1].split(",").map((s, i) => [s.trim().slice(2), i + 1]));
-const KIT_FN = /FORMAT_FN, FACTORY_FN = (0x[0-9A-Fa-f]+), (0x[0-9A-Fa-f]+)/.exec(GUEST).slice(1).map(Number);
+const KIT_FN = /(0x[0-9A-Fa-f]+), (0x[0-9A-Fa-f]+), _HERE \/ "stock112/.exec(BASES_PY).slice(1).map(Number);
+const KIT_FN111 = /(0x[0-9A-Fa-f]+), (0x[0-9A-Fa-f]+), _HERE \/ "stock111/.exec(BASES_PY).slice(1).map(Number);
 const KIT_CALLS = /STOCK_CALLS = \{FORMAT_FN: (\d+), FACTORY_FN: (\d+)\}/.exec(GUEST).slice(1).map(Number);
-const IMAGE = 0x40000400, STOCK_MAIN_LEN = 3196288;
-function kitReason(payload, imgLen, r0Len) {
-  const img = payload.subarray(0, imgLen), p0 = (imgLen + 511) & ~511;
-  const table = [...KIT_SITES.map((s, k) => [s.va, s.stock, R.SITE << 8 | (k + 1)]), ...KIT_ANCHORS.map((s, k) => [s.va, s.stock, R.ANCHOR << 8 | (k + 1)])];
+const IMAGE = 0x40000400, STOCK_MAIN_LEN = 3196288, MAIN_LEN = { 0x0112: 3196288, 0x0111: 3192192 };
+function kitReason(payload, imgLen, r0Len, base = 0x0112) {
+  if (!MAIN_LEN[base]) return R.BASE << 8 | 1;
+  const img = payload.subarray(0, imgLen), p0 = (imgLen + 511) & ~511, all = base === 0x0111 ? KIT_SPOTS111 : KIT_SPOTS;
+  const table = [...all.slice(0, 3).map((s, k) => [s.va, s.stock, R.SITE << 8 | (k + 1)]), ...all.slice(3).map((s, k) => [s.va, s.stock, R.ANCHOR << 8 | (k + 1)])];
   for (const [va, stock, why] of table) if (va - IMAGE + stock.length > imgLen) return why;
   const e = g32(img, 0);
   if (e & 1 || e < IMAGE + 4 || e - IMAGE >= imgLen) return R.ENTRY << 8 | 1;
@@ -138,9 +144,8 @@ function kitReason(payload, imgLen, r0Len) {
   const h = payload.subarray(p0, p0 + 0x20), count = g32(h, 0x1C);
   if (String.fromCharCode(...h.subarray(0, 4)) !== "ELE3" || count < 1 || count > 16 || 0x20 + 16 * count > r0Len) return R.HEADER << 8 | 1;
   if (g32(h, 4) !== 52) return R.PRODUCT << 8 | 1;
-  if (!same(h.subarray(0x13, 0x1C), [0x20, 0x31, 0x2E, 0x31, 0x32, 0, 0, 0, 0])) return R.VERSION << 8 | 1;
-  if (imgLen > STOCK_MAIN_LEN) {
-    const a = img.subarray(STOCK_MAIN_LEN);
+  if (imgLen > MAIN_LEN[base]) {
+    const a = img.subarray(MAIN_LEN[base]);
     if (a.length < 12) return R.RAM << 8 | 0x81;
     if (String.fromCharCode(...a.subarray(0, 4)) === "DNFW") {
       const total = g32(a, 4), n = g32(a, 8);
@@ -158,18 +163,20 @@ function kitReason(payload, imgLen, r0Len) {
   }
   return 0;
 }
-/** a synthetic v2 slot a protocol-4 receiver takes: an image with an entry inside it and stock 1.12's bytes at every site
- *  and anchor (the kit's), range 0 a container header (ELE3, product 52, " 1.12", one section); EDIT(img, r0) breaks it */
-function goodFw({ imgLen = 0x140000, edit = () => {} } = {}) {
+/** a synthetic v2 slot a protocol-4 receiver takes: an image with an entry inside it and stock 1.12's (BASE 0x0111:
+ *  1.11's) bytes at every site and anchor (the kit's), range 0 a container header (ELE3, product 52, " 1.12", one
+ *  section); EDIT(img, r0) breaks it; its base is the page's baseOf, as slotV2 sets it */
+function goodFw({ imgLen = 0x140000, edit = () => {}, base = 0x0112 } = {}) {
   const img = new Uint8Array(imgLen);
   img.set(be(IMAGE + 0x400), 0);
-  for (const s of KIT_SPOTS) if (s.va - IMAGE + s.stock.length <= imgLen) img.set(s.stock, s.va - IMAGE);
+  for (const s of base === 0x0111 ? KIT_SPOTS111 : KIT_SPOTS) if (s.va - IMAGE + s.stock.length <= imgLen) img.set(s.stock, s.va - IMAGE);
   const r0 = new Uint8Array(0x40);
   r0.set([0x45, 0x4C, 0x45, 0x33, ...be(52)], 0); r0.set([0x20, 0x31, 0x2E, 0x31, 0x32], 0x13); r0.set(be(1), 0x1C); r0.set(be(3), 0x20);
   edit(img, r0);
   const at = (imgLen + 511) & ~511, payload = new Uint8Array(at + ((r0.length + 3) & ~3));
   payload.set(img, 0); payload.set(r0, at);
-  const v2 = { imgLen, imgCrc: M.crc32(img), ranges: [{ off: 0, len: r0.length, crc: M.crc32(r0) }], payload, len: payload.length, crc: M.crc32(payload) };
+  const v2 = { imgLen, imgCrc: M.crc32(img), ranges: [{ off: 0, len: r0.length, crc: M.crc32(r0) }], payload, len: payload.length, crc: M.crc32(payload),
+    base: M.baseOf(img).version };
   return { ok: true, bytes: r0, crc: M.crc32(r0), v2 };
 }
 /** a DNFW area after stock's MAIN OS: one CODE chunk loading at LOAD (len 16, bss 0) */
@@ -238,7 +245,7 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
       const len = g32(q, 7), base = g32(q, 15), v2 = cmd === 8;
       // protocol 4 (2.8; the kit's fake_dn2 _begin): format v1 refused V1, then the reasons in the receiver's order
       const why = beginReason || (proto >= 4 && !v2 ? R.V1 << 8 | 1 : q.length < (v2 ? 111 : 51) ? R.ROOM << 8 | 1 : a === 0 || a >= 63 ? R.SLOT << 8 | 1
-        : base !== 0x0112 ? R.BASE << 8 | 1 : v2 ? (room2(q) ? 0 : R.ROOM << 8 | 2) : len < 0x20 || len > 0x1F0000 - 512 ? R.ROOM << 8 | 3 : 0);
+        : base !== 0x0112 && !(v2 && base === 0x0111) ? R.BASE << 8 | 1 : v2 ? (room2(q) ? 0 : R.ROOM << 8 | 2) : len < 0x20 || len > 0x1F0000 - 512 ? R.ROOM << 8 | 3 : 0);
       if (why) st = 1;
       else {
         d.slot = a; d.len = len; d.crc = g32(q, 11); d.base = base; d.name = q.slice(19, 51); d.fmt = v2 ? 2 : 1;
@@ -267,7 +274,7 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
       if (!d.on || d.next !== d.len) st = 1;
       else if ((c = M.crc32(sl(d.slot).data, 0, d.len)) !== d.crc) st = 3;
       // protocol 4: the install checks in the read-back (the kit's receiver_reason), after the CRC; a failure: no header
-      else if (proto >= 4 && d.fmt === 2 && (why = endReason || kitReason(sl(d.slot).data.subarray(0, d.len), g32(d.v2, 0), g32(d.v2, 16)))) st = 1;
+      else if (proto >= 4 && d.fmt === 2 && (why = endReason || kitReason(sl(d.slot).data.subarray(0, d.len), g32(d.v2, 0), g32(d.v2, 16), d.base))) st = 1;
       // protocol 6: the descriptor at desc_off checked (IDENT, 12 << 8 | k), then the header with the MTID record
       else if (d.fmt === 2 && d.descOff !== 0xFFFFFFFF && (why = modelIdent(sl(d.slot).data, g32(d.v2, 0), d.descOff))) { why = 12 << 8 | why; st = 1; }
       else {
@@ -398,7 +405,11 @@ async function synthetic() {
   check("synthetic .syx: product, version, build, sections", r.product === 52 && r.version === "1.12" && r.build === "0062" && same(r.sections, [5, 3]));
   const refuse = (name, raw, word) => { const x = M.checkFirmware(raw); check(name, !x.ok && x.errors.some((e) => e.includes(word)), JSON.stringify(x.errors)); };
   refuse("another instrument (product 43)", syxOf(ele3({ product: 43 })).syx, "not a Digitone II");
-  refuse("built on 1.11", syxOf(ele3({ version: "1.11" })).syx, "OS 1.11");
+  {   // MT111: the header's version text is not checked (the base is read from the code: Digiwerk says "DW07")
+    const x = M.checkFirmware(syxOf(ele3({ version: "1.11" })).syx), y = M.checkFirmware(syxOf(ele3({ version: "DW07" })).syx);
+    check("a header saying 1.11 or DW07: not refused by the file check (the base is read from the code)",
+      x.ok && x.version === "1.11" && y.ok && y.version === "DW07", JSON.stringify([x.errors, y.errors]));
+  }
   refuse("no MAIN OS", syxOf(ele3({ ids: [5, 2] })).syx, "section 3");
   refuse("bigger than the OS container's span", syxOf(ele3({ size: 0x390000 })).syx, "more than the OS container's span");
   {   // stage 1 1.3.0: a container over a v1 slot's room is not refused (v2 stages only its ranges); only v1 is
@@ -845,8 +856,11 @@ async function noRecordChecks() {
 //    checks run by the page before it sends a byte; protocol 3 as before --
 async function checksProto4() {
   const sitesSame = (a, b) => a.length === b.length && a.every((x, i) => x.va === b[i].va && same(x.stock, b[i].stock));
-  check("protocol 4: the page's SITES and ANCHORS are the kit's (guest.py), store writers the kit's",
+  const b111 = M.BASES.find((b) => b.version === 0x0111);
+  check("protocol 4: the page's sites and anchors are the kit's (bases.py), 1.12's and 1.11's; store writers the kit's",
     sitesSame(M.SITES, KIT_SITES) && sitesSame(M.ANCHORS, KIT_ANCHORS) && KIT_ANCHORS.length === 6 && KIT_SITES.length === 3
+    && sitesSame(b111.sites, KIT_SPOTS111.slice(0, 3)) && sitesSame(b111.anchors, KIT_SPOTS111.slice(3)) && KIT_SPOTS111.length === 9
+    && b111.writers.map((w) => w.fn).join() === KIT_FN111.join() && KIT_FN111.join() === [0x4012F332, 0x4012F608].join()
     && JSON.stringify(Object.entries(M.REASON).filter(([k]) => k !== "IDENT")) === JSON.stringify(Object.entries(R)) && M.REASON.IDENT === 12 && KIT_FN.join() === [0x4012F612, 0x4012F8E8].join() && KIT_CALLS.join() === "2,1");
 
   // a firmware the checks pass: installed as format v2, BEGIN2 and END answer reason 0
@@ -856,12 +870,21 @@ async function checksProto4() {
   let r = await m.install(good, 3, "good");
   let s = await m.slot(3);
   check("protocol 4: a good firmware installed in format v2 (BEGIN2, never BEGIN)", r.format === 2 && s.used && s.format === 2 && d.cmds.includes(8) && !d.cmds.includes(2), `${d.cmds.slice(0, 4)}`);
+  {   // MT111: a firmware built on 1.11 (1.11's bytes at every site and anchor): base 0x0111, the same checks pass, it installs
+    const g11 = goodFw({ base: 0x0111 }), dd = model({ proto: 4 }), mm = manager(dd);
+    const k = M.installChecks(g11.v2), r11 = await mm.install(g11, 4, "good 1.11"), s11 = await mm.slot(4);
+    const as112 = kitReason(g11.v2.payload, g11.v2.imgLen, 0x40, 0x0112);
+    check("protocol 4, a 1.11 guest: base 0x0111 (from its code), the page's and the kit's checks pass, BEGIN2 sends 0x0111, installed; "
+      + "checked as 1.12 it fails SITE 1",
+      g11.v2.base === 0x0111 && good.v2.base === 0x0112 && k.ok && kitReason(g11.v2.payload, g11.v2.imgLen, 0x40, 0x0111) === 0
+      && g32(dd.begins[0], 12) === 0x0111 && r11.format === 2 && s11.used && s11.base === 0x0111 && as112 === (R.SITE << 8 | 1),
+      `${hex4(k.reason)} ${hex4(as112)} ${s11.base}`);
+  }
 
   // each failing case: the page and the kit give the same reason; nothing but INFO is sent
   const bad = [
     ["HEADER (range 0 not ELE3)", R.HEADER << 8 | 1, goodFw({ edit: (img, r0) => { r0[0] = 0x58; } })],
     ["PRODUCT 43", R.PRODUCT << 8 | 1, goodFw({ edit: (img, r0) => { r0.set(be(43), 4); } })],
-    ["VERSION 1.11", R.VERSION << 8 | 1, goodFw({ edit: (img, r0) => { r0[0x17] = 0x31; } })],
     ["ENTRY odd", R.ENTRY << 8 | 1, goodFw({ edit: (img) => { img.set(be(IMAGE + 0x401), 0); } })],
     ["ENTRY outside the image", R.ENTRY << 8 | 1, goodFw({ edit: (img) => { img.set(be(0x47000000), 0); } })],
     ...KIT_SITES.map((x, k) => [`SITE ${k + 1}`, R.SITE << 8 | (k + 1), goodFw({ edit: (img) => { img[x.va - IMAGE + x.stock.length - 1] ^= 1; } })]),
@@ -916,9 +939,9 @@ async function checksProto4() {
   const rawAsk = (dd, cmd, args) => new Promise((res) => dd.handle(M.message(7, cmd, args), (b) => res(M.parse(b))));
   d = model({ proto: 4 });
   const v1 = await rawAsk(d, 2, [...be(5), ...be(5000), ...be(0), ...be(0x0112), ...new Array(32).fill(0)]);
-  const slot0 = await rawAsk(d, 8, M.begin2Args(0, good.v2, "x")), base11 = await rawAsk(d, 8, [...M.begin2Args(5, good.v2, "x")].map((x, i) => i === 15 ? 0x11 : x));
+  const slot0 = await rawAsk(d, 8, M.begin2Args(0, good.v2, "x")), base11 = await rawAsk(d, 8, [...M.begin2Args(5, good.v2, "x")].map((x, i) => i === 15 ? 0x13 : x));
   const short = await rawAsk(d, 8, M.begin2Args(5, good.v2, "x").slice(0, 100));
-  check("the model at 4: BEGIN V1, BEGIN2 slot 0 SLOT, base 0x0111 BASE, a short BEGIN2 ROOM 1",
+  check("the model at 4: BEGIN V1, BEGIN2 slot 0 SLOT, base 0x0113 BASE, a short BEGIN2 ROOM 1",
     [v1, slot0, base11, short].every((x) => x.status === 1) && [v1, slot0, base11, short].map((x) => g32(x.data, 0)).join() === [R.V1 << 8 | 1, R.SLOT << 8 | 1, R.BASE << 8 | 1, R.ROOM << 8 | 1].join());
   // a bad firmware sent raw (past the page): END reads it back, refuses SITE 3, writes no header
   const site3 = bad.find(([n]) => n === "SITE 3")[2].v2;

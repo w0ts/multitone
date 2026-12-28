@@ -175,7 +175,7 @@ class FakeDN2:
         n, length, crc, base = struct.unpack_from(">4I", a, 0)
         if not P.FIRST <= n <= P.LAST:
             return P.REFUSED, G.R_SLOT << 8 | 1
-        if base != sl.BASE:
+        if base not in (sl.BASES if v2 else (sl.BASE,)):
             return P.REFUSED, G.R_BASE << 8 | 1
         fields = None
         if v2:
@@ -183,7 +183,7 @@ class FakeDN2:
             rr = tuple(struct.unpack_from(">3I", a, 60 + 12 * k) for k in range(min(count, sl.RANGES)))
             if count > sl.RANGES or not sl.room(img_len, list(rr), length):
                 return P.REFUSED, G.R_ROOM << 8 | 2
-            fields = (img_len, img_crc, rr)
+            fields = (img_len, img_crc, rr, base)
         elif not sl.MIN_LEN <= length <= sl.ROOM:
             return P.REFUSED, G.R_ROOM << 8 | 3
         if not self.write(slot_sector(n), ZERO):
@@ -217,15 +217,15 @@ class FakeDN2:
         if got != rx.crc:
             return P.DRIVE_ERROR, P.u32(got) + why
         if self.proto >= P.CHECKS_MIN and rx.v2 is not None:
-            r = G.receiver_reason(stored, rx.v2[0], rx.v2[2][0][1])
+            r = G.receiver_reason(stored, rx.v2[0], rx.v2[2][0][1], rx.v2[3])
             if r:
                 return P.REFUSED, P.u32(got) + P.u32(r)
         if rx.v2 is None:
             body = struct.pack(">6I", sl.MAGIC_SLOT, 1, sl.BASE, rx.length, rx.crc, 0) + rx.name + bytes(4)
         else:
-            img_len, img_crc, rr = rx.v2
+            img_len, img_crc, rr, base = rx.v2
             full = list(rr) + [(0, 0, 0)] * (sl.RANGES - len(rr))
-            body = struct.pack(">6I", sl.MAGIC_SLOT, 2, sl.BASE, rx.length, rx.crc, 0) + rx.name
+            body = struct.pack(">6I", sl.MAGIC_SLOT, 2, base, rx.length, rx.crc, 0) + rx.name
             body += struct.pack(">3I", img_len, img_crc, len(rr)) + b"".join(struct.pack(">3I", *r) for r in full)
             body += bytes(8)
         if not self.write(slot_sector(rx.slot), body + P.u32(crc32(body))):

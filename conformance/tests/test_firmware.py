@@ -2,6 +2,7 @@
 
     DN2_OS112=/path/Digitone_II_OS1.12.syx (or Elektron's .zip)     every check passes; the sizes and CRCs of
                                                                     docs/protocol-7d03.md "check:stock112"
+    DN2_OS111=/path/Digitone_II_OS1.11.syx (or Elektron's .zip)     every check passes on base 1.11 (MT111)
     MT_GUEST_SYX=/path/a-guest-build.syx                            a firmware built for Multitone (e.g. a Wishes
                                                                     build with the receiver): every guest check passes
 
@@ -18,7 +19,8 @@ import unittest
 KIT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(KIT))
 
-from mtkit import guest as G                    # (the kit's package; the path is set just above)
+from mtkit import bases as BS                   # (the kit's package; the path is set just above)
+from mtkit import guest as G
 from mtkit import proto as P
 from mtkit import slot as sl
 from mtkit.depack import depack, main_os
@@ -106,14 +108,15 @@ class Stock112(unittest.TestCase):
 
     def test_the_receivers_checks_on_stock_and_each_changed_byte(self):
         """protocol 4 (guestrx.c, docs/protocol-7d03.md 2.8): stock 1.12 passes; one byte changed at a site or an
-        anchor, the header, the product, the version or the entry: that check's reason"""
+        anchor, the header, the product or the entry: that check's reason; the header's version text: no reason (MT111:
+        the sites are the base's proof)"""
         s2 = sl.slot_v2(self.cont)
         r0 = s2.ranges[0][1]
         self.assertEqual(G.receiver_reason(s2.payload, s2.img_len, r0), 0)
         p0 = (s2.img_len + 511) & ~511
         cases = [(va + len(b) - 1 - G.IMAGE, 0x0600 | k) for k, (_, _, va, b) in enumerate(G.SITES, 1)]
         cases += [(va + len(b) - 1 - G.IMAGE, 0x0700 | k) for k, _, va, b in G.ANCHORS]
-        cases += [(p0, 0x0201), (p0 + 0x1F, 0x0201), (p0 + 7, 0x0301), (p0 + 0x14, 0x0401), (3, 0x0501)]
+        cases += [(p0, 0x0201), (p0 + 0x1F, 0x0201), (p0 + 7, 0x0301), (p0 + 0x14, 0), (3, 0x0501)]
         for at, why in cases:
             pay = bytearray(s2.payload)
             pay[at] ^= 0x01 if at != p0 + 0x1F else 0x06       # (the count: 6 -> 0)
@@ -138,6 +141,70 @@ class Stock112(unittest.TestCase):
         res = G.check_store_writers(extra)                       # a warning (INFO), never a refusal (2026-11-28)
         self.assertEqual([r.check for r in res if r.status == G.FAIL], [])
         self.assertEqual([r.check for r in res if r.status == G.INFO], ["store-writers"])
+
+
+class Stock111(unittest.TestCase):
+    """stock 1.11 as a guest (MT111, 2026-12-28): its base read from its code, its own sites, installed with base 0x0111"""
+    @classmethod
+    def setUpClass(cls):
+        cls.raw = _file("DN2_OS111")
+        cls.cont = container(decode(cls.raw).data).data
+        cls.s2 = sl.slot_v2(cls.cont)
+        cls.img = cls.s2.payload[:cls.s2.img_len]
+
+    def test_every_check_passes_on_base_111(self):
+        res = G.run(self.raw)
+        self.assertEqual(failed(res), [])
+        self.assertIn("built on stock 1.11", next(r for r in res if r.check == "base").text)
+
+    def test_base_from_the_code(self):
+        b, kept = BS.of_image(self.img)
+        self.assertEqual((b, kept[0x0111]), (BS.B111, BS.B111.sectors))
+        self.assertEqual((BS.by_sites(self.img), self.s2.base, len(self.img)), (BS.B111, 0x0111, BS.B111.main_len))
+
+    def test_the_receivers_checks_by_base(self):
+        r0 = self.s2.ranges[0][1]
+        self.assertEqual(G.receiver_reason(self.s2.payload, self.s2.img_len, r0, 0x0111), 0)
+        self.assertEqual(G.receiver_reason(self.s2.payload, self.s2.img_len, r0, 0x0112), 0x0601)
+        self.assertEqual(G.receiver_reason(self.s2.payload, self.s2.img_len, r0, 0x0113), 0x0A01)
+        for k, (_, _, va, b) in enumerate(BS.B111.sites, 1):
+            pay = bytearray(self.s2.payload)
+            pay[va + len(b) - 1 - G.IMAGE] ^= 0x01
+            self.assertEqual(G.receiver_reason(bytes(pay), self.s2.img_len, r0, 0x0111), 0x0600 | k)
+
+    def test_installed_with_base_111(self):
+        dn2 = FakeDN2()
+        host = Host(dn2.handle)
+        self.assertEqual(host.install(self.cont, 1, "STOCK111"), 2)
+        h = host.slot(1)
+        self.assertEqual((h.version, h.base), (2, 0x0111))
+
+
+class Tables(unittest.TestCase):
+    """the kit's 1.11 table is the C one stage 1 checks (kit/csrc/multitone/fgsites.h mt_fg_d111, MT_FG_LOW111)"""
+    def test_fgsites_h_1_11_is_bases_b111(self):
+        h = re.sub(r"/\*.*?\*/", "", (KIT.parent / "kit/csrc/multitone/fgsites.h").read_text(), flags=re.S)
+        body = h[h.index("mt_fg_bytes[116] = {"):h.index("};", h.index("mt_fg_bytes[116] = {"))]
+        b112 = bytes(int(x, 16) for x in re.findall(r"0x([0-9A-F]{2})\b", body))
+        self.assertEqual(len(b112), 116)
+        d = h[h.index("mt_fg_d111[MT_FG_ND111][2] = {"):]
+        d = d[:d.index("};")]
+        diffs = [(int(o), int(v, 16)) for o, v in re.findall(r"\{(\d+), 0x([0-9A-F]{2})\}", d)]
+        low = int(re.search(r"#define MT_FG_LOW111 (0x[0-9A-F]+)u", h).group(1), 16)
+        down = int(re.search(r"#define MT_FG_DOWN111 (0x[0-9A-F]+)u", h).group(1), 16)
+        b111 = bytearray(b112)
+        for o, v in diffs:
+            b111[o] = v
+        dec = lambda raw: bytes(x ^ 0xFF if i >= 104 else x for i, x in enumerate(raw))   # MT_FG_XOR_AT
+        rows = [r[2:] for r in BS.B111.sites] + [r[2:] for r in BS.B111.anchors]
+        rows112 = [r[2:] for r in BS.B112.sites] + [r[2:] for r in BS.B112.anchors]
+        at = 0
+        for k, ((va, stock), (va12, stock12)) in enumerate(zip(rows, rows112)):
+            self.assertEqual(dec(b112)[at:at + len(stock12)], stock12, k)
+            self.assertEqual(dec(b111)[at:at + len(stock)], stock, k)
+            self.assertEqual(va, va12 - down if low >> k & 1 else va12, k)
+            at += len(stock)
+        self.assertEqual(at, 116)
 
 
 class Guest(unittest.TestCase):

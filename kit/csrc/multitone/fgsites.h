@@ -92,4 +92,63 @@ MT_FG_LINK const struct mt_fgsite mt_fg_sites[MT_FG_SITES] = {
 #undef MT_FG_LINK
 #endif
 
+/* STOCK 1.11 (MT111, 2026-12-28; the Wishes repository's docs/design/multitone/mt111-1.11-guests.md section 2): the
+ * same nine entries, read off stock 1.11's MAIN OS where scripts/port_os112.py's alignment puts the 1.12 ones. SITE 1,
+ * SITE 2 and ANCHORS 2, 3, 4 sit 0x2E0 lower (MT_FG_LOW111, bit K for entry K); SITE 3 and ANCHORS 1, 5, 6 at the same
+ * addresses. Their bytes are 1.12's but for 17, all absolute operands (the call 0x4018DDC8, the state routine 0x4012D1A4,
+ * the flags word 0x40287520, MT_READY 0x4461B68C, FORMAT 0x4012F332, factory content 0x4012F608, OsUpgradeStart's job
+ * 0x40129976): mt_fg_d111 holds each as {its offset in mt_fg_bytes, 1.11's byte}, stored as mt_fg_bytes is (XOR 0xFF
+ * from MT_FG_XOR_AT). A table (MT_FG_T112, MT_FG_T111) is chosen by the guest's base (mt_fg_table): the kernel's boot
+ * check and patch (kernel.c), the receiver's install check (guestrx.c), the format guard's addresses (fgstate.c). */
+#define MT_FG_T112 0u
+#define MT_FG_T111 1u
+#define MT_FG_NONE 0xFFu
+#define MT_FG_LOW111 0x73u
+#define MT_FG_DOWN111 0x2E0u
+#define MT_FG_ND111 17u
+#if defined(MT1_KERNEL) && !defined(MT1_KERNEL_DEFS)
+extern const uint8_t mt_fg_d111[MT_FG_ND111][2];
+#else
+#ifdef MT1_KERNEL
+#define MT_FG_LINK
+extern const uint8_t mt_fg_d111[MT_FG_ND111][2];
+#else
+#define MT_FG_LINK static
+#endif
+MT_FG_LINK const uint8_t mt_fg_d111[MT_FG_ND111][2] = {
+    {12, 0x99}, {13, 0x76},                                             /* SITE 2: jsr 0x40129976 */
+    {18, 0xDD}, {19, 0xC8}, {26, 0xD1}, {27, 0xA4}, {40, 0x75}, {41, 0x20},   /* SITE 3 */
+    {62, 0x75}, {63, 0x20},                                             /* ANCHOR 1: 0x40287520 */
+    {66, 0xB6}, {74, 0xB6},                                             /* ANCHOR 2: 0x4461B6B0, 0x4461B68C */
+    {80, 0xB6},                                                         /* ANCHOR 3: 0x4461B68C */
+    {108, 0x0C}, {109, 0xCD},                                           /* ANCHOR 5: jsr 0x4012F332 (^0xFF) */
+    {114, 0x09}, {115, 0xF7},                                           /* ANCHOR 6: jsr 0x4012F608 (^0xFF) */
+};
+#undef MT_FG_LINK
+#endif
+
+/* a guest's stock base (a slot header's, the mark's) -> its table, or MT_FG_NONE */
+static inline uint32_t mt_fg_table(uint32_t base)
+{
+    return base == 0x0112u ? MT_FG_T112 : base == 0x0111u ? MT_FG_T111 : MT_FG_NONE;
+}
+
+/* entry F's address in table T (F a pointer into mt_fg_sites: an index with an 8-byte stride is a 68020 mode), byte I
+ * of table T (decoded) */
+static inline uint32_t mt_fg_va(uint32_t t, const struct mt_fgsite *f)
+{
+    uint32_t k = (uint32_t)(f - mt_fg_sites), va = f->va;
+    return t == MT_FG_T111 && (MT_FG_LOW111 >> k & 1u) ? va - MT_FG_DOWN111 : va;
+}
+
+static inline uint8_t mt_fg_tbyte(uint32_t t, uint32_t i)
+{
+    uint8_t b = mt_fg_bytes[i];
+    if (t == MT_FG_T111)
+        for (uint32_t k = 0; k < MT_FG_ND111; k++)
+            if (mt_fg_d111[k][0] == i)
+                b = mt_fg_d111[k][1];
+    return i >= MT_FG_XOR_AT ? (uint8_t)(b ^ 0xFFu) : b;
+}
+
 #endif

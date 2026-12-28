@@ -9,11 +9,13 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass
 
+from . import bases as BS
 from .depack import IMG_MAX, IMG_MIN, depack, main_os
 from .syx import be32, crc32
 
 MAGIC_SLOT = 0x4D54534C         # 'MTSL'
-BASE = 0x0112                   # the only stock version stage 1 takes
+BASE = 0x0112                   # a v1 slot's (stage 1 takes v1 of 1.12 only)
+BASES = tuple(b.version for b in BS.BASES)   # a v2 slot's: 0x0112 or 0x0111 (MT111, 2026-12-28; bases.py)
 CONT_MAX = 0x001F0000           # s1.h MT1_CONT_MAX: MT_WIN_END - MT1_CONT_AT (2 MiB - 64 KiB since stage 1 1.3.0;
                                 # 3 MiB - 64 KiB in 1.1..1.2.x)
 ROOM = CONT_MAX - 512           # the largest v1 container stage 1 stages whole (BEGIN's limit, slot_check's)
@@ -57,13 +59,22 @@ class Slot2:
     img_crc: int
     ranges: tuple[tuple[int, int, int], ...]        # (offset in the container, length, CRC-32)
     payload: bytes
+    base: int = BASE                                # the stock OS the image is built on (base_of)
 
     def header(self, name: str = "", flags: int = 0) -> bytes:
         rr = list(self.ranges) + [(0, 0, 0)] * (RANGES - len(self.ranges))
-        body = struct.pack(">6I", MAGIC_SLOT, 2, BASE, len(self.payload), crc32(self.payload), flags)
+        body = struct.pack(">6I", MAGIC_SLOT, 2, self.base, len(self.payload), crc32(self.payload), flags)
         body += name_bytes(name) + struct.pack(">3I", self.img_len, self.img_crc, len(self.ranges))
         body += b"".join(struct.pack(">3I", *r) for r in rr) + bytes(8)
         return body + struct.pack(">I", crc32(body))
+
+
+def base_of(img: bytes) -> int:
+    """the base word BEGIN2 sends for IMG: the stock OS whose every site and anchor it holds (what the receiver and
+    the kernel check), else the one whose sectors it keeps (bases.of_image), else 1.12 (the receiver then names the
+    site that differs)"""
+    b = BS.by_sites(img) or BS.of_image(img)[0] or BS.B112
+    return b.version
 
 
 def slot_v2(cont: bytes) -> Slot2:
@@ -83,7 +94,7 @@ def slot_v2(cont: bytes) -> Slot2:
     for o, data in parts:
         ranges.append((o, len(data), crc32(data)))
         payload += data + bytes(-len(data) % 4)
-    s = Slot2(len(img), crc32(img), tuple(ranges), bytes(payload))
+    s = Slot2(len(img), crc32(img), tuple(ranges), bytes(payload), base_of(img))
     if not room(s.img_len, list(s.ranges), len(s.payload)):
         raise ValueError(f"out of stage 1's v2 bounds (image {s.img_len:,} B, ranges "
                          f"{sum(r[1] for r in s.ranges):,} B)")
@@ -100,6 +111,7 @@ class Header:
     img_len: int = 0
     img_crc: int = 0
     ranges: tuple[tuple[int, int, int], ...] = ()
+    base: int = BASE
 
 
 def parse_header(h: bytes) -> Header:
@@ -122,9 +134,9 @@ def parse_header(h: bytes) -> Header:
             return Header(0, "v2 header CRC differs")
         n = be32(h, 64)
         rr = tuple(tuple(be32(h, 68 + 12 * k + 4 * i) for i in range(3)) for k in range(min(n, RANGES)))
-        if base != BASE or n > RANGES or not room(be32(h, 56), list(rr), length):
+        if base not in BASES or n > RANGES or not room(be32(h, 56), list(rr), length):
             return Header(0, "v2 fields out of stage 1's bounds (mt1_slot2_room)")
-        return Header(2, "", length, crc, name, be32(h, 56), be32(h, 60), rr)
+        return Header(2, "", length, crc, name, be32(h, 56), be32(h, 60), rr, base)
     return Header(0, f"version {ver}")
 
 

@@ -133,7 +133,7 @@ DATA, 3 the root not read, 4 nothing pending, 5 the root written (pending 0, tri
 | 0 | 4 | slot (1..62) |
 | 4 | 4 | length: v1 the container's bytes; v2 the whole payload's |
 | 8 | 4 | CRC-32 of those bytes |
-| 12 | 4 | base: the firmware's stock version, 0x0112 |
+| 12 | 4 | base: the stock OS the firmware is built on, 0x0112 or (BEGIN2) 0x0111 |
 | 16 | 32 | name: printable ASCII, at most 31 characters, NUL-padded |
 | 48 | 4 | (BEGIN2) img_len |
 | 52 | 4 | (BEGIN2) img_crc |
@@ -147,7 +147,7 @@ In order:
 
 1. Any open install is closed (next offset 0).
 2. Refused (1) when the body is shorter than 51 bytes (BEGIN2: 111), the slot is 0 or above 62, or the base is not
-   0x0112; BEGIN: when the length is below 0x20 or above ROOM (0x1EFE00, 2 MiB - 64 KiB - 512 since stage 1 1.3.0; 0x2EFE00 in 1.1..1.2.x; 0x2FFE00 before 1.1); BEGIN2: when the header's fields
+   0x0112 or 0x0111; BEGIN: when the length is below 0x20 or above ROOM (0x1EFE00, 2 MiB - 64 KiB - 512 since stage 1 1.3.0; 0x2EFE00 in 1.1..1.2.x; 0x2FFE00 before 1.1); BEGIN2: when the header's fields
    fail stage 1's bounds (section 5.2). The receiver stores the unused ranges as zeros whatever was sent.
    **Protocol 4: BEGIN (format v1) is always refused** (reason V1): the receiver never unpacks, so it cannot check a
    packed MAIN OS; a host sends BEGIN2 to every receiver of protocol 2 and later. Every refusal answers its reason
@@ -249,7 +249,15 @@ received for install, a set of checks runs, here at END (the receiver: only byte
 sector by sector as the read-back reads them, no unpacking), in the page before it sends a byte, and in the kit
 (`conformance/mtkit/guest.py`, which also models the receiver's: `receiver_reason`). The page and the kit run the whole
 list on the file; the receiver runs the ones marked R. The constants are `csrc/multitone/fgsites.h` (Wishes) and
-`mtkit/guest.py` SITES / ANCHORS.
+`mtkit/bases.py` B112 / B111 (`mtkit/guest.py` SITES / ANCHORS are 1.12's).
+
+**Two stock bases (stage 1 1.3.0, MT111, 2026-12-28).** A guest may be built on stock 1.12 or on stock 1.11 (dn2mk2
+1.16, RIFT 0.61). The base is read from the code, never from the header's text (Digiwerk 0.6.0 says "DW07" there): the
+page and the installer take the base whose every site and anchor the image holds (`mtkit/slot.py base_of`, the page's
+`baseOf`), else the one whose MAIN OS sectors it keeps most of; BEGIN2 sends it, and the receiver and the kernel check
+that base's sites and anchors (`fgsites.h`: 1.12's table, and 1.11's differences, `mt_fg_d111`; R1, U and anchors 2..4
+lie 0x2E0 lower in 1.11, the FG site and anchors 1, 5, 6 at the same addresses). The kernel patches R1, U and FG in
+both; the format guard's state call uses the base's own addresses (`fgstate.c fg_at`).
 
 The reason word: `code << 8 | index`. 0: taken.
 
@@ -259,20 +267,21 @@ The reason word: `code << 8 | index`. 0: taken.
 | 1 | V1 | BEGIN (format v1) sent | yes |
 | 2 | HEADER | range 0 does not start with ELE3, or its section count is not 1..16 inside range 0 | yes |
 | 3 | PRODUCT | the container header's product (u32 at 4) is not 52 (Digitone II) | yes |
-| 4 | VERSION | the header's text at 0x13..0x1B is not " 1.12" and four NULs | yes |
+| 4 | VERSION | (not checked since stage 1 1.3.0: the header's text is the firmware's own; the sites prove the base) | no |
 | 5 | ENTRY | the image's first word (the entry) is odd or outside the image | yes |
-| 6 | SITE | index 1 R1 0x401353AE (8 B), 2 U 0x4012681C (6 B), 3 FG 0x4002ED56 (40 B): not stock 1.12's bytes | yes |
-| 7 | ANCHOR | index 1..6: the format guard's anchors (`mtkit/guest.py` ANCHORS): not stock 1.12's bytes | yes |
-| 8 | RAM | index 1..16: that CODE chunk of the DNFW area (after stock's 3,196,288 B) loads inside Multitone's RAM 0x47800000..0x47F10000; 0x81..0x84: an area that cannot be read inside the image | yes |
+| 6 | SITE | index 1 R1 0x401353AE (8 B; 1.11 0x401350CE), 2 U 0x4012681C (6 B; 1.11 0x4012653C), 3 FG 0x4002ED56 (40 B): not the base's stock bytes | yes |
+| 7 | ANCHOR | index 1..6: the format guard's anchors (`mtkit/bases.py`): not the base's stock bytes | yes |
+| 8 | RAM | index 1..16: that CODE chunk of the DNFW area (after stock's 3,196,288 B; 1.11's 3,192,192 B) loads inside Multitone's RAM 0x47800000..0x47F10000; 0x81..0x84: an area that cannot be read inside the image | yes |
 | 9 | SLOT | BEGIN / BEGIN2: the slot is 0 or above 62 | yes |
-| 10 | BASE | BEGIN / BEGIN2: the base is not 0x0112 | yes |
+| 10 | BASE | BEGIN / BEGIN2: the base is not 0x0112 or 0x0111 | yes |
 | 11 | ROOM | BEGIN2: the request too short (1), the fields outside stage 1's bounds (2); BEGIN: the length (3) | yes |
 | 12 | IDENT | protocol 6, END with BEGIN2's desc_off: the MTFW descriptor there, checked in this order, the first failure: 1 magic, 2 layout (1 or 2), 3 size outside 76..2140, 4 outside the image, 5 CRC, 6 number above 0x3FFF, 7 brand/name not the registry's (numbers 0..3), 8 number 0: registry line 0 is Multitone's stage 1 (stock 1.12 + the kernel, the OS of the flash), never a slot's firmware (2026-11-28; plain stock 1.12 has no descriptor and still installs; the page refuses it before sending, at any protocol) | yes |
 
 The page and the kit also run, on the whole file: every packet's checksum, the container and section 3 as stage 1
-reads them (they unpack within IMG_MAX, 1 to 5 MiB since stage 1 1.3.0; 4 MiB before), **stock-base** (at least 50 % of stock 1.12's 6,242 MAIN OS
-sectors unchanged: `mtkit/stock112_sectors.crc`, their CRC-32s, no byte of Elektron's), **store-writers** (absolute
-calls of FORMAT 0x4012F612 and the factory content 0x4012F8E8 no more than stock's 2 and 1), the slot round-trips, the
+reads them (they unpack within IMG_MAX, 1 to 5 MiB since stage 1 1.3.0; 4 MiB before), **base** and **stock-base** (at least 50 % of its base's MAIN OS
+sectors unchanged: 1.12's 6,242, `mtkit/stock112_sectors.crc`, or 1.11's 6,234, `mtkit/stock111_sectors.crc`, their
+CRC-32s, no byte of Elektron's), **store-writers** (absolute calls of FORMAT 0x4012F612 and the factory content 0x4012F8E8,
+1.11's 0x4012F332 and 0x4012F608, no more than stock's 2 and 1), the slot round-trips, the
 registry line. The kernel keeps its own boot check of SITE 1..3 and every ANCHOR (a slot written by an older receiver
 or another tool): such a guest is not booted, stage 1 boots instead.
 
@@ -359,7 +368,7 @@ changes the command's outcome.
 | FIRST | 1 | the first slot |
 | LAST | 62 | the last slot |
 | SECTOR | 512 | a +Drive sector; one WRITE |
-| BASE | 0x0112 | the only stock version stage 1 takes |
+| BASE | 0x0112 | a v1 slot's stock version (a v2 slot's: 0x0112 or 0x0111, its image's) |
 | NAME_BYTES | 32 | a slot's name field |
 | MAGIC_SLOT | 0x4D54534C | 'MTSL', a slot header |
 | VERSION | 1 | format v1 |
@@ -434,7 +443,7 @@ stage 1 checks at power-on. Stage 1 unpacks nothing.
 |---|---|---|
 | 0 | 4 | magic 0x4D54534C ('MTSL') |
 | 4 | 4 | version 2 |
-| 8 | 4 | base 0x0112 |
+| 8 | 4 | base 0x0112 or 0x0111: the stock OS the image is built on |
 | 12 | 4 | len: the payload's bytes |
 | 16 | 4 | crc: its CRC-32 |
 | 20 | 4 | flags |
@@ -449,7 +458,8 @@ stage 1 checks at power-on. Stage 1 unpacks nothing.
 | 116 | 8 | spare |
 | 124 | 4 | CRC-32 of the 124 bytes before it |
 
-**Stage 1's bounds** (`s1.h mt1_slot2_room`; BEGIN2 is refused and a slot is not booted unless all hold): base 0x0112;
+**Stage 1's bounds** (`s1.h mt1_slot2_room`; BEGIN2 is refused and a slot is not booted unless all hold): base 0x0112
+or 0x0111;
 IMG_MIN ≤ img_len ≤ IMG_MAX; 1 ≤ nranges ≤ 4; range 0 starts at off 0; each range is not empty, starts at or after the
 previous one's end, and lies inside NOR_SPAN; the ranges' padded sizes add up to at most V2_ROOM; and len is exactly
 img_len rounded up to 512 plus that sum.

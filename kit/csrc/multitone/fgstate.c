@@ -3,18 +3,31 @@
  * emulator's own kernel builds (scripts/emu_multitone_p3.py) link kernel.c with it alone.
  *
  * Stock 1.12's boot task calls 0x4012D484 (MmcFs: 0 not mounted, 1 mounted without 0xBEEFBACE, 2 formatted) at
- * 0x4002ED5E and formats on 1, or on flags bit 4; else it posts the factory content when flags bit 1 is set. That call
+ * 0x4002ED5E and formats on 1, or on flags bit 4; else it posts the factory content when flags bit 1 is set (stock
+ * 1.11's boot task: the same code at the same address, its state call 0x4012D1A4). That call
  * becomes `jsr mt_fg_state`: in stage 1 (dnfw.mods.multitone) and in every guest the kernel boots (kernel.c patch). */
 
 #include "s1.h"
 
 typedef uint32_t u32;
 
-#define DRV_READY   (*(volatile u32 *)0x4461C68Cu)              /* MT_READY: set once by the eMMC init 0x4012c3b4 */
-#define FLAGS       (*(volatile u32 *)0x40287A60u)              /* stock's copy of the bootstrap's flags word */
+/* stock's addresses, 1.12's (stage 1 itself and a 1.12 guest) and 1.11's (a 1.11 guest; MT111, 2026-12-28, the same
+ * code at the addresses fgsites.h's 1.11 table checks: ANCHOR 2 and 3's MT_READY, ANCHOR 1's flags word, ANCHOR 4's
+ * routine; the driver's entries as port_os112.py's alignment places them, their 12 bytes checked here as 1.12's).
+ * mt_fg_base picks one (kernel.c patch: the guest's table; 0 for stage 1's own boot). */
+enum { AT_READY, AT_FLAGS, AT_STATE, AT_DRV_READ, AT_DRV_WRITE, AT_N };
+static const u32 fg_at[2][AT_N] = {
+    {0x4461C68Cu, 0x40287A60u, 0x4012D484u, 0x4012C87Au, 0x4012CA60u},     /* MT_FG_T112 */
+    {0x4461B68Cu, 0x40287520u, 0x4012D1A4u, 0x4012C59Au, 0x4012C780u},     /* MT_FG_T111 */
+};
+uint32_t mt_fg_base __attribute__((section(".data"))) = 0;
+#define FG_AT(k)    fg_at[mt_fg_base & 1u][k]
+
+#define DRV_READY   (*(volatile u32 *)FG_AT(AT_READY))          /* MT_READY: set once by the eMMC init 0x4012c3b4 */
+#define FLAGS       (*(volatile u32 *)FG_AT(AT_FLAGS))          /* stock's copy of the bootstrap's flags word */
 #define FL_FACTORY  0x02u
 #define FL_FORMAT   0x10u
-#define STATE_FN    ((u32 (*)(void *))0x4012D484u)
+#define STATE_FN    ((u32 (*)(void *))FG_AT(AT_STATE))
 
 struct mt1_fg mt1_fg __attribute__((section(".data"), aligned(4))) = {0};
 
@@ -24,9 +37,9 @@ struct mt1_fg mt1_fg __attribute__((section(".data"), aligned(4))) = {0};
  * reaches this call once its +Drive is up (stock's state call: 2 = mounted and formatted), and the root is written
  * there through STOCK's driver, on a controller stock started. A guest that hangs before that point is not counted
  * (the User's choice of D, 2026-11-28: STOP held at power-on is the way out). Never on a format path (state 1), never
- * without MT_READY, never unless the two driver entries hold stock 1.12's bytes. */
-#define DRV_READ    ((int (*)(u32, u32, void *))0x4012C87Au)
-#define DRV_WRITE   ((int (*)(u32, u32, const void *))0x4012CA60u)
+ * without MT_READY, never unless the two driver entries hold stock's bytes (1.12's and 1.11's are the same). */
+#define DRV_READ    ((int (*)(u32, u32, void *))FG_AT(AT_DRV_READ))
+#define DRV_WRITE   ((int (*)(u32, u32, const void *))FG_AT(AT_DRV_WRITE))
 #define MT1_DRV_BASE_SEC MT1_DRV_BASE
 
 uint32_t mt_crc32(const void *p, uint32_t n);                      /* kernel.c */

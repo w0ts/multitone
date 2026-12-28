@@ -10,9 +10,10 @@
  *   2. patches the guest, by its stock version, over the stock bytes it checked:
  *        R1  the SPI NOR read routine's entry -> jmp mt_read (its first two instructions kept in a trampoline);
  *        U   OsUpgradeStart's job call -> moveq #0,d0: stock's own "Could not initiate OS upgrade" answer;
- *        FG  (1.12) the boot task's state call 0x4002ED5E -> jsr mt_fg_state (fgstate.c, the format guard: a guest
+ *        FG  the boot task's state call 0x4002ED5E -> jsr mt_fg_state (fgstate.c, the format guard: a guest
  *            never formats the +Drive nor writes stock's factory content at boot, docs/design/multitone/format-guard.md);
- *        every site and the guard's anchors are checked first (fgsites.h: the bytes stock 1.12 holds there);
+ *        every site and the guard's anchors are checked first (fgsites.h: the bytes stock 1.12 holds there, or stock
+ *        1.11's for a guest of base 0x0111: the same patches at 1.11's addresses, since MT111, 2026-12-28);
  *   3. clears the maintenance bit (bit 5) of the boot-flags word it hands the guest: no MAINTENANCE MODE;
  *   4. clears the RAM listed in MT_CLEARS (bytes a guest reads before anything writes them; empty: see the
  *      design's "Stage 2b" for the measured read-before-write trace, scripts/emu_multitone_p3.py --runs rbw);
@@ -53,17 +54,6 @@ const volatile struct mt_head mt_head __attribute__((section(".text.entry"), use
 
 /* the trampoline: the read routine's first 8 bytes (lea -12(sp),sp; movem.l d2-d3/a2,(sp)), then jmp entry+8 */
 u16 mt_tramp[7] __attribute__((section(".data"), aligned(4))) = {0};
-
-struct ver {
-    u32 base, read_va, upg_va;
-    u8 read_stock[8], upg_stock[6];
-};
-static const struct ver vers[2] = {
-    {0x0112u, 0x401353AEu, 0x4012681Cu, {0x4F, 0xEF, 0xFF, 0xF4, 0x48, 0xD7, 0x04, 0x0C},
-     {0x4E, 0xB9, 0x40, 0x12, 0x9C, 0x56}},
-    {0x0111u, 0x401350CEu, 0x4012653Cu, {0x4F, 0xEF, 0xFF, 0xF4, 0x48, 0xD7, 0x04, 0x0C},
-     {0x4E, 0xB9, 0x40, 0x12, 0x99, 0x76}},
-};
 
 /* RAM stock reads before it writes it, cleared before the jump (emu_multitone_ramread.py; empty: none needed) */
 struct clr { u32 va, len; };
@@ -199,81 +189,55 @@ static int inside(u32 a, u32 n, u32 lo, u32 hi)
     return n <= hi - lo && a >= lo && a - lo <= hi - lo - n;
 }
 
-static int same(const u8 *a, const u8 *b, u32 n)
+/* the guest's sites, read in an image whose byte for VA is at img + (VA - MT_IMAGE): every site and anchor of
+ * fgsites.h's table T (R1 and U among them, the format guard's included), 1.12's or 1.11's */
+static int sites_ok(const u8 *img, u32 len, u32 t)
 {
-    while (n--)
-        if (*a++ != *b++)
-            return 0;
-    return 1;
-}
-
-/* N bytes at A against fgsites.h's bytes from AT (decoded: anchors 5 and 6 are stored XOR 0xFF) */
-static int same_fg(const u8 *a, u32 at, u32 n)
-{
-    for (u32 i = 0; i < n; i++)
-        if (a[i] != mt_fg_byte(at + i))
-            return 0;
-    return 1;
-}
-
-/* the guest's sites, read in an image whose byte for VA is at img + (VA - MT_IMAGE); base 1.12: every site and anchor
- * of fgsites.h (R1 and U among them), the format guard's included */
-static int sites_ok(const u8 *img, u32 len, const struct ver *v)
-{
-    if (v->read_va + 8u > MT_IMAGE + len || v->upg_va + 6u > MT_IMAGE + len)
-        return 0;
-    if (!same(img + (v->read_va - MT_IMAGE), v->read_stock, 8) || !same(img + (v->upg_va - MT_IMAGE), v->upg_stock, 6))
-        return 0;
-    if (v->base != 0x0112u)
-        return 1;                               /* (1.11: the guard's site not looked up; R1 and U only) */
     for (u32 k = 0; k < MT_FG_SITES; k++) {
         const struct mt_fgsite *f = &mt_fg_sites[k];
-        if (f->va + f->len > MT_IMAGE + len || !same_fg(img + (f->va - MT_IMAGE), f->at, f->len))
+        u32 va = mt_fg_va(t, f);
+        if (va + f->len > MT_IMAGE + len)
             return 0;
+        for (u32 i = 0; i < f->len; i++)
+            if (img[va - MT_IMAGE + i] != mt_fg_tbyte(t, f->at + i))
+                return 0;
     }
     return 1;
 }
 
 int mt_read(u32 off, u32 len, u8 *dst);
 
-static void patch(const struct ver *v)
+/* R1, U and FG over the bytes sites_ok checked in table T; the format guard told the guest's base (fgstate.c) */
+static void patch(u32 t)
 {
-    u8 *r = (u8 *)v->read_va;
-    u8 *t = (u8 *)mt_tramp;
-    u32 back = v->read_va + 8u, to = (u32)mt_read;
-    copy(t, r, 8);
-    t[8] = 0x4E; t[9] = 0xF9;
-    t[10] = back >> 24; t[11] = back >> 16; t[12] = back >> 8; t[13] = back;
+    u32 read_va = mt_fg_va(t, &mt_fg_sites[0]);
+    u8 *r = (u8 *)read_va;
+    u8 *tr = (u8 *)mt_tramp;
+    u32 back = read_va + 8u, to = (u32)mt_read;
+    copy(tr, r, 8);
+    tr[8] = 0x4E; tr[9] = 0xF9;
+    tr[10] = back >> 24; tr[11] = back >> 16; tr[12] = back >> 8; tr[13] = back;
     r[0] = 0x4E; r[1] = 0xF9;                   /* jmp mt_read.l; nop */
     r[2] = to >> 24; r[3] = to >> 16; r[4] = to >> 8; r[5] = to;
     r[6] = 0x4E; r[7] = 0x71;
-    u8 *u = (u8 *)v->upg_va;                    /* moveq #0,d0; nop; nop */
+    u8 *u = (u8 *)mt_fg_va(t, &mt_fg_sites[1]);               /* moveq #0,d0; nop; nop */
     u[0] = 0x70; u[1] = 0x00; u[2] = 0x4E; u[3] = 0x71; u[4] = 0x4E; u[5] = 0x71;
-    if (v->base == 0x0112u) {                   /* FG: jsr mt_fg_state.l (over jsr 0x4012D484.l) */
-        u8 *g = (u8 *)MT_FG_SITE_VA;
-        u32 fg = (u32)mt_fg_state;
-        g[0] = 0x4E; g[1] = 0xB9;
-        g[2] = fg >> 24; g[3] = fg >> 16; g[4] = fg >> 8; g[5] = fg;
-    }
-}
-
-static const struct ver *ver_of(u32 base)
-{
-    for (u32 k = 0; k < sizeof vers / sizeof vers[0]; k++)
-        if (vers[k].base == base)
-            return &vers[k];
-    return 0;
+    u8 *g = (u8 *)MT_FG_SITE_VA;                /* FG: jsr mt_fg_state.l (over jsr 0x4012D484.l, 1.11's 0x4012D1A4) */
+    u32 fg = (u32)mt_fg_state;
+    g[0] = 0x4E; g[1] = 0xB9;
+    g[2] = fg >> 24; g[3] = fg >> 16; g[4] = fg >> 8; g[5] = fg;
+    mt_fg_base = t;
 }
 
 /* the patches alone, on a guest already in place (the P8 snapshot runs) -> 0 ok */
 int mt_patch_live(u32 base)
 {
-    const struct ver *v = ver_of(base);
-    if (!v)
+    u32 t = mt_fg_table(base);
+    if (t == MT_FG_NONE)
         return MT_WHY_VERSION;
-    if (!sites_ok((const u8 *)MT_IMAGE, 0x00400000u, v))
+    if (!sites_ok((const u8 *)MT_IMAGE, 0x00400000u, t))
         return MT_WHY_SITE;
-    patch(v);
+    patch(t);
     mt_state.base = base;
     return 0;
 }
@@ -308,10 +272,10 @@ static u32 check(const struct mt_mark *m, int crcs)
     u32 entry = *(const u32 *)m->img_addr;
     if (entry < MT_IMAGE + 4u || entry >= MT_IMAGE + m->img_len || (entry & 1u))
         return MT_WHY_ENTRY;
-    const struct ver *v = ver_of(m->base);
-    if (!v)
+    u32 t = mt_fg_table(m->base);
+    if (t == MT_FG_NONE)
         return MT_WHY_BASE;
-    if (!sites_ok((const u8 *)m->img_addr, m->img_len, v))
+    if (!sites_ok((const u8 *)m->img_addr, m->img_len, t))
         return MT_WHY_SITE;
     return 0;
 }
@@ -438,7 +402,7 @@ static void __attribute__((noreturn)) boot(const struct mt_mark *mk)
 {
     struct mt_mark m;
     copy(&m, mk, sizeof m);
-    const struct ver *v = ver_of(m.base);
+    u32 t = mt_fg_table(m.base);                /* (check() refused every other base) */
     u32 flags = FLAGS_HOST;                     /* read before the copy: it is in the host's image */
     mt_state.flags_in = flags;
     flags &= ~FLAG_MAINT;
@@ -448,7 +412,7 @@ static void __attribute__((noreturn)) boot(const struct mt_mark *mk)
     mt_state.nranges = m.nranges;
     copy((void *)mt_state.r, m.r, sizeof m.r);
     copy((void *)MT_IMAGE, (const void *)m.img_addr, m.img_len);
-    patch(v);
+    patch(t);
     for (u32 k = 0; k < sizeof clears / sizeof clears[0]; k++)
         if (clears[k].len)
             fill((void *)clears[k].va, 0, clears[k].len);

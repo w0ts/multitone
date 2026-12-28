@@ -53,7 +53,7 @@ struct mt1_root {
 /* a slot's header: the first 64 B of its first sector */
 struct mt1_slot {
     uint32_t magic, version;
-    uint32_t base;                           /* the guest's stock version: 0x0112 (stage 1a: the only one) */
+    uint32_t base;                           /* the guest's stock version: 0x0112 (v1: the only one) */
     uint32_t cont_len, cont_crc;             /* the container's bytes (from its ELE3 magic) and their CRC-32 */
     uint32_t flags;                          /* bit 0: the guest reports healthy itself (a Multitone guest) */
     char name[32];
@@ -87,7 +87,7 @@ struct mt1_rng {
 
 struct mt1_slot2 {
     uint32_t magic, version;                 /* MT1_MAGIC_SLOT, MT1_VERSION2 */
-    uint32_t base;                           /* 0x0112 */
+    uint32_t base;                           /* 0x0112 or 0x0111 (MT111, 2026-12-28: fgsites.h's two tables) */
     uint32_t len, crc;                       /* the payload (image, padding, ranges) and its CRC-32 */
     uint32_t flags;
     char name[32];
@@ -104,7 +104,7 @@ struct mt1_slot2 {
  * container's NOR span; the ranges inside V2_ROOM; len exactly the image part and the ranges. */
 static inline uint32_t mt1_slot2_fit(const struct mt1_slot2 *h, uint32_t img_max, uint32_t v2_room)
 {
-    if (h->base != 0x0112u || h->img_len < MT_IMG_MIN || h->img_len > img_max)
+    if ((h->base != 0x0112u && h->base != 0x0111u) || h->img_len < MT_IMG_MIN || h->img_len > img_max)
         return 0;
     if (h->nranges == 0 || h->nranges > MT1_RANGES || h->r[0].off != 0)
         return 0;
@@ -332,6 +332,8 @@ struct mt1_fg {                              /* in the kernel's .data (the emula
 extern struct mt1_fg mt1_fg;
 uint32_t mt1_fg_guard(uint32_t keys2);       /* mt1_late's first step: -> 0 (nothing asked) or MT1_WHY_FMT_* */
 uint32_t mt_fg_state(void *fs);              /* the boot task's state call, 0x4002ED5E (stage 1 and the guests) */
+extern uint32_t mt_fg_base;                  /* fgsites.h MT_FG_T112 / MT_FG_T111: whose stock addresses mt_fg_state
+                                                uses (0, stage 1's own 1.12; kernel.c patch sets the guest's) */
 
 /* the fast menu (menu.c): the keys count after PLAY's release, a press once stable MT1_FM_DEBOUNCE_MS; no key for
  * MT1_FM_TIMEOUT_MS after the release (or PLAY held that long) ends it; MT1_FM_SPINS polls end it whatever the clock */

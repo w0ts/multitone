@@ -13,7 +13,7 @@
  *   reply    F0 00 20 3C 7D 03 <8-in-7 of: u16 seq, u8 cmd|0x80, u8 status, data> F7
  *   1 INFO    -> u32 proto, receiving, its slot, next offset, the root's pick, pending, tries, booted as a guest, slots,
  *             the healthy report's state and calls (protocol 2), the root's flags (protocol 3)
- *   2 BEGIN   u32 slot, u32 length, u32 CRC-32, u32 base (0x0112), 32 B name (the slot's header is zeroed first)
+ *   2 BEGIN   u32 slot, u32 length, u32 CRC-32, u32 base (0x0112; BEGIN2 0x0111 too), 32 B name (the slot's header is zeroed first)
  *   3 WRITE   u32 offset, one 512 B sector (the last: the rest), in order -> u32 next
  *   4 END     -> u32 the CRC-32 read back (every sector read back, then the header written, last)
  *   5 PICK    u32 slot (0: none)     6 FORGET u32 slot     7 SLOT u32 slot -> the header's 64 B (protocol 2: 128 B)
@@ -64,7 +64,7 @@
     SECTOR: 512,
     ROOM: 0x1F0000 - 512,      // s1.h MT1_CONT_MAX (2 MiB - 64 KiB since 1.3.0; 3 MiB - 64 KiB in 1.1..1.2.x) - 512: a v1 container
     MIN_LEN: 0x20,
-    BASE: 0x0112,              // the guest's stock version: stage 1 takes 1.12 only
+    BASE: 0x0112,              // a v1 slot's stock version (v1: 1.12 only); a v2 slot's is its image's (BASES, baseOf)
     NAME_BYTES: 32,            // 31 characters and a NUL
     PRODUCT_DN2: 52,           // the ELE3 product code of the Digitone II (dnfw.container.ele3)
     MAGIC_SLOT: 0x4D54534C,    // 'MTSL'
@@ -230,7 +230,8 @@
     for (let k = 0; k < count; k++) res.sections.push(get32(c, 0x20 + k * 16));
     if (res.product !== C.PRODUCT_DN2) errors.push(`not a Digitone II firmware (product code ${res.product})`);
     if (!res.sections.includes(3)) errors.push("the file has no MAIN OS (section 3)");
-    if (res.version !== "1.12") errors.push(`built on OS ${res.version || "?"}: Multitone takes firmwares built on OS 1.12 only`);
+    // (MT111, 2026-12-28) the header's version text is shown, never checked: the base is read from the code (baseOf,
+    // the install checks; Digiwerk 0.6.0, built on 1.12, says "DW07" there)
     // (a v2 slot stages only the ranges: the container is bound by its SPI NOR span; v1, the whole container, by ROOM)
     if (c.length > C.NOR_SPAN) errors.push(`the container is ${c.length} B, more than the OS container's span (${C.NOR_SPAN} B)`);
     if (c.length > C.ROOM) res.v1error = `the container is ${c.length} B, more than a v1 slot takes (${C.ROOM} B)`;
@@ -338,7 +339,7 @@
     let at = rngAt;
     for (const [off, d] of parts) { payload.set(d, at); ranges.push({ off, len: d.length, crc: crc32(d) }); at += (d.length + 3) & ~3; }
     if (!room2(img.length, ranges, len)) throw new Error("the v2 slot is out of stage 1's bounds");
-    return { imgLen: img.length, imgCrc: crc32(img), ranges, payload, len, crc: crc32(payload) };
+    return { imgLen: img.length, imgCrc: crc32(img), ranges, payload, len, crc: crc32(payload), base: baseOf(img).version };
   }
   // -- what a MAIN OS image is: stock 1.12, a Multitone stage 1, or something with another platform area --
   //    (Wishes' src/dnfw/mods/platform.py split(), src/dnfw/patch/area.py, src/dnfw/mods/multitone.py; branch
@@ -413,8 +414,8 @@
   //    ported line for line: the page runs them on the v2 slot before it sends a byte, so a firmware the receiver would
   //    refuse at END is never sent. The constants are Wishes' csrc/multitone/fgsites.h. --
   const hexBytes = (s) => Uint8Array.from(s.match(/../g).map((x) => parseInt(x, 16)));
-  // the sites the kernel patches in a guest (kernel.c vers[]): R1 the SPI NOR read routine's entry, U OsUpgradeStart's
-  // job call, FG the boot task's +Drive state call with its whole format decision (the format guard)
+  // the sites the kernel patches in a guest (kernel.c sites_ok): R1 the SPI NOR read routine's entry, U OsUpgradeStart's
+  // job call, FG the boot task's +Drive state call with its whole format decision (the format guard); stock 1.12's
   const SITES = [
     { k: 1, id: "R1", what: "the SPI NOR read routine's entry", va: 0x401353AE, stock: hexBytes("4FEFFFF448D7040C") },
     { k: 2, id: "U", what: "OsUpgradeStart's job call", va: 0x4012681C, stock: hexBytes("4EB940129C56") },
@@ -431,7 +432,34 @@
     { k: 6, what: "the boot job's factory content call", va: 0x4002EBB2, stock: hexBytes("4EB94012F8E8") },
   ];
   const STORE_WRITERS = [{ fn: 0x4012F612, what: "FORMAT", stock: 2 }, { fn: 0x4012F8E8, what: "the factory content", stock: 1 }];
-  const VERSION_TEXT = hexBytes("20312E313200000000");   // the container header's 0x13..0x1C: " 1.12" and four NULs
+  // the stock bases (MT111, 2026-12-28; the kit's mtkit/bases.py, fgsites.h's 1.11 table): 1.12 and 1.11, the same
+  // sites where the two OSes' alignment puts them. A v2 slot's base is the one whose every site and anchor it holds
+  // (baseOf: what the receiver and the kernel check); the stock-base test then needs half of that base's sectors.
+  const B112 = { version: 0x0112, name: "1.12", mainLen: 3196288, sites: SITES, anchors: ANCHORS, writers: STORE_WRITERS,
+    table: "stock112_sectors.crc" };
+  const re = (list, rows) => list.map((x, i) => ({ ...x, ...rows[i] }));
+  const B111 = { version: 0x0111, name: "1.11", mainLen: 3192192,
+    sites: re(SITES, [{ va: 0x401350CE, stock: hexBytes("4FEFFFF448D7040C") }, { va: 0x4012653C, stock: hexBytes("4EB940129976") },
+      { va: 0x4002ED56, stock: hexBytes("4EB94018DDC82F004EB94012D1A4588F7201B280670E2A39402875200805000467000E6878017A01") }]),
+    anchors: re(ANCHORS, [{ va: 0x400004E8, stock: hexBytes("41EF000423D040287520") },
+      { va: 0x4012C0CE, stock: hexBytes("4461B6B0720123C14461B68C") }, { va: 0x4012C1AC, stock: hexBytes("4AB94461B68C56C071004480") },
+      { va: 0x4012D1A4, stock: hexBytes("4FEFFFEC48D7040C207C0001E030246F") }, { va: 0x4002EB40, stock: hexBytes("4EB94012F332") },
+      { va: 0x4002EBB2, stock: hexBytes("4EB94012F608") }]),
+    writers: re(STORE_WRITERS, [{ fn: 0x4012F332 }, { fn: 0x4012F608 }]), table: "stock111_sectors.crc" };
+  const BASES = [B112, B111];
+  const baseBy = (v) => BASES.find((b) => b.version === v) || null;
+  /** a MAIN OS image -> the base whose every site and anchor holds its stock bytes, else 1.12 (the checks then name
+   *  what differs) */
+  function baseOf(img) {
+    const holds = (b) => [...b.sites, ...b.anchors].every((t) => {
+      const at = t.va - C.IMAGE;
+      if (at + t.stock.length > img.length) return false;
+      for (let i = 0; i < t.stock.length; i++) if (img[at + i] !== t.stock[i]) return false;
+      return true;
+    });
+    return BASES.find(holds) || B112;
+  }
+  const VERSION_TEXT = hexBytes("20312E313200000000");   // stock 1.12's header text at 0x13..0x1C (no longer checked)
   const MT_RAM = [0x47800000, 0x47F10000];               // mt.h: the window, then the kernel
   // the reason word: code << 8 | index (2.8)
   const REASON = { V1: 1, HEADER: 2, PRODUCT: 3, VERSION: 4, ENTRY: 5, SITE: 6, ANCHOR: 7, RAM: 8, SLOT: 9, BASE: 10, ROOM: 11, IDENT: 12 };
@@ -445,14 +473,14 @@
       case REASON.V1: return "this DN2 takes firmwares in format v2 only, and this file could not be made into format v2";
       case REASON.HEADER: return "the file's container header is not one Multitone takes (ELE3, 1 to 16 sections)";
       case REASON.PRODUCT: return "this is not a Digitone II firmware";
-      case REASON.VERSION: return "this firmware is not built on OS 1.12, the only base Multitone boots";
+      case REASON.VERSION: return "this firmware is not built on OS 1.12 (an older receiver's check)";
       case REASON.ENTRY: return "the firmware's start address lies outside its own code (a damaged or wrong file)";
-      case REASON.SITE: return `stock 1.12's code that Multitone patches is changed here (${site ? `${site.id}: ${site.what}` : `site ${i}`}): Multitone cannot boot this firmware safely`;
-      case REASON.ANCHOR: return `stock 1.12's code the +Drive guard relies on is changed here (anchor ${i}${anchor ? `: ${anchor.what}` : ""}): Multitone could not protect the +Drive from it`;
+      case REASON.SITE: return `the stock code that Multitone patches is changed here (${site ? `${site.id}: ${site.what}` : `site ${i}`}): Multitone cannot boot this firmware safely`;
+      case REASON.ANCHOR: return `the stock code the +Drive guard relies on is changed here (anchor ${i}${anchor ? `: ${anchor.what}` : ""}): Multitone could not protect the +Drive from it`;
       case REASON.RAM: return i >= 0x81 ? "the firmware's added code area cannot be read (it runs past the image)"
         : `the firmware's code chunk ${i} loads into Multitone's own memory (0x47800000..0x47F10000)`;
       case REASON.SLOT: return "the slot number is not 1 to 62";
-      case REASON.BASE: return "the slot's base version is not 1.12";
+      case REASON.BASE: return "the slot's base version is not one this DN2's Multitone boots (1.12, and 1.11 from stage 1 1.3.0)";
       case REASON.ROOM: return i === 1 ? "the install request was too short" : i === 2 ? "the firmware does not fit a slot's bounds" : "the firmware's length is outside a slot's bounds";
       // protocol 6: the firmware's identity (its MTFW descriptor, at BEGIN2's desc_off), checked at END
       case REASON.IDENT: return "the firmware's identity (its MTFW descriptor) " + ({
@@ -469,13 +497,16 @@
       default: return `reason ${hex8(why)}`;
     }
   }
-  /** the receiver's install checks at END (guestrx.c, protocol 4; the kit's receiver_reason) on a v2 payload: 0 when
-   *  they pass, else the reason word of the first failure in its order: the sites past the image, the entry, the sites
-   *  and anchors, the container's header (magic and count, product, version), then the RAM */
-  function receiverReason(payload, imgLen, r0Len) {
+  /** the receiver's install checks at END (guestrx.c, protocol 4; the kit's receiver_reason) on a v2 payload of
+   *  BEGIN2's BASE: 0 when they pass, else the reason word of the first failure in its order: the sites past the image,
+   *  the entry, the base's sites and anchors, the container's header (magic and count, product), then the RAM (the area
+   *  after the base's MAIN OS). The header's version text is not checked (MT111: the sites are the base's proof) */
+  function receiverReason(payload, imgLen, r0Len, base = C.BASE) {
+    const b = baseBy(base);
+    if (!b) return REASON.BASE << 8 | 1;
     const img = payload.subarray(0, imgLen), p0 = (imgLen + 511) & ~511;
-    const table = [...SITES.map((s) => ({ va: s.va, stock: s.stock, why: REASON.SITE << 8 | s.k })),
-      ...ANCHORS.map((a) => ({ va: a.va, stock: a.stock, why: REASON.ANCHOR << 8 | a.k }))];
+    const table = [...b.sites.map((s) => ({ va: s.va, stock: s.stock, why: REASON.SITE << 8 | s.k })),
+      ...b.anchors.map((a) => ({ va: a.va, stock: a.stock, why: REASON.ANCHOR << 8 | a.k }))];
     for (const t of table) if (t.va - C.IMAGE + t.stock.length > imgLen) return t.why;
     const e = get32(img, 0);
     if (e & 1 || e < C.IMAGE + 4 || e - C.IMAGE >= imgLen) return REASON.ENTRY << 8 | 1;
@@ -487,9 +518,8 @@
     const h = payload.subarray(p0, p0 + 0x20), count = get32(h, 0x1C);
     if (get32(h, 0) !== 0x454C4533 || count < 1 || count > 16 || 0x20 + 16 * count > r0Len) return REASON.HEADER << 8 | 1;
     if (get32(h, 4) !== C.PRODUCT_DN2) return REASON.PRODUCT << 8 | 1;
-    for (let i = 0; i < VERSION_TEXT.length; i++) if (h[0x13 + i] !== VERSION_TEXT[i]) return REASON.VERSION << 8 | 1;
-    if (imgLen > STAGE1.STOCK_MAIN_LEN) {
-      const a = img.subarray(STAGE1.STOCK_MAIN_LEN);
+    if (imgLen > b.mainLen) {
+      const a = img.subarray(b.mainLen);
       if (a.length < 12) return REASON.RAM << 8 | 0x81;
       if (get32(a, 0) === STAGE1.AREA_MAGIC) {
         const total = get32(a, 4), n = get32(a, 8);
@@ -511,9 +541,9 @@
     return 0;
   }
   /** store-writers (2.8, the page and the kit only): absolute calls (jsr 0x4EB9) of stock's FORMAT and factory content,
-   *  no more than stock 1.12's 2 and 1 -> {ok, counts: [{what, got, stock}]} */
-  function storeWriters(img) {
-    const counts = STORE_WRITERS.map((w) => {
+   *  no more than stock's 2 and 1 (the base's: BASE, a base word) -> {ok, counts: [{what, got, stock}]} */
+  function storeWriters(img, base = C.BASE) {
+    const counts = (baseBy(base) || B112).writers.map((w) => {
       const pat = [0x4E, 0xB9, ...be32(w.fn)];
       let got = 0;
       for (let i = 0; i + 6 <= img.length; i++) {
@@ -526,33 +556,37 @@
     });
     return { ok: counts.every((c) => c.got <= c.stock), counts };
   }
-  /** stock-base (2.8, the page and the kit only): at least half of stock 1.12's 6,242 MAIN OS sectors unchanged, by
-   *  TABLE (the CRC-32 of each sector, conformance/mtkit/stock112_sectors.crc: 6,242 big-endian u32) -> {ok, same}, or
-   *  null without a table (the page does not carry it yet) */
-  // stock 1.12's sector CRCs (conformance/mtkit/stock112_sectors.crc, served beside this script): the stock-base check
-  // (found from the page's own script list when an install runs: the library never reaches into the page by itself)
-  let stockTableP = null;
-  function stockTable() {
+  /** stock-base (2.8, the page and the kit only): at least half of the base's MAIN OS sectors unchanged (1.12: 6,242,
+   *  1.11: 6,234), by TABLE (the CRC-32 of each sector, conformance/mtkit/stock11x_sectors.crc: big-endian u32) ->
+   *  {ok, same, of}, or null without a table (the page does not carry it yet) */
+  // the bases' sector CRCs (conformance/mtkit/stock112_sectors.crc, stock111_sectors.crc, served beside this script):
+  // the stock-base check (found from the page's own script list when an install runs: the library never reaches into
+  // the page by itself)
+  const stockTableP = {};
+  function stockTable(base = C.BASE) {
     const d = root && root.document, me = d && [...d.scripts].find((x) => /multitone-fw\.js(\?|$)/.test(x.src));
-    if (!me || typeof fetch !== "function") return Promise.resolve(null);
-    stockTableP = stockTableP || fetch(new URL("stock112_sectors.crc", me.src)).then((r) => (r.ok ? r.arrayBuffer() : null))
-      .then((b) => (b ? new Uint8Array(b) : null)).catch(() => null);
-    return stockTableP;
+    const b = baseBy(base);
+    if (!me || !b || typeof fetch !== "function") return Promise.resolve(null);
+    stockTableP[b.version] = stockTableP[b.version] || fetch(new URL(b.table, me.src)).then((r) => (r.ok ? r.arrayBuffer() : null))
+      .then((x) => (x ? new Uint8Array(x) : null)).catch(() => null);
+    return stockTableP[b.version];
   }
-  function stockBase(img, table) {
-    if (!table || table.length !== 6242 * 4) return null;
+  function stockBase(img, table, base = C.BASE) {
+    const n = Math.floor(((baseBy(base) || B112).mainLen) / 512);
+    if (!table || table.length !== n * 4) return null;
     let same = 0;
-    for (let i = 0; i < 6242; i++) if (crc32(img, 512 * i, Math.min(img.length, 512 * i + 512)) === get32(table, 4 * i)) same++;
-    return { ok: same >= 0.5 * 6242, same };
+    for (let i = 0; i < n; i++) if (crc32(img, 512 * i, Math.min(img.length, 512 * i + 512)) === get32(table, 4 * i)) same++;
+    return { ok: same >= 0.5 * n, same, of: n };
   }
-  /** every install check the page runs on a v2 slot (V2: slotV2's result) -> {ok, reason, text, writers, base}; base is
-   *  null unless OPTS.stockTable is given */
+  /** every install check the page runs on a v2 slot (V2: slotV2's result, its base too) -> {ok, reason, text, writers,
+   *  base}; base is null unless OPTS.stockTable (the table of V2's base) is given */
   function installChecks(v2, opts = {}) {
-    const reason = receiverReason(v2.payload, v2.imgLen, v2.ranges[0] ? v2.ranges[0].len : 0);
-    const writers = storeWriters(v2.payload.subarray(0, v2.imgLen));
-    const base = stockBase(v2.payload.subarray(0, v2.imgLen), opts.stockTable);
+    const bw = v2.base || C.BASE, b = baseBy(bw) || B112;
+    const reason = receiverReason(v2.payload, v2.imgLen, v2.ranges[0] ? v2.ranges[0].len : 0, bw);
+    const writers = storeWriters(v2.payload.subarray(0, v2.imgLen), bw);
+    const base = stockBase(v2.payload.subarray(0, v2.imgLen), opts.stockTable, bw);
     const text = reason ? reasonText(reason)
-      : base && !base.ok ? `only ${base.same} of stock 1.12's 6,242 code sectors are unchanged (at least half needed): not a firmware built on stock 1.12`
+      : base && !base.ok ? `only ${base.same} of stock ${b.name}'s ${base.of.toLocaleString("en-US")} code sectors are unchanged (at least half needed): not a firmware built on stock ${b.name}`
         : "";
     // store writers: a WARNING, never a refusal (the spec owner, 2026-11-28: a byte-pattern heuristic cannot tell code
     // from data; the format guard's own table held one FORMAT and one factory call pattern as data; the receiver does not
@@ -569,7 +603,7 @@
     const rr = v2.ranges.concat(Array(C.RANGES - v2.ranges.length).fill({ off: 0, len: 0, crc: 0 }));
     const withNote = note !== undefined && note !== null;     // protocol 7: 32 B after desc_off (0xFFFFFFFF when none)
     const d = descOff === undefined || descOff === null ? (withNote ? 0xFFFFFFFF : null) : descOff;
-    return [...be32(n), ...be32(v2.len), ...be32(v2.crc), ...be32(C.BASE), ...nameBytes(name),
+    return [...be32(n), ...be32(v2.len), ...be32(v2.crc), ...be32(v2.base || C.BASE), ...nameBytes(name),
       ...be32(v2.imgLen), ...be32(v2.imgCrc), ...be32(v2.ranges.length), ...rr.flatMap((r) => [...be32(r.off), ...be32(r.len), ...be32(r.crc)]),
       ...(d === null ? [] : be32(d)), ...(withNote ? noteBytes(note).concat(Array(C.NOTE_MAX).fill(0)).slice(0, C.NOTE_MAX) : [])];
   }
@@ -1203,7 +1237,7 @@
       const c = v2 ? v2.payload : fw.bytes, crc = crc32(c);
       if (v2 && crc !== v2.crc) throw new MtError("input", "the v2 payload changed since it was made");
       if (checks) {
-        const k = installChecks(v2, { stockTable: o.stockTable || await stockTable() });
+        const k = installChecks(v2, { stockTable: o.stockTable || await stockTable(v2.base || C.BASE) });
         if (!k.ok) throw untouched(Object.assign(new MtError("checks", `Not sent: ${k.text}.`), { reason: k.reason }));
       }
       let descOff = null;                          // (no trailing word: a receiver without identity records)
@@ -1789,7 +1823,7 @@
         + (r.v2 ? ` Format v2 (sent to a receiver of protocol 2): the MAIN OS unpacked here, ${fmt(r.v2.imgLen)} B, ${fmt(r.v2.len)} B in all, ${fmt(Math.ceil(r.v2.len / C.SECTOR))} sectors; stage 1 unpacks nothing at power-on.`
           : ` Format v2 not possible (${esc(r.v2error || "?")}): sent as v1 to a receiver below protocol ${C.CHECKS_MIN}; one of protocol ${C.CHECKS_MIN} refuses it.`)
         // the install checks (protocol 4, docs/protocol-7d03.md 2.8): run here before a byte is sent to such a receiver
-        + (r.checks ? (r.checks.ok ? ` Install checks (sites, anchors, entry, header, RAM${r.checks.base ? ", built on stock 1.12" : ""}): passed.${r.checks.warning ? ` <b>Warning:</b> ${esc(r.checks.warning)}.` : ""}`
+        + (r.checks ? (r.checks.ok ? ` Install checks (sites, anchors, entry, header, RAM${r.checks.base ? `, built on stock ${(baseBy(r.v2 && r.v2.base) || B112).name}` : ""}): passed.${r.checks.warning ? ` <b>Warning:</b> ${esc(r.checks.warning)}.` : ""}`
           : ` <b>Install checks fail:</b> ${esc(r.checks.text)}. A DN2 of protocol ${C.CHECKS_MIN} or later refuses it; this page does not send it there.`) : "")
         // its identity (protocol 6 with identity records: the slot is named by it; without one the slot shows as "Slot n")
         + (!r.identity ? "" : r.identity.desc
@@ -1854,7 +1888,7 @@
   }
 
   const api = { C, CMD, STATUS, HEADER, pack7, unpack7, crc32, message, parse, nameBytes, cleanName, decodeSyx, checkFirmware,
-    mainOs, depack, slotV2, begin2Args, STAGE1, SITES, ANCHORS, REASON, REASON_NAME, reasonText, receiverReason, storeWriters, stockBase, installChecks, platformArea, stage1FromImage, stage1Info, sectionBytes,
+    mainOs, depack, slotV2, begin2Args, STAGE1, SITES, ANCHORS, BASES, baseOf, REASON, REASON_NAME, reasonText, receiverReason, storeWriters, stockBase, installChecks, platformArea, stage1FromImage, stage1Info, sectionBytes,
     parseInfo, parseSlot, statusText, createManager, MtError, mount, timers,
     ERASE_OP, ERASE_NAME, ERASE_CONFIRM, ERASE_REASON, ERASE_OUTCOME, ERASE_PHASE, ERASE_FAIL, REGISTRY_LINES, REGISTRY, parseRegistry,
     ceiling, normSpans, cutSpans, planId, planErase, checkEraseTarget, eraseArgs, parseIdentity, slotIdentity, parseNote, noteBytes, autoNote,

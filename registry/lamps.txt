@@ -21,4 +21,5 @@
 0x2005 | digikit  | w0ts | digikit's PD, ANALOG, BD (fadedlimes) and PLUCK, lampised by Wishes (AGPL-3.0)
 0x2006 | terrain  | w0ts | terrain-dn2's TERRAIN (em), lampised by Wishes (AGPL-3.0)
 0x2007 | voyce    | w0ts | Voyce's singing voice (shhimhuntingrabbits, AGPL-3.0; voices VocalSet, CC BY 4.0), a genie of Wishes
+0x2008 | waverid  | w0ts | Waverider, dn2mk2's wavetable machine (De-Pattern, AGPL-3.0), a genie of Wishes
 0x3F7F | widetest | w0ts | TEST ONLY, never published: the wide machine checks of Wishes' gate (the last number)

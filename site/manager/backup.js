@@ -1,8 +1,9 @@
 // Backup tab. Full backup = DNX's .dnx (every project, soundbank and kit, with its manifest) plus a
 // wishes/ folder that DNX lists as unlisted and leaves alone (samplesback.js: the library's samples,
 // the pool image, the 128 pool lists). Restore = open a .dnx, tick what goes back, write it.
-import { el, section, download, pickFile, bytesText, statusLine, linkTransfer } from "./ui.js";
+import { el, section, download, pickFile, bytesText, statusLine } from "./ui.js";
 import { allSamples } from "./samplesback.js";
+import { readbackJob } from "./readfast.js";
 
 const LIB_KIND = { soundbanks: "preset", kits: "kit" };
 const KIND_LABEL = { projects: "Projects", soundbanks: "Presets", kits: "Kits" };
@@ -23,27 +24,41 @@ export function mountBackup(panel, ctx) {
   });
   let stop = false;
 
-  const full = () => ctx.job("Backing up the +Drive", async () => {
+  // the DN2's files (DNX, the engine held), then the samples (readfast.js: by fast transfer when the DN2 offers it, which
+  // needs the engine free for its switch; 2026-12-28), then the one file
+  const full = async () => {
     stop = false;
-    const device = await ctx.getDevice();
-    const stockKinds = ["projects", "soundbanks", "kits"].filter((k) => kinds[k]);
-    const { backup, failed } = await ctx.dnx.backupDevice(device, {
-      kinds: stockKinds,
-      shouldStop: () => stop,
-      // the manager's one bar (the top), counted per phase: first the DN2's files, then the Wishes samples
-      onProgress: (p) => { ctx.progress(p.done, p.total || 1); st.set(`${KIND_LABEL[p.kind] || p.kind}: ${p.name} (${p.done} of ${p.total}, ${bytesText(p.bytes)})`); },
-    });
-    let extras = { files: [], missing: "" };
-    if (kinds.samples) extras = await linkTransfer(ctx.link(), () => allSamples(ctx.link(), (t) => st.set(t), (d, t) => ctx.progress(d, t), () => stop));
-    const { name, bytes } = await ctx.dnx.packWithExtras(backup, extras.files);
-    download(name, bytes, "application/zip");
-    const notes = [
-      `${backup.files.length} files, ${bytesText(bytes.length)}`,
-      failed.length && `${failed.length} could not be read: ${failed.map((f) => `${f.name} (${f.why})`).join("; ")}`,
-      extras.missing,
-    ].filter(Boolean);
-    st.set(`Saved ${name}: ${notes.join(". ")}.`, failed.length || extras.missing ? "warn" : "ok");
-  }, { pause: true });
+    const got = await ctx.job("Backing up the +Drive", async () => {
+      const device = await ctx.getDevice();
+      const stockKinds = ["projects", "soundbanks", "kits"].filter((k) => kinds[k]);
+      return ctx.dnx.backupDevice(device, {
+        kinds: stockKinds,
+        shouldStop: () => stop,
+        // the manager's one bar (the top), counted per phase: first the DN2's files, then the Wishes samples
+        onProgress: (p) => { ctx.progress(p.done, p.total || 1); st.set(`${KIND_LABEL[p.kind] || p.kind}: ${p.name} (${p.done} of ${p.total}, ${bytesText(p.bytes)})`); },
+      });
+    }, { pause: true });
+    if (!got) return;
+    const { backup, failed } = got;
+    let extras = { files: [], missing: "" }, how = "";
+    if (kinds.samples && stop) extras.missing = "stopped: the samples left out";
+    else if (kinds.samples) {
+      const r = await readbackJob(ctx, "Backing up the samples", () => allSamples(ctx.link(), (t) => st.set(t), (d, t) => ctx.progress(d, t), () => stop), (t) => st.set(t));
+      if (!r) { st.set("The samples could not be read back: nothing saved. Try the backup again.", "bad"); return; }
+      extras = r.result;
+      how = r.note;
+    }
+    await ctx.job("Saving the backup", async () => {
+      const { name, bytes } = await ctx.dnx.packWithExtras(backup, extras.files);
+      download(name, bytes, "application/zip");
+      const notes = [
+        `${backup.files.length} files, ${bytesText(bytes.length)}`,
+        failed.length && `${failed.length} could not be read: ${failed.map((f) => `${f.name} (${f.why})`).join("; ")}`,
+        extras.missing, how,
+      ].filter(Boolean);
+      st.set(`Saved ${name}: ${notes.join(". ")}.`, failed.length || extras.missing ? "warn" : "ok");
+    }, { pause: false });
+  };
 
   // ---- restore ----------------------------------------------------------------------------------
   const rows = el("tbody");

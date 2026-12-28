@@ -168,6 +168,64 @@ try {
   check("link 7: with samples is off, said shortly", S.readbackMissing(fakeDN2({ proto: 7 }).link) === S.NEEDS && /link 8/.test(S.NEEDS));
   check("no link: said", /not connected/.test(S.readbackMissing(null)));
   check("CRC-32 and adler-32 are zlib's", S.crc32(Uint8Array.from("123456789", (c) => c.charCodeAt(0))) === 0xCBF43926 && S.adler32(Uint8Array.from("Wikipedia", (c) => c.charCodeAt(0))) === 0x11E60398);
+
+  // fast reads (2026-12-28): FAST stands in for fastlink.js's {read, close}; DROPS lost errors before it reads again
+  const fastFake = (dn2, { drops = 0, none = false } = {}) => {
+    const f = { reads: [], closed: 0, drops };
+    f.read = async (sector, count, { progress } = {}) => {
+      if (none) return null;
+      if (f.drops > 0) { f.drops--; throw Object.assign(new Error("the DN2 did not come back on USB"), { lost: true }); }
+      f.reads.push([sector, count]);
+      const out = new Uint8Array(512 * count);
+      for (let k = 0; k < count; k++) out.set(dn2.sec(sector + k), 512 * k);
+      progress?.(512 * count);
+      return out;
+    };
+    f.close = async () => { f.closed++; };
+    return f;
+  };
+  const big = rand(512 * 300, 21);
+  d = fakeDN2(); d.long = true; d.place(0x700000, big);
+  let fast = fastFake(d);
+  let n1 = d.calls, got1, got2;
+  const w = await S.withFastReads(fast, async () => {
+    got1 = await S.readSectors(d.link, 0x700000, 300);
+    got2 = await S.readSectors(d.link, 0x700000, 3);
+    return "done";
+  });
+  check("fast: 300 sectors as USB blocks, byte for byte, no READ by MIDI for them", same(got1, big) && fast.reads.length === 1
+    && fast.reads[0][0] === 0x700000 && fast.reads[0][1] === 300, JSON.stringify(fast.reads));
+  check("fast: a short read (3 sectors) by MIDI", same(got2, big.subarray(0, 1536)) && d.calls === n1 + 1, d.calls - n1);
+  check("fast: FN's result back, no note, FAST closed at the end", w.result === "done" && w.note === "" && fast.closed === 1);
+  check("fast: after it, reads by MIDI again", same(await S.readSectors(d.link, 0x700000, 200), big.subarray(0, 512 * 200)) && fast.reads.length === 1);
+
+  // a drop: connected again (REOPEN), the same read first
+  fast = fastFake(d, { drops: 1 });
+  let second = fastFake(d), reopened = 0, said = [];
+  const w2 = await S.withFastReads(fast, () => S.readSectors(d.link, 0x700000, 300), { reopen: async () => { reopened++; return second; }, say: (t) => said.push(t) });
+  check("fast: dropped once: the old one closed, connected again, the same read on the new one", same(w2.result, big) && reopened === 1
+    && fast.closed === 1 && second.reads.length === 1 && second.closed === 1 && /connecting to the DN2 again/.test(said.join()), `${reopened} ${said}`);
+
+  // three drops in a row: asked; no: the rest by MIDI, said in the note
+  fast = fastFake(d, { drops: 1 });
+  const asked = [];
+  const w3 = await S.withFastReads(fast, () => S.readSectors(d.link, 0x700000, 300), {
+    reopen: async () => fastFake(d, { drops: 1 }), ask: async (lines) => { asked.push(lines.join(" ")); return false; },
+  });
+  check("fast: three drops in a row: asked once; Cancel: read by MIDI, whole, the note says so", same(w3.result, big) && asked.length === 1
+    && /Fast transfer stopped/.test(asked[0]) && /by MIDI/.test(w3.note), `${asked.length} ${w3.note}`);
+  // reopen cannot: asked at once; yes, then it can: goes on fast
+  let tries = 0;
+  const w4 = await S.withFastReads(fastFake(d, { drops: 1 }), () => S.readSectors(d.link, 0x700000, 300), {
+    reopen: async () => (++tries < 2 ? { why: "the DN2 is not connected" } : fastFake(d)), ask: async () => true,
+  });
+  check("fast: the DN2 not back: asked; yes: tried again and read fast", same(w4.result, big) && tries === 2 && w4.note === "", `${tries} ${w4.note}`);
+  // an error that is not a drop (a damaged block): thrown, as by MIDI
+  const bad = { read: async () => { throw new Error("a block read back damaged (block 0)"); }, close: async () => {} };
+  check("fast: a damaged block is an error, not a reason to read by MIDI", await S.withFastReads(bad, () => S.readSectors(d.link, 0x700000, 300)).then(() => false, (e) => /damaged/.test(e.message)));
+  // a firmware with fast transfer but no READ: by MIDI, said
+  const w5 = await S.withFastReads(fastFake(d, { none: true }), () => S.readSectors(d.link, 0x700000, 300));
+  check("fast: a firmware without READ: by MIDI, said in the note", same(w5.result, big) && /MIDI only/.test(w5.note), w5.note);
 } catch (e) {
   check("the run", false, e && e.stack || e);
 }

@@ -2,7 +2,7 @@
 // +Drive file API (0x53..0x5e) for projects, presets (soundbanks) and kits, DNX's write safeguards
 // and its .dnx backup. Built by scripts/build_dnx.sh into ./dnx/; "@noiseandmatter/dnx-core/" is
 // mapped by the page's import map. Nothing here touches the DOM.
-import { connectDevice, listDeviceProjects, openDeviceProject } from "./dnx/web/src/devicesource.js";
+import { connectDevice, listDeviceProjects } from "./dnx/web/src/devicesource.js";
 import { pageMessageIds, reserveMessageIds } from "./dnx/web/src/messageids.js";
 import { setWriteEnabled, isWriteEnabled, requireWriteEnabled } from "./dnx/web/src/writeenable.js";
 import { projectFile, packBackup } from "./dnx/web/src/dnxfile.js";
@@ -63,11 +63,26 @@ export async function listProjects(device) {
   return projects;
 }
 
+/** One slot read in its STORED form (2026-12-28, the User: projects by MIDI in their stored form, no fast mode needed): the
+ *  +Drive's own compressed payload, about 100 KB, where the expanded image is 12.9 MB (about 37 s at the file API's speed).
+ *  The same read and the same file as DNX's backup (readFormOption, projectFile), opened as an upload opens a file: the
+ *  decode is the check the expanded read's parse was. -> {name, bytes (the .dn2prj), image, payload} */
+async function readProjectStored(device, project, onProgress) {
+  const path = projectPath(project.index);
+  const read = await readStoredFile(path, {
+    transport: device.api, ...readFormOption(path), msgId: reserveMessageIds(IDS_FOR.wholeProject),
+    onProgress: (_c, bytes, expected) => onProgress?.(bytes, expected ?? 0),
+  });
+  const name = `${String(project.index).padStart(3, "0")} ${project.name}.dn2prj`;
+  const bytes = await projectFile(project.name, device.firmwareVersion ?? "", read.bytes);
+  const { image, payload } = await readProjectFile(name, bytes);   // (throws, naming the file, when it does not decode)
+  return { name, bytes, image, payload };
+}
+
 /** One slot as a .dn2prj file's bytes, and its name. */
 export async function downloadProject(device, project, onProgress) {
-  const read = await openDeviceProject(device, project, (_c, bytes, total) => onProgress?.(bytes, total));
-  const bytes = await projectFile(project.name, device.firmwareVersion ?? "", read.bytes);
-  return { name: `${String(project.index).padStart(3, "0")} ${project.name}.dn2prj`, bytes };
+  const { name, bytes } = await readProjectStored(device, project, onProgress);
+  return { name, bytes };
 }
 
 /** A .dn2prj file into a slot; `name` renames it on the way (up to 15, upper case). */
@@ -99,7 +114,7 @@ export async function renameProject(device, project, typed, { onStatus = () => {
   if (project.writable === false) throw new Error(`${project.name} is write-protected on the DN2: it refuses changes`);
   const { name, notes } = normaliseProjectName(typed);
   onStatus(`Reading ${project.name}…`);
-  const read = await openDeviceProject(device, project, (_c, bytes, total) => onProgress?.(bytes, total, "read"));
+  const read = await readProjectStored(device, project, (bytes, total) => onProgress?.(bytes, total, "read"));
   const from = projectName(read.image);
   if (name === from) return { outcome: "unchanged", verified: true, from, to: from, notes };
   const image = renamedImage(read.image, name);

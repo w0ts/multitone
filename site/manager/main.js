@@ -146,6 +146,8 @@ export function start(opts = {}) {
   window.MultitoneManagerMt = mtManager;
   const ctx = { get dnx() { return dnx; }, job, getDevice, say, link, progress, mt: mtManager, connection: opts.connection || null, preview: null };
   ctx.preview = preview = createPreview(ctx, prevNode);
+  // the tabs' context, for the page checks that drive a tab's module straight (scripts/web_fast_many_check.mjs "read")
+  window.MultitoneManagerCtx = ctx;
 
   // ---- System (named Maintenance until 2026-11-28): the host's Diagnostics and Erase mod data move into their own tab
   //      (the User, 2026-11-27: "this has nothing to do in samples"), handlers and all (they find their elements by id) ----

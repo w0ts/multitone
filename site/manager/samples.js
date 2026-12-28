@@ -12,7 +12,7 @@ import { localPane } from "./localdir.js";
 import { twoPanes } from "./twopanes.js";
 import { readAll as readSidecars, usedInByName } from "./sidecar.js";
 import { Lookup3, header, pcmBeFromLe, TRAILER } from "./sampleid.js";
-import { openFast, audioInUse, FAST_FROM, FREE_AUDIO } from "./fastlink.js";
+import { openFast, reopenFast, audioInUse, FAST_FROM, FREE_AUDIO } from "./fastlink.js";
 
 const AUDIO = [".wav", ".wave", ".aif", ".aiff", ".aifc", ".flac", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".caf"];
 const DRAG = { local: "application/x-multitone-sample", device: "application/x-multitone-libentry", move: "application/x-multitone-libmove" };
@@ -549,7 +549,6 @@ export function mountSamples(panel, ctx) {
       // the DN2 left fast transfer, or the connection went (a cable, the computer's sleep): wait for it, turn fast transfer on
       // again and go on with the same sample; else ask, never on to MIDI by itself (the User, 2026-12-25). Outside the job:
       // the DN2 refuses the switch while the engine is held
-      const linked = () => !!ctx.link()?.dev && (!ctx.connection || ctx.connection.connected);
       while (await pass()) {
         await raw.close().catch(() => {});
         idle = ok + same > okThen ? 0 : idle + 1; okThen = ok + same;
@@ -557,9 +556,7 @@ export function mountSamples(panel, ctx) {
           fast = { why: "it stopped three times" };
           if (again) {
             st.set("Fast transfer stopped: connecting to the DN2 again…", "warn");
-            for (const end = performance.now() + 15_000; !linked() && !stopWanted && performance.now() < end;) await new Promise((r) => setTimeout(r, 200));
-            fast = !linked() ? { why: "the DN2 is not connected" }
-              : (await ctx.job("Turning on fast transfer again", () => openFast(ctx), { pause: false }).catch((e) => ({ why: errorText(e) }))) || { why: "it did not start" };
+            fast = await reopenFast(ctx, { stopped: () => stopWanted, job: (f) => ctx.job("Turning on fast transfer again", f, { pause: false }) });
           }
           if (fast.send || stopWanted) break;
           if (!(await ask([`Fast transfer stopped: ${fast.why}.`, `Turn it on again and send the other ${total - next}? Check first that the DN2 is on and connected.`,

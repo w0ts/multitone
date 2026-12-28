@@ -6,7 +6,9 @@ import { LINK } from "./web_fake_link.mjs";
 
 // localStorage "fake.fast": {old: no USB TRANSFER, granted: the device chosen before, bad: blocks damaged on the way, busy: a reason, slow,
 // leave: it leaves the mode by itself after that many blocks, pull: ... and stays off the USB until __x.put(), fastclock: the
-// page's clocks ten times faster}
+// page's clocks ten times faster, halted: EP2 left stalled by an earlier page, hang: after that many blocks it stops taking them
+// (the transfer pending until the device is closed), fastwait: the page's 10 s waits take 1 s, dropread: it leaves the
+// mode after that many blocks read back (2026-12-28: 101 READ; the +Drive's byte at sector S, place I is (31 S + 7 I) & 255)}
 export const FAKE = `(() => {
   const cfg = JSON.parse(localStorage.getItem("fake.fast") || "{}");
   const d = window.__dn2 = (${LINK})(1), x = window.__x = { mode: 5, cut: 0, switches: [], refused: [], blocks: 0, asked: 0, held: false, bad: cfg.bad || 0, stops: 0, busy: cfg.busy || 0, reads: 0, left: 0, leave: cfg.leave || 0 };
@@ -14,7 +16,11 @@ export const FAKE = `(() => {
   // LIB: {folders: [[name, parent | 255]], entries: [[name, folder]], nf, renames, uses: {known: [slot], used: {k: [slot]}, unknown: [k]}}: what is there already
   if (cfg.lib) Object.assign(d, { long: 1900, nf: cfg.lib.nf, uses: cfg.lib.uses, renames: cfg.lib.renames, folders: cfg.lib.folders.map((f) => f[0]), parents: cfg.lib.folders.map((f) => f[1]),
     entries: cfg.lib.entries.map(([name, folder]) => ({ name, folder, frames: 4, fmt: 1, data: [1, 2, 3, 4, 5, 6, 7, 8] })) });
-  let flagged = -1e9, moving = false, run = null, halted = false;
+  let flagged = -1e9, moving = false, run = null, halted = !!cfg.halted;
+  const pending = new Set();
+  x.clears = 0; x.cancelled = 0; x.rblocks = 0; x.readsAsked = [];
+  const disk = (sector, at, n) => { const o = new Uint8Array(n); for (let i = 0; i < n; i++) o[i] = (31 * (sector + ((at + i) >> 9)) + 7 * ((at + i) & 511)) & 255; return o; };
+  if (cfg.fastwait) { const later = window.setTimeout.bind(window); window.setTimeout = (f, ms, ...a) => later(f, ms === 10000 ? 1000 : ms, ...a); }
   const be32 = (v) => [v >>> 24 & 255, v >>> 16 & 255, v >>> 8 & 255, v & 255];
   const state = (reason) => [1, 0, reason, 0, 0, 200, x.mode, 0, 5, 2, x.busy, 0, 0, 0, ...be32(cfg.old ? 100 : 262244)];
   const ports = {}, ls = new Set();
@@ -48,6 +54,13 @@ export const FAKE = `(() => {
     if (cmd === 101) {
       if (p[0] === 1) { if (x.mode !== 18 || !d.w || d.w.data.length) return [4, []]; run = { state: 1, err: 0, seq: 0, head: null }; d.w.raw = []; return [0, []]; }
       if (p[0] === 2) { x.stops++; run = null; d.w = null; return [0, []]; }
+      if (p[0] === 3) {
+        if (x.mode !== 18 || d.w) return [4, []];
+        const sector = (p[1] | p[2] << 8 | p[3] << 16 | p[4] << 24) >>> 0, count = (p[5] | p[6] << 8 | p[7] << 16 | p[8] << 24) >>> 0;
+        x.readsAsked.push([sector, count]); halted = false;
+        run = { rd: 1, state: 1, err: 0, seq: 0, at: 0, head: true, sector, total: 512 * count };
+        return [0, []];
+      }
       return [0, []];
     }
     if (cmd === 20 && d.w && d.w.raw) { const n = d.w.raw.reduce((a, b) => a + b.length, 0), all = new Uint8Array(n); let at = 0; for (const b of d.w.raw) { all.set(b, at); at += b.length; } d.w.data = all; }
@@ -71,12 +84,31 @@ export const FAKE = `(() => {
   Object.defineProperty(navigator, "requestMIDIAccess", { value: async () => access, configurable: true });
   Object.defineProperty(navigator, "permissions", { value: { query: async () => ({ state: "granted" }) }, configurable: true });
   const stall = (err) => { run.state = 3; run.err = err; halted = true; return { status: "stall" }; };
-  const dev = { vendorId: 0x1935, productId: 0x5758, configuration: {}, async open() { if (x.mode !== 18) throw new Error("no device"); x.open = true; }, async close() { x.open = false; },
-    async claimInterface(n) { if (n !== 2) throw new Error("no interface"); }, async clearHalt() { halted = false; },
+  const dev = { vendorId: 0x1935, productId: 0x5758, configuration: {}, async open() { if (x.mode !== 18) throw new Error("no device"); x.open = true; },
+    async close() { x.open = false; pending.forEach((no) => { x.cancelled++; no(new DOMException("The transfer was cancelled.", "AbortError")); }); pending.clear(); },
+    async claimInterface(n) { if (n !== 2) throw new Error("no interface"); }, async clearHalt() { halted = false; x.clears++; },
     async controlTransferIn(s) { if (x.mode !== 18) throw new Error("The device was disconnected."); const b = new Uint8Array(32); b[1] = run ? run.state : 0; b[2] = run ? run.err : 0; return { status: "ok", data: new DataView(b.buffer) }; },
+    async transferIn(ep, n) {
+      if (x.mode !== 18) throw new Error("The device was disconnected.");
+      if (halted || !run || !run.rd) return { status: "stall" };
+      const len = Math.min(65536, run.total - run.at);
+      if (run.head) {
+        run.cur = disk(run.sector, run.at, len); run.head = false;
+        let a = 0, b = 0; const v = new DataView(run.cur.buffer);
+        for (let i = 0; i < len; i += 4) { a = a + v.getUint32(i) >>> 0; b = b + a >>> 0; }
+        const h = new DataView(new ArrayBuffer(32)); h.setUint32(0, 0x57583031);
+        [1, run.seq, run.at, len, a, b, 0].forEach((w, i) => h.setUint32(4 + 4 * i, w, true));
+        return { status: "ok", data: h };
+      }
+      const data = run.cur; run.head = true; run.at += len; run.seq++; x.rblocks++;
+      if (cfg.dropread && x.rblocks === cfg.dropread) { cfg.dropread = 0; drop(); setTimeout(x.put, 300); throw new Error("The device was disconnected."); }
+      if (run.at >= run.total) run.state = 2;
+      return { status: "ok", data: new DataView(data.buffer) };
+    },
     async transferOut(ep, bytes) {
       if (x.mode !== 18) throw new Error("The device was disconnected.");
       if (halted || !run) return { status: "stall" };
+      if (cfg.hang && x.blocks === cfg.hang && !x.hung) { x.hung = 1; return new Promise((_, no) => pending.add(no)); }
       const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       if (!run.head) { run.head = Uint8Array.from(bytes); return { status: "ok" }; }
       const h = new DataView(run.head.buffer), w = d.w; run.head = null;

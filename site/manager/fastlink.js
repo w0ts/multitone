@@ -9,11 +9,17 @@
 //                                               something about it; not inside a job that holds the engine (the DN2
 //                                               refuses a switch while a transfer with the pause bit goes on)
 //   await fast.send(bytes, {progress, stopped}) between BEGIN and END; an error with LOST true: the DN2 left the mode
+//   await fast.read(sector, count, {progress})  2026-12-28: COUNT sectors back as USB blocks (READ 11's bounds), or null
+//                                               from a firmware that only receives; an error with LOST true as send's
 //   await fast.close()                          always: the DN2 back in the mode USB CONFIG holds
 import { ask, errorText } from "./ui.js";
 
 const HELLO = 1, USB_MODE = 87, XFER = 101, TRANSFER = 18;
-const DEVICE = { vendorId: 0x1935, productId: 0x5758 }, IFACE = 2, EP = 2, STATUS = 0x21;
+// the mode's USB ID: the ONE place it is written on this side. A prototype's (0x1935 is Elektron's vendor ID); the released one
+// is a pid.codes ID (the User, 2026-12-25), requested as 0x1209:0x5758: then only vendorId changes, with Wishes' usbxfer.c
+// XF_VID and the app's fastusb.rs FAST_VID (dn2-wishes test/test_usb_id.py compares the three)
+export const DEVICE = { vendorId: 0x1935, productId: 0x5758 };
+const IFACE = 2, EP = 2, STATUS = 0x21, HDR = 32;
 export const BLOCK = 65536;
 // the DN2 leaves the mode by itself LEASE_S seconds after the last "still here" (a page that went away). Sent on a clock of
 // its own from open to close: many short samples, a long decode and a hidden tab (its timers once a minute) keep it too
@@ -23,7 +29,8 @@ export const FAST_FROM = 2 << 20;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const le32 = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
 
-const ERRORS = ["", "a bad block header", "a block out of order", "a short block", "a block arrived damaged", "the +Drive refused the write", "no USB descriptor left", "the transfer was ended"];
+const ERRORS = ["", "a bad block header", "a block out of order", "a short block", "a block arrived damaged", "the +Drive refused the write", "no USB descriptor left", "the transfer was ended",
+  "nothing arrived for 10 seconds", "the DN2 was connected again", "the +Drive refused a read"];
 const BUSY = { 4: "the DN2 is on a slow USB port", 5: "another sample transfer is open", 6: "a firmware is being installed", 7: "an Elektron transfer is running",
   8: "a transfer is running", 9: "the DN2 is streaming audio over USB", 10: "a program is using the DN2's USB audio", 11: "the DN2's USB is busy", 17: "mod data is being erased" };
 const AUDIO = new Set([9, 10]);                              // the computer streams the DN2's USB audio: a switch would cut it
@@ -70,6 +77,9 @@ async function openDevice() {
   await usb.open();
   if (!usb.configuration) await usb.selectConfiguration(1);
   await usb.claimInterface(IFACE);
+  // a fresh pipe: an earlier page's error may have left the DN2's endpoint stalled (a reload, a crash); both ends start over
+  await usb.clearHalt("out", EP).catch(() => {});
+  await usb.clearHalt("in", EP).catch(() => {});
   return usb;
 }
 
@@ -128,10 +138,35 @@ export async function openFast(ctx) {
     return { state: b[1], err: b[2], done: r.data.getUint32(12, true) };
   };
 
+  // WebUSB has no timeout: a transfer the DN2 never takes (or never sends) would hold the page for good. Asked on the control
+  // pipe every STUCK_MS: still moving (its count moves): wait on; else this connection is given up (closed, which cancels
+  // what is pending) and the caller opens it again (2026-12-28, "better to try to reconnect cleanly")
+  const settle = async (pending) => {
+    const p = pending.then((rs) => ({ rs }), (e) => ({ e }));
+    for (let seen = -1; ;) {
+      const got = await Promise.race([p, sleep(STUCK_MS).then(() => null)]);
+      if (got?.e) throw got.e;
+      if (got) { for (const r of got.rs) if (r.status !== "ok") throw new Error(`USB: ${r.status}`); return got.rs; }
+      const s = await status();
+      if (s.state !== 1 || s.done === seen) throw Object.assign(new Error(s.state === 3 && ERRORS[s.err] || "the DN2 stopped moving the data"), { stuck: true });
+      seen = s.done;
+    }
+  };
+  /** after an error inside SEND or READ: the DN2's own reason (before STOP clears it), STOP, a fresh pipe -> the error to throw */
+  const ended = async (e, dir) => {
+    if (!con.connected) return Object.assign(e, { lost: true });   // the cable, or the computer's sleep: nobody to ask
+    const s = await status().catch(() => null);
+    await link.call(XFER, [2], 3000, 1).catch(() => {});
+    await usb.clearHalt(dir, EP).catch(() => {});
+    const mode = await command([0]).then((m) => m.mode, () => 0);   // (no answer: gone too, a cable or the computer's sleep)
+    // stuck: what is still pending on this connection is cancelled only by closing it, so it is opened again (lost)
+    return Object.assign(s?.state === 3 && ERRORS[s.err] ? new Error(ERRORS[s.err]) : e, { lost: mode !== TRANSFER || !!e?.stuck });
+  };
+
   /** DATA (Uint8Array): every block checked and written when it resolves; PROGRESS(bytes); STOPPED() true: ended, an error */
   async function send(data, { progress = () => {}, stopped = () => false } = {}) {
     const flying = [];
-    const land = async () => { for (const r of await flying.shift()) if (r.status !== "ok") throw new Error(`USB: ${r.status}`); };
+    const land = () => settle(flying.shift());
     try {
       await link.call(XFER, [1, 0], 5000, 1);
       for (let k = 0, at = 0; at < data.length; k++, at += BLOCK) {
@@ -154,15 +189,52 @@ export async function openFast(ctx) {
         await sleep(5);
       }
     } catch (e) {
-      if (!con.connected) throw Object.assign(e, { lost: true });   // the cable, or the computer's sleep: nobody to ask
-      const s = await status().catch(() => null);            // the DN2's own reason, before STOP clears it
-      await link.call(XFER, [2], 3000, 1).catch(() => {});
-      await usb.clearHalt("out", EP).catch(() => {});
-      const mode = await command([0]).then((m) => m.mode, () => 0);   // (no answer: gone too, a cable or the computer's sleep)
-      throw Object.assign(s?.state === 3 && ERRORS[s.err] ? new Error(ERRORS[s.err]) : e, { lost: mode !== TRANSFER });
+      throw await ended(e, "out");
     }
   }
-  return { send, close };
+
+  /** COUNT sectors from SECTOR as one Uint8Array, each block's header and sums checked; null: this firmware has no READ
+   *  (op 3: an older one answers "bad request"); PROGRESS(bytes) */
+  async function read(sector, count, { progress = () => {}, stopped = () => false } = {}) {
+    const total = 512 * count, out = new Uint8Array(total);
+    try {
+      await link.call(XFER, [3, ...le32(sector), ...le32(count)], 5000, 1);
+    } catch (e) {
+      if (e?.status === 2) return null;                       // (no READ: the caller reads by MIDI)
+      throw e;
+    }
+    try {
+      for (let k = 0, at = 0; at < total; k++, at += BLOCK) {
+        if (stopped()) throw new Error("stopped");
+        const n = Math.min(BLOCK, total - at);
+        const [h, d] = await settle(Promise.all([usb.transferIn(EP, HDR), usb.transferIn(EP, n)]));
+        const body = new Uint8Array(d.data.buffer, d.data.byteOffset, d.data.byteLength);
+        const head = new Uint8Array(h.data.buffer, h.data.byteOffset, h.data.byteLength), want = header(body, k, at);
+        if (body.length !== n || head.length !== HDR || want.some((x, i) => x !== head[i])) throw new Error(`a block read back damaged (block ${k})`);
+        out.set(body, at);
+        if (!(k & 15)) { progress(at); await renew(); }
+      }
+      return out;
+    } catch (e) {
+      throw await ended(e, "in");
+    }
+  }
+  return { send, read, close };
+}
+
+/** after a drop (lost: the cable, the computer's sleep, the DN2 left the mode, a stuck connection): wait up to WAIT ms for the
+ *  DN2's MIDI link, then turn fast transfer on again -> openFast's {send, close} or {why}. STOPPED() true: given up. The caller
+ *  closes the old one first, outside any job that holds the engine (the DN2 refuses a switch while it is held) */
+export async function reopenFast(ctx, { stopped = () => false, wait = 15_000, job = (f) => f() } = {}) {
+  if (!(await waitLinked(ctx, { stopped, wait }))) return { why: "the DN2 is not connected" };
+  return (await job(() => openFast(ctx)).catch((e) => ({ why: errorText(e) }))) || { why: "it did not start" };
+}
+
+/** the DN2's MIDI link up again (a computer waking takes a while to see it): true, or false after WAIT ms or STOPPED() */
+export async function waitLinked(ctx, { stopped = () => false, wait = 15_000 } = {}) {
+  const linked = () => !!ctx.link()?.dev && (!ctx.connection || ctx.connection.connected);
+  for (const end = performance.now() + wait; !linked() && !stopped() && performance.now() < end;) await sleep(200);
+  return linked();
 }
 
 const watched = new WeakMap();

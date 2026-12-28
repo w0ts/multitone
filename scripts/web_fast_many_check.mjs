@@ -54,6 +54,40 @@ try {
     await b.evaluate(DROP(-1));
     const l3 = await b.waitFor(`/there already/.test(${LINE}) && ${LINE}`, 20000), s3 = await x();
     check("sent again: only the missing one goes", /^1 of 8 sent, 7 there already/.test(l3) && s3.entries === 8, l3);
+  } else if (part === "stalled") {
+    // 2026-12-28: an earlier page's error left the DN2's endpoint stalled (a reload): the page starts on a fresh pipe
+    await start({ halted: 1 });
+    const line = await end(), s = await x();
+    check("an endpoint left stalled: a fresh pipe at open, nothing tried twice", (await b.evaluate(SAME)) && s.clears >= 1 && s.stops === 0
+      && /^8 of 8 sent by fast transfer/.test(line), `${line} clears ${s.clears} stops ${s.stops}`);
+  } else if (part === "read") {
+    // 2026-12-28, the User: fast mode for the big things, samples read back. readfast.js's job as the Backup and Projects
+    // tabs run it: fast transfer on, 300 sectors as USB blocks, off; then a drop inside a read: connected again, read whole
+    const READ = (n) => `(async () => {
+      const S = await import("/manager/samplesback.js"), R = await import("/manager/readfast.js"), ctx = window.MultitoneManagerCtx;
+      const r = await R.readbackJob(ctx, "Reading back", () => S.readSectors(ctx.link(), 0x700000, ${n}));
+      const want = (i) => (31 * (0x700000 + (i >> 9)) + 7 * (i & 511)) & 255;
+      return { ok: !!r && r.result.length === 512 * ${n} && r.result.every((v, i) => v === want(i)), note: r?.note, n: r?.result?.length };
+    })()`;
+    const settled = async () => { await end(); await b.waitFor("window.__x.mode === 5 && window.__x.switches.length >= 2", 15000); await new Promise((ok) => setTimeout(ok, 2000)); };
+    await start({});
+    await settled();
+    let r = await b.evaluate(READ(300)), s = await x();
+    check("read back: 300 sectors by fast transfer, byte for byte, the mode on and off again", r.ok && !r.note && String(s.readsAsked) === `${0x700000},300`
+      && s.switches.slice(-2).join() === "18,5", `${JSON.stringify(r)} ${JSON.stringify(s.readsAsked)} ${s.switches}`);
+    await start({ dropread: 3 });
+    await settled();
+    const before = (await x()).readsAsked.length;
+    r = await b.evaluate(READ(600)); s = await x();
+    check("read back: the DN2 leaves the mode inside a read: connected again, the same read whole, nothing by MIDI", r.ok && !r.note && s.left === 1
+      && s.readsAsked.length === before + 2, `${JSON.stringify(r)} ${JSON.stringify(s.readsAsked)} left ${s.left}`);
+  } else if (part === "hang") {
+    // 2026-12-28: the DN2 stops taking blocks (WebUSB has no timeout): the page asks the DN2, gives the connection up, opens it
+    // again and goes on with the same sample
+    await start({ hang: 30, fastwait: 1 });
+    const line = await end(40000), s = await x();
+    check("the DN2 stops taking blocks: the page does not hang, it reconnects and goes on", (await b.evaluate(SAME)) && s.hung === 1 && s.cancelled >= 1
+      && s.writes < 5 && /^8 of 8 sent by fast transfer/.test(line), `${line} cancelled ${s.cancelled} stops ${s.stops}`);
   } else {
     await start({ leave: 60 });
     let line = await end(), s = await x();

@@ -3,6 +3,7 @@
 // one into a slot (its samples' list put back when the file carries it); rename one (its pencil, as presets' ); delete one.
 import { el, section, ask, bytesText, statusLine, errorText, multiSelect, lockMark, lockButton, linkTransfer, iconButton, editDialog } from "./ui.js";
 import { projectSamples, readbackMissing } from "./samplesback.js";
+import { readbackJob } from "./readfast.js";
 import { localPane, safeFileName } from "./localdir.js";
 import { twoPanes } from "./twopanes.js";
 
@@ -175,30 +176,48 @@ export function mountProjects(panel, ctx) {
     await sendFiles(read, from);
   }
   // the ticked projects into the folder as "003 NAME.dn2prj"; files already there replaced after one confirmation
-  const saveLocal = (ids) => local.folder() && ids.length && ctx.job(`Saving ${ids.length} project${ids.length === 1 ? "" : "s"} to ${local.folder().name}`, async () => {
-    const list = projects.filter((p) => ids.includes(p.index));
-    const named = list.map((p) => ({ p, file: safeFileName(`${pad(p.index)} ${p.name}.dn2prj`) }));
-    const there = [];
-    for (const x of named) if (await local.exists(x.file)) there.push(x.file);
-    if (there.length && !(await ask([`Replace ${there.length} file${there.length === 1 ? "" : "s"} in ${local.folder().name}:`, ...there]))) return;
-    const device = await ctx.getDevice();
-    const samples = withSamples.checked;
-    if (samples && readbackMissing(ctx.link())) throw new Error(`with samples: ${readbackMissing(ctx.link())}`);
-    try {
-      for (const [i, { p, file }] of named.entries()) {
-        const f = await ctx.dnx.downloadProject(device, p, (b, t) => {
-          st.set(`${p.name}: ${bytesText(b)}${t ? ` of ${bytesText(t)}` : ""}`);
-          ctx.progress(i + (t ? b / t : 0), named.length);
-        });
-        if (!samples) { await local.write(file, f.bytes); continue; }
-        const extras = await linkTransfer(ctx.link(), () => projectSamples(ctx.link(), p.index, (t) => st.set(t)));
-        if (extras.missing) throw new Error(extras.missing);
-        const { zip } = await import("./zipout.js");
-        await local.write(file.replace(/\.dn2prj$/, ".wishesprj.zip"), await zip([{ path: f.name, bytes: f.bytes }, ...extras.files]));
-      }
-    } finally { ctx.progress(null); await local.refresh(); }
-    st.set(`${named.length} saved to ${local.folder().name}.`, "ok");
-  }, { pause: true });   // a project is a transfer: the engine held
+  // the ticked projects into the folder as "003 NAME.dn2prj"; files already there replaced after one confirmation. With
+  // samples: the projects first (DNX, the engine held), then their samples (readfast.js: by fast transfer when the DN2 offers
+  // it, which needs the engine free for its switch; 2026-12-28), each written as "003 NAME.wishesprj.zip"
+  const saveLocal = async (ids) => {
+    if (!local.folder() || !ids.length) return;
+    const samples = withSamples.checked, where = local.folder().name;
+    const label = `Saving ${ids.length} project${ids.length === 1 ? "" : "s"} to ${where}`;
+    const got = await ctx.job(label, async () => {
+      const list = projects.filter((p) => ids.includes(p.index));
+      const named = list.map((p) => ({ p, file: safeFileName(`${pad(p.index)} ${p.name}.dn2prj`) }));
+      const there = [];
+      for (const x of named) if (await local.exists(x.file)) there.push(x.file);
+      if (there.length && !(await ask([`Replace ${there.length} file${there.length === 1 ? "" : "s"} in ${where}:`, ...there]))) return null;
+      const device = await ctx.getDevice();
+      if (samples && readbackMissing(ctx.link())) throw new Error(`with samples: ${readbackMissing(ctx.link())}`);
+      const read = [];
+      try {
+        for (const [i, { p, file }] of named.entries()) {
+          const f = await ctx.dnx.downloadProject(device, p, (b, t) => {
+            st.set(`${p.name}: ${bytesText(b)}${t ? ` of ${bytesText(t)}` : ""}`);
+            ctx.progress(i + (t ? b / t : 0), named.length);
+          });
+          if (samples) read.push({ p, file, f }); else await local.write(file, f.bytes);
+        }
+      } finally { ctx.progress(null); await local.refresh(); }
+      return read;
+    }, { pause: true });   // a project is a transfer: the engine held
+    if (!got) return;
+    if (!samples) { st.set(`${ids.length} saved to ${where}.`, "ok"); return; }
+    const { zip } = await import("./zipout.js");
+    const r = await readbackJob(ctx, `${label}: their samples`, async () => {
+      try {
+        for (const [i, { p, file, f }] of got.entries()) {
+          ctx.progress(i, got.length);
+          const extras = await projectSamples(ctx.link(), p.index, (t) => st.set(t));
+          if (extras.missing) throw new Error(extras.missing);
+          await local.write(file.replace(/\.dn2prj$/, ".wishesprj.zip"), await zip([{ path: f.name, bytes: f.bytes }, ...extras.files]));
+        }
+      } finally { ctx.progress(null); await local.refresh(); }
+    }, (t) => st.set(t));
+    if (r) st.set(`${got.length} saved to ${where}${r.note ? ` (${r.note})` : ""}.`, r.note ? "warn" : "ok");
+  };
 
   // after a rename the DN2's listing can still hold the old name for a moment: read the slots again (up to 6 times, 1 s
   // apart) until the slot shows the new name, so the list updates by itself (the User, 2026-12-06: no ↻ needed)

@@ -89,7 +89,59 @@ async function readWhole(link, sector, n) {
   if (r.length !== 5 + 512 * n || le32(r, 0) !== sector || r[4] !== 0x80 + n) throw new Error(`READ ${sector}+${n}: a reply that is not its sectors`);
   return r.subarray(5);
 }
+// Fast reads (2026-12-28, the User: fast mode for the big things, samples read back). While withFastReads runs, a read of
+// FAST_SECTORS or more goes as USB blocks (fastlink.js read; a send this way is 40 times MIDI's speed, a read not measured yet); a drop (the cable, the computer's
+// sleep, the DN2 out of the mode, a stuck pipe) is connected again with REOPEN, the same read first; after three drops in a
+// row without a read done, ASK says so: yes tries again, no reads the rest by MIDI. The caller opened FAST outside any job
+// that holds the engine (the DN2 refuses the switch then); readfast.js does it all.
+export const FAST_SECTORS = 128;
+let fastNow = null;
+/** FN() with FAST's reads -> {result, note}: NOTE says why the rest went by MIDI, or "". FAST is closed at the end */
+export async function withFastReads(fast, fn, { reopen = async () => ({ why: "it cannot be turned on again here" }), say = () => {}, ask = async () => false } = {}) {
+  const prev = fastNow, mine = { fast, reopen, say, ask, drops: 0, note: "" };
+  fastNow = mine;
+  try { return { result: await fn(), note: mine.note }; } finally {
+    fastNow = prev;
+    await mine.fast?.close?.().catch(() => {});
+  }
+}
+
+/** COUNT sectors by fast transfer, or null: none now (read them by MIDI) */
+async function fastSectors(first, count, progress) {
+  const f = fastNow;
+  while (f?.fast?.read) {
+    try {
+      const got = await f.fast.read(first, count, { progress: (b) => progress(Math.floor(b / 512), count) });
+      if (!got) { f.note = "this firmware reads back by MIDI only"; f.fast = { close: f.fast.close }; return null; }
+      f.drops = 0;
+      progress(count, count);
+      return got;
+    } catch (e) {
+      if (!e?.lost) throw e;
+      await f.fast.close?.().catch(() => {});
+      f.fast = null;
+      let why = String(e?.message || e);
+      for (let again = ++f.drops < 3; ; again = true) {
+        if (again) {
+          f.say(`Fast transfer stopped (${why}): connecting to the DN2 again…`);
+          const next = await f.reopen();
+          if (next?.read) { f.fast = next; break; }
+          why = next?.why || why;
+        }
+        if (!(await f.ask([`Fast transfer stopped: ${why}.`, "Turn it on again and read the rest? Check first that the DN2 is on and connected.",
+          "Cancel reads the rest by MIDI, which is much slower."]))) { f.note = `fast transfer stopped (${why}): the rest read by MIDI`; return null; }
+        f.drops = 0;
+      }
+    }
+  }
+  return null;
+}
+
 export async function readSectors(link, first, count, progress = () => {}) {
+  if (fastNow?.fast?.read && count >= FAST_SECTORS) {
+    const got = await fastSectors(first, count, progress);
+    if (got) return got;
+  }
   const out = new Uint8Array(512 * count);
   for (let k = 0; k < count;) {
     const n = Math.min(MANY, count - k), whole = quartersOnly.has(link.dev) ? null : await readWhole(link, first + k, n);

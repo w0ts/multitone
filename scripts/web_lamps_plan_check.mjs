@@ -178,9 +178,11 @@ async function main() {
   }
   check("orders: nothing sent when the user's are already after ours",
     M.orders([{ k: 1 }], [{ k: 2, order: 5 }]).map((o) => `${o.k}:${o.order}`).join() === "1:0");
-  // lamps.c LAMP_FILE_MAX is 128 KiB: RIFT's lamps (104-110 KiB, 2026-12-20) are whole lamp files, one byte more is not
-  check("a 110 KiB lamp reads; past 128 KiB is too large", !L.read(new Uint8Array(112928)).bad?.startsWith("too large")
-    && L.read(new Uint8Array(0x20001)).bad.startsWith("too large"));
+  // lamps.c LAMP_BIG_MAX (Wishes 2.2: LIB_STORE, 2 MiB): past LAMP_FILE_MAX (128 KiB) a big lamp is read in pieces
+  // (Voyce, 0.85 MB); RIFT's lamps (104-110 KiB) stay whole lamp files; one byte past 2 MiB is too large
+  const big = (n) => !L.read(new Uint8Array(n)).bad?.startsWith("too large");
+  check("a 110 KiB and a 128 KiB + 1 lamp read; past 2 MiB is too large", big(112928) && big(0x20001) && big(0x200000)
+    && L.read(new Uint8Array(0x200001)).bad.startsWith("too large"));
   await abiChecks();
 }
 

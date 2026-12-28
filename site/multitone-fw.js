@@ -718,6 +718,7 @@
       "RSET | 4 | END-0x7FF..END-0x7FF",                                   // format line 24 (RIFT's settings, 2026-12-11)
       "DRSS | 6 | END-0xFFF..END-0xFFF",                                   // format line 25 (DigiRust's settings, 2026-12-12)
       "OVSS | 5 | END-0x17FF..END-0x17FF",                                 // format line 26 (Overtone's settings, 2026-12-12)
+      "DN2Y | 3 | 0x5F0000..0x5FC000",                                     // format line 27 (Wishes' stored sample analysis, 2026-12-25)
     ],
   };
   /** a sector value of the registry: hex, or END / CEIL with an optional +/- offset -> {base, off} (conformance/mtkit/registry.py _value) */

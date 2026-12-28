@@ -16,11 +16,11 @@ from mtkit import registry as R                 # noqa: E402
 REG = R.load(KIT.parent / "registry")
 DEV = 48_340_992
 WORKED = [   # (op, target, slots, sectors, id)
-    (E.SAMPLES, 0, {}, 38_905_606, 0x629D6310),
+    (E.SAMPLES, 0, {}, 38_905_616, 0x58C20536),
     (E.DATA, 3, {}, 1_076_227, 0x02326120),
     (E.DATA, 3, {4: 2}, 71_679, 0x4462CA43),
-    (E.DATA, 2, {4: 3}, 42_230, 0x3CE9955D),
-    (E.DATA, 2, {}, 1_046_778, 0xDC1B88DE),
+    (E.DATA, 2, {4: 3}, 42_220, 0xA9C71FC3),
+    (E.DATA, 2, {}, 1_046_768, 0x49350240),
     (E.SLOT, 5, {}, 16_384, 0x87752D36),
     (E.EVERYTHING, 0, {}, 43_261_951, 0x59B5F3B5),
 ]
@@ -46,9 +46,9 @@ class PlanTest(unittest.TestCase):
             E.plan(REG, E.DATA, 99, DEV)
 
     def test_records_and_rules(self):
-        req = E.request(E.SAMPLES, 0, 0x629D6310, 1)
+        req = E.request(E.SAMPLES, 0, 0x58C20536, 1)
         body = E.parse(req, b"MTER", 32)
-        self.assertEqual(struct.unpack(">4sHHIII4sI", body[:28]), (b"MTER", 1, 32, 1, 0, 0x629D6310, b"SMPL", 1))
+        self.assertEqual(struct.unpack(">4sHHIII4sI", body[:28]), (b"MTER", 1, 32, 1, 0, 0x58C20536, b"SMPL", 1))
         self.assertIsNone(E.parse(req[:27] + b"\xFF" + req[28:], b"MTER", 32))
         self.assertEqual(E.check_args(E.SAMPLES, 0, 1, b"DATA"), 1)
         self.assertEqual(E.check_args(E.DATA, 1, 1, b"DATA"), 2)

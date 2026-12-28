@@ -1049,18 +1049,18 @@ async function eraseChecks() {
 
   // the plans, by hand
   const WISH_OWN = [[0x5EE800, 0x5FFBFF], [0x5FFC01, 0x5FFFFF]];                     // Wishes' line less DN2V
-  const DPAT_GAPS = [[0x6C8001, 0x6CFFFF], [0x6D0002, 0x6D00FF], [0x6E0300, 0x6E03FF], [0x6EEE00, 0x6EFFFF], [0x6F0701, 0x6F07FF], [0x6FF001, 0x6FF7FF], [0x6FF805, 0x6FFFFF]];
+  const DPAT_GAPS = [[0x6C8001, 0x6CFFFF], [0x6D0002, 0x6D00FF], [0x6E0300, 0x6E03FF], [0x6EEE00, 0x6EFFFF], [0x6F0701, 0x6F07FF], [0x6FF001, 0x6FF7FF], [0x6FF80F, 0x6FFFFF]];
   const cases = [
-    ["SAMPLES on the unit: DN2X, DN2F, DN2L to CEIL-1", 1, 0, U, [], [[0x6F0000, 0x6F0700], [0x6FF800, 0x6FF804], [0x700000, 0x2C19FFF]], 0, 38903808 + 1798],
-    ["SAMPLES on the other size", 1, 0, U2, [], [[0x6F0000, 0x6F0700], [0x6FF800, 0x6FF804], [0x700000, 0x3849FFF]], 0, null],
+    ["SAMPLES on the unit: DN2X, DN2F, DN2L to CEIL-1", 1, 0, U, [], [[0x6F0000, 0x6F0700], [0x6FF800, 0x6FF80E], [0x700000, 0x2C19FFF]], 0, 38903808 + 1808],
+    ["SAMPLES on the other size", 1, 0, U2, [], [[0x6F0000, 0x6F0700], [0x6FF800, 0x6FF80E], [0x700000, 0x3849FFF]], 0, null],
     ["EVERYTHING on the unit: 0x4D8000..END less DN2V", 4, 0, U, [], [[0x4D8000, 0x5FFBFF], [0x5FFC01, U - 1]], 0, 43261951],
     ["EVERYTHING on the other size", 4, 0, U2, [], [[0x4D8000, 0x5FFBFF], [0x5FFC01, U2 - 1]], 0, null],
     ["SLOT 1", 3, 1, U, [], [[0x4DC000, 0x4DFFFF]], 0, 16384],
     ["SLOT 5", 3, 5, U, [], [[0x4EC000, 0x4EFFFF]], 0, 16384],
     ["SLOT 62 (part 63, 0x5D4000.., is never a slot)", 3, 62, U, [], [[0x5D0000, 0x5D3FFF]], 0, 16384],
     ["DATA(3), a dn2mk2 slot identified: Wishes' own range, DPAT's formats kept", 2, 3, U, [{ slot: 4, number: 2 }], WISH_OWN, 1, 71679],
-    ["DATA(2), a Wishes slot identified: DPAT's gaps only", 2, 2, U, [{ slot: 7, number: 3 }], DPAT_GAPS, 1, 42230],
-    ["DATA(2), no slot identified: 0x600000..0x6FFFFF less DN2X, DN2F", 2, 2, U, [], [[0x600000, 0x6EFFFF], [0x6F0701, 0x6FF7FF], [0x6FF805, 0x6FFFFF]], 1, 1046778],
+    ["DATA(2), a Wishes slot identified: DPAT's gaps only", 2, 2, U, [{ slot: 7, number: 3 }], DPAT_GAPS, 1, 42220],
+    ["DATA(2), no slot identified: 0x600000..0x6FFFFF less DN2X, DN2F", 2, 2, U, [], [[0x600000, 0x6EFFFF], [0x6F0701, 0x6FF7FF], [0x6FF80F, 0x6FFFFF]], 1, 1046768],
     // 4.2 rule 4: Wishes' line + the ranges of the formats its line implements (not DPAT's gaps, which are DPAT's alone)
     ["DATA(3), no slot identified: Wishes' range + the DPAT formats it implements (4.2 rule 4)", 2, 3, U, [],
       [[0x5EE800, 0x5FFBFF], [0x5FFC01, 0x6C8000], [0x6D0000, 0x6D0001], [0x6D0100, 0x6E02FF], [0x6E0400, 0x6EEDFF], [0x6F0800, 0x6FF000]], 1, 1076227],
@@ -1077,11 +1077,11 @@ async function eraseChecks() {
   }
   // the design's worked examples (2.6.2: 48,340,992 sectors, the registry of 2026-11-28), each id and sector count
   const worked = [
-    ["SAMPLES", 1, 0, [], 38905606, 0x629D6310],
+    ["SAMPLES", 1, 0, [], 38905616, 0x58C20536],
     ["DATA(3), no other slot identified", 2, 3, [], 1076227, 0x02326120],
     ["DATA(3), a dn2mk2 slot identified", 2, 3, [{ slot: 4, number: 2 }], 71679, 0x4462CA43],
-    ["DATA(2), a Wishes slot identified", 2, 2, [{ slot: 7, number: 3 }], 42230, 0x3CE9955D],
-    ["DATA(2), no other slot identified", 2, 2, [], 1046778, 0xDC1B88DE],
+    ["DATA(2), a Wishes slot identified", 2, 2, [{ slot: 7, number: 3 }], 42220, 0xA9C71FC3],
+    ["DATA(2), no other slot identified", 2, 2, [], 1046768, 0x49350240],
     ["SLOT 5", 3, 5, [], 16384, 0x87752D36],
     ["EVERYTHING", 4, 0, [], 43261951, 0x59B5F3B5],
   ];
@@ -1105,12 +1105,12 @@ async function eraseChecks() {
   const hx = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
   check("erase args: op, target, plan id, confirm, big-endian, 16 B each",
     hx(M.eraseArgs(0, 0, 0)) === "000000000000000000000000" + "53544f50"
-    && hx(M.eraseArgs(1, 0, 0x629D6310)) === "0000000100000000629d6310534d504c"
+    && hx(M.eraseArgs(1, 0, 0x58C20536)) === "000000010000000058c20536534d504c"
     && hx(M.eraseArgs(2, 3, 0x02326120)) === "000000020000000302326120" + "44415441"
     && hx(M.eraseArgs(3, 5, 0x87752D36)) === "000000030000000587752d36534c4f54"
     && hx(M.eraseArgs(4, 0, 0x59B5F3B5)) === "000000040000000059b5f3b5" + "45565259");
-  check("erase frame: ERASE SAMPLES seq 0x0001 is 7D 03 of the 8-in-7 body", same(M.message(1, 12, M.eraseArgs(1, 0, 0x629D6310)),
-    [0xF0, 0, 0x20, 0x3C, 0x7D, 3, ...cPack7([0, 1, 12, ...M.eraseArgs(1, 0, 0x629D6310)]), 0xF7]) && M.CMD.ERASE === 12 && M.CMD.ERASE_STATUS === 13);
+  check("erase frame: ERASE SAMPLES seq 0x0001 is 7D 03 of the 8-in-7 body", same(M.message(1, 12, M.eraseArgs(1, 0, 0x58C20536)),
+    [0xF0, 0, 0x20, 0x3C, 0x7D, 3, ...cPack7([0, 1, 12, ...M.eraseArgs(1, 0, 0x58C20536)]), 0xF7]) && M.CMD.ERASE === 12 && M.CMD.ERASE_STATUS === 13);
 
   // the identity record, the slot's identity
   const rec = mtidRecord(3, "w0ts", "Wishes");
@@ -1265,11 +1265,11 @@ async function eraseChecks() {
 
   // ERASE STATUS after a power-on (the result stage 1 left)
   d = model({ proto: 6 }); m = manager(d, P6);
-  d.result = { outcome: 1, reason: 0, op: 1, target: 0, planId: 0x629D6310, serial: 1, checks: 450, checksPlanned: 450, erased: 38905606, planned: 38905606,
+  d.result = { outcome: 1, reason: 0, op: 1, target: 0, planId: 0x58C20536, serial: 1, checks: 450, checksPlanned: 450, erased: 38905616, planned: 38905616,
     failing: 0, value: 0, cellsErased: 0, cellsKept: 0, formats: 0, slots: [] };
   s = await m.eraseStatus();
   check("ERASE STATUS after the power-on: DONE, erased = planned, nothing pending", !s.request.present && s.result.present && s.result.outcomeName === "DONE"
-    && s.result.sectorsErased === 38905606 && s.result.checksDone === 450 && s.result.planId === 0x629D6310);
+    && s.result.sectorsErased === 38905616 && s.result.checksDone === 450 && s.result.planId === 0x58C20536);
   r = await m.erase(4, 0, { confirm: "EVRY" });
   s = await m.eraseStatus();
   check("the next request's serial = the last result's + 1 (how the manager tells its own result)", s.request.serial === 2 && d.mter.serial === 2);

@@ -713,7 +713,7 @@
       "DN2B-SM | 3 | 0x5FFB00..0x5FFB00", "DN2V | 3 | 0x5FFC00..0x5FFC00", "WSET | 3 | 0x5FFD00..0x5FFD00",
       "DN2Q | 2 | 0x600000..0x6C8000", "DN2J | 2 | 0x6D0000..0x6D0001", "DN2K | 2 | 0x6D0100..0x6E02FF", "DN2T | 2 | 0x6E0400..0x6E04FF",
       "DN2P | 2 | 0x6E0500..0x6E05FF", "DN2B | 2 | 0x6E0600..0x6EEDFF, 0x6F0800..0x6FEFFF", "DN2X | 2 | 0x6F0000..0x6F0700",
-      "DN2S | 2 | 0x6FF000..0x6FF000", "DN2F | 2 | 0x6FF800..0x6FF804", "DN2L | 2 | 0x700000..CEIL-1",
+      "DN2S | 2 | 0x6FF000..0x6FF000", "DN2F | 2 | 0x6FF800..0x6FF80E", "DN2L | 2 | 0x700000..CEIL-1",
       "MTSP | 1 | 0x4D8100..0x4DA13F", "DN2H | 3 | 0x5EF100..0x5EF1FF",   // format lines 22, 23 (2026-12-10): a line's place is its ERASE kept bit
       "RSET | 4 | END-0x7FF..END-0x7FF",                                   // format line 24 (RIFT's settings, 2026-12-11)
       "DRSS | 6 | END-0xFFF..END-0xFFF",                                   // format line 25 (DigiRust's settings, 2026-12-12)

@@ -24,9 +24,13 @@
 
 /* the window's two parts (mt.h MT_WIN..MT_WIN_END): the unpacked MAIN OS, then the guest's container */
 #define MT1_IMG_AT       MT_WIN              /* 0x47800000 */
-#define MT1_IMG_MAX      0x00400000u         /* 4 MiB (stock 1.12 3,196,288 B; Wishes v0.71.1 3,753,168 B) */
-#define MT1_CONT_AT      (MT_WIN + MT1_IMG_MAX)   /* 0x47C00000 */
-#define MT1_CONT_MAX     (MT_WIN_END - MT1_CONT_AT) /* 3 MiB - 64 KiB, below the services (1.1; 3 MiB until 1.0.2) */
+#define MT1_IMG_MAX      0x00500000u         /* 5 MiB since 1.3.0 (4 MiB until 1.2.x; the User, 2026-12-27; stock 1.12
+                                                3,196,288 B; Wishes 2.1.0 4,063,904 B) */
+#define MT1_CONT_AT      (MT_WIN + MT1_IMG_MAX)   /* 0x47D00000 (0x47C00000 until 1.2.x) */
+#define MT1_CONT_MAX     (MT_WIN_END - MT1_CONT_AT) /* 2 MiB - 64 KiB since 1.3.0, below the services (3 MiB - 64 KiB
+                                                in 1.1..1.2.x; 3 MiB until 1.0.2). A v2 slot stages only its
+                                                ranges here (Wishes 2.1.0: 655,388 B); a v1 slot its whole container,
+                                                so a v1 container over MT1_CONT_MAX - 512 is refused (mt1_slot_check) */
 #define MT1_UC           0x08000000u         /* the uncached alias of the DDR (the data cache is copyback) */
 
 /* the root: the first 32 B of its sector */
@@ -60,7 +64,7 @@ struct mt1_slot {
 /* Multitone's own version (the User, 2026-11-28), and its build date: the source commit's (MT1_DATE, YYYY-MM-DD, set
  * by scripts/gen_multitone_code.py and recorded in multitone_code.json, so a rebuild stays byte for byte). Stage 1's
  * boot frame shows "MULTITONE" and "MT1_RELEASE MT1_DATE" (stage1.c show_s1). */
-#define MT1_RELEASE      "1.2.2"
+#define MT1_RELEASE      "1.3.0"
 
 /* a slot's header in format v2 (docs/design/multitone/multiboot.md, "Stage 1 speed, round 2"): the first 128 B of its first
  * sector; the first 56 B as v1's (magic, version, base, len, crc, flags, name). The payload after the header sector:
@@ -227,6 +231,8 @@ void mt1_keep(void);                         /* stage1.c: mt1_state into the mar
 int mt1_root_read(struct mt1_root *r);
 int mt1_root_write(struct mt1_root *r);
 uint32_t mt1_slot_get(uint32_t n, struct mt1_slot2 *h);   /* -> 1 or 2 (a valid header of that format), 0 */
+uint32_t mt1_slot_check(const struct mt1_slot2 *h);       /* the header alone: the same verdict (stage1.c) */
+void mt_crc_init(void);                                    /* kernel.c: its CRC table, before mt1_slot_check */
 const uint8_t *mt1_slot_sector(void);                      /* the header sector mt1_slot_get read last */
 int mt1_drive_ok(void);
 

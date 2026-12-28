@@ -113,7 +113,7 @@ int mt1_root_write(struct mt1_root *r)
 
 /* slot N's header, v1 (its 64 B, the rest of H as the sector holds it) or v2 (128 B) -> its format, or 0 when the
  * sector holds no valid header of either */
-static u32 slot_check(struct mt1_slot2 *h)
+u32 mt1_slot_check(const struct mt1_slot2 *h)    /* (s1rx.c's receiver calls it too: PICK takes what boots) */
 {
     if (h->magic != MT1_MAGIC_SLOT)
         return 0;
@@ -166,7 +166,7 @@ u32 mt1_slot_get(u32 n, struct mt1_slot2 *h)
     const u32 *w = (const u32 *)sector;
     for (u32 i = 0; i < sizeof *h / 4u; i++)
         ((u32 *)h)[i] = w[i];
-    u32 f = slot_check(h);
+    u32 f = mt1_slot_check(h);
     if (f)
         slot_label(h, sector + 128);
     return f;

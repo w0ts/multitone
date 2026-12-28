@@ -147,7 +147,7 @@ In order:
 
 1. Any open install is closed (next offset 0).
 2. Refused (1) when the body is shorter than 51 bytes (BEGIN2: 111), the slot is 0 or above 62, or the base is not
-   0x0112; BEGIN: when the length is below 0x20 or above 0x2EFE00 (3 MiB - 64 KiB - 512; 0x2FFE00 before stage 1 1.1); BEGIN2: when the header's fields
+   0x0112; BEGIN: when the length is below 0x20 or above ROOM (0x1EFE00, 2 MiB - 64 KiB - 512 since stage 1 1.3.0; 0x2EFE00 in 1.1..1.2.x; 0x2FFE00 before 1.1); BEGIN2: when the header's fields
    fail stage 1's bounds (section 5.2). The receiver stores the unused ranges as zeros whatever was sent.
    **Protocol 4: BEGIN (format v1) is always refused** (reason V1): the receiver never unpacks, so it cannot check a
    packed MAIN OS; a host sends BEGIN2 to every receiver of protocol 2 and later. Every refusal answers its reason
@@ -185,7 +185,9 @@ read-back of 7,718 sectors).
 ### 2.5 PICK, FORGET, SLOT
 
 - **PICK** slot: refused (1) for a slot above 62, or a slot that is not 0 and has no valid header (v1: magic, version
-  1, CRC; v2: magic, version 2, CRC and stage 1's bounds). Then the root is written: that pick, pending 0, tries 0,
+  1, CRC, and since stage 1 1.3.0 a container of at most the booting stage 1's v1 room, which stage 1 stages whole: a
+  larger v1 slot is refused here as stage 1 refuses it at power-on, where stock goes on and nothing is written; it is
+  installed again, as v2; v2: magic, version 2, CRC and stage 1's bounds). Then the root is written: that pick, pending 0, tries 0,
   last_why 0, its flags kept as read (status 3 if the root cannot be read or written). PICK 0: nothing picked, stage 1
   goes on as 1.12 + Multitone.
 - **FORGET** slot: refused (1) for 0 or above 62. The slot's header sector is zeroed (3 if that fails); when the root's
@@ -268,7 +270,7 @@ The reason word: `code << 8 | index`. 0: taken.
 | 12 | IDENT | protocol 6, END with BEGIN2's desc_off: the MTFW descriptor there, checked in this order, the first failure: 1 magic, 2 layout (1 or 2), 3 size outside 76..2140, 4 outside the image, 5 CRC, 6 number above 0x3FFF, 7 brand/name not the registry's (numbers 0..3), 8 number 0: registry line 0 is Multitone's stage 1 (stock 1.12 + the kernel, the OS of the flash), never a slot's firmware (2026-11-28; plain stock 1.12 has no descriptor and still installs; the page refuses it before sending, at any protocol) | yes |
 
 The page and the kit also run, on the whole file: every packet's checksum, the container and section 3 as stage 1
-reads them (they unpack within 4 MiB, 1 to 4 MiB), **stock-base** (at least 50 % of stock 1.12's 6,242 MAIN OS
+reads them (they unpack within IMG_MAX, 1 to 5 MiB since stage 1 1.3.0; 4 MiB before), **stock-base** (at least 50 % of stock 1.12's 6,242 MAIN OS
 sectors unchanged: `mtkit/stock112_sectors.crc`, their CRC-32s, no byte of Elektron's), **store-writers** (absolute
 calls of FORMAT 0x4012F612 and the factory content 0x4012F8E8 no more than stock's 2 and 1), the slot round-trips, the
 registry line. The kernel keeps its own boot check of SITE 1..3 and every ANCHOR (a slot written by an older receiver
@@ -362,11 +364,11 @@ changes the command's outcome.
 | MAGIC_SLOT | 0x4D54534C | 'MTSL', a slot header |
 | VERSION | 1 | format v1 |
 | VERSION2 | 2 | format v2 |
-| ROOM | 0x2EFE00 | the largest v1 container (3 MiB - 64 KiB - 512 since stage 1 1.1; 0x2FFE00 before) |
+| ROOM | 0x1EFE00 | the largest v1 container (2 MiB - 64 KiB - 512 since stage 1 1.3.0; 0x2EFE00 in 1.1..1.2.x; 0x2FFE00 before) |
 | IMAGE | 0x40000400 | where the MAIN OS image runs (every stock version) |
 | IMG_MIN | 0x00100000 | the smallest MAIN OS image stage 1 takes |
-| IMG_MAX | 0x00400000 | the largest MAIN OS image (4 MiB) |
-| V2_ROOM | 0x2EFE00 | the largest sum of a v2 slot's padded ranges |
+| IMG_MAX | 0x00500000 | the largest MAIN OS image (5 MiB since stage 1 1.3.0; 4 MiB before) |
+| V2_ROOM | 0x1EFE00 | the largest sum of a v2 slot's padded ranges (0x2EFE00 in 1.1..1.2.x) |
 | NOR_SPAN | 0x00380000 | the container's span in the SPI NOR (0x80000..0x400000) |
 | RANGES | 4 | ranges in a v2 header |
 | TRIES_MAX | 2 | boots of a pick without a healthy report before stage 1 goes on as 1.12 + Multitone |

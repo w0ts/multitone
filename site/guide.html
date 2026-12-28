@@ -42,7 +42,7 @@
     </ol>
     <h3>What a firmware needs to be loadable</h3>
     <ul>
-      <li>It is built for the Digitone II on Elektron's OS 1.12 (product code 52), as a <code>.syx</code> of at most 3 MiB.</li>
+      <li>It is built for the Digitone II on Elektron's OS 1.12 (product code 52), as a <code>.syx</code> whose OS container is at most 3.5 MiB and whose MAIN OS unpacks to at most 5 MiB (Multitone 1.3.0; 4 MiB before).</li>
       <li>It starts like stock 1.12 and unpacks like stock, so Multitone can start it.</li>
       <li>It never writes the flash, and never touches Multitone's RAM and its +Drive range (the slots).</li>
       <li>It writes only to stock's own store (through stock's own code) and to +Drive ranges registered to it. Presets, projects and samples of other firmwares stay as they are: one sector, one owner (<a href="protocol.html">protocol page, section 2</a>).</li>

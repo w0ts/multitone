@@ -51,7 +51,7 @@ def image(entries=None, folders=None, ext=True, more=True, extra=None) -> MemDri
 class Library(unittest.TestCase):
     def test_no_library(self):
         d = image()
-        d.s[L.LIB] = bytes(512)
+        d.s[L.LIB] = d.s[L.FOLDERS_LO] = bytes(512)
         self.assertIsNone(L.read_library(d))
         self.assertEqual([r.status for r in L.check_library(d)], [INFO])
 
@@ -72,12 +72,14 @@ class Library(unittest.TestCase):
         self.assertEqual(sorted(folders), [0, 1])
 
     def test_a_damaged_header_is_a_fault(self):
+        """wrong or blank over records that count; with none behind it, it was never made"""
         for at in (L.LIB, L.EXT, L.FOLD_HI, L.FOLD_H2):
-            d = image({0: entry(L.DATA, 300)})
-            d.s[at] = b"\1" + d.s[at][1:]
-            self.assertIn(f"the header at {at:#x} is damaged", [r.text for r in L.check_library(d) if r.status == FAIL])
-            d.s[at] = b"\xff" * 512
-            self.assertNotIn(FAIL, [r.status for r in L.check_library(d)])
+            for h in (b"\1" + bytes(511), b"\xff" * 512, bytes(512)):
+                d = image({0: entry(L.DATA, 300), 2048: entry(L.DATA + 9, 1)}, {64: folder("A"), 128: folder("B")})
+                d.s[at] = h
+                self.assertIn(f"the header at {at:#x} is damaged", [r.text for r in L.check_library(d) if r.status == FAIL])
+                d = image(extra={at: h, L.FOLDERS_LO: bytes(512)})
+                self.assertNotIn(FAIL, [r.status for r in L.check_library(d)])
 
     def test_a_torn_entry_is_free(self):
         torn = bytearray(entry(L.DATA, 300))

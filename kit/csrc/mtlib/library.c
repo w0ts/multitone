@@ -130,11 +130,11 @@ static void head_make(mt_u8 *b, mt_u32 magic, mt_u32 cap, mt_u32 key)
         b[k] = (mt_u8)(w[k >> 2] >> (24u - 8u * (k & 3u)));
 }
 
-enum { NEVER = 0, RIGHT = 1, DAMAGED = 2, OTHER = -1 };
+enum { BLANK = 0, RIGHT = 1, DAMAGED = 2, OTHER = -1 };
 
-/* what a header sector says (sample-library.md 2): never made (all zeros, or all ones), right, damaged, or another version's
- * (its check right). *OURS: one of its words is still this part's */
-static int head_is(const mt_u8 *b, mt_u32 magic, mt_u32 cap, mt_u32 key, int *ours)
+/* what a header sector says (sample-library.md 2): blank (all zeros, or all ones), right, damaged, or another version's (its
+ * check right) */
+static int head_is(const mt_u8 *b, mt_u32 magic, mt_u32 cap, mt_u32 key)
 {
     mt_u32 w[4] = {0, 0, 0, 0}, a = 0, o = 0xFFu;
     for (mt_u32 k = 0; k < 16u; k++)
@@ -143,12 +143,25 @@ static int head_is(const mt_u8 *b, mt_u32 magic, mt_u32 cap, mt_u32 key, int *ou
         a |= b[k];
         o &= b[k];
     }
-    *ours = w[0] == magic || w[2] == cap || w[3] == (~magic ^ 1u ^ cap ^ key);
     if (!a || o == 0xFFu)
-        return NEVER;
+        return BLANK;
     if (w[0] != magic || w[3] != (~w[0] ^ w[1] ^ w[2] ^ key))
         return DAMAGED;
     return w[1] == 1u && w[2] == cap ? RIGHT : OTHER;
+}
+
+/* R reads as a folder's record: letters, then zeros to byte 30, where a name of 31 has no parent */
+static int is_folder(const mt_u8 *r)
+{
+    mt_u32 k = 0;
+    while (k < 31u && r[k] >= 0x20u && r[k] != 0xFFu)
+        k++;
+    if (!k || (k == 31u && r[31]))
+        return 0;
+    for (; k < 31u; k++)
+        if (r[k])
+            return 0;
+    return 1;
 }
 
 /* part P as the RAM has it, then the header that makes it count */
@@ -247,6 +260,44 @@ static void look_all(struct mt_lib *l)
     tree(l);
 }
 
+/* -- runs of sectors ------------------------------------------------------------------------------------------------------ */
+
+static mt_u32 end_of(mt_u32 at, mt_u32 n) { return n > 0xFFFFFFFFu - at ? 0xFFFFFFFFu : at + n; }
+
+static void sift(mt_u32 *r, mt_u32 at, mt_u32 n)            /* a heap of (first, end) by its first, the largest on top */
+{
+    for (;;) {
+        mt_u32 c = 2u * at + 1u, a, b;
+        if (c >= n)
+            return;
+        if (c + 1u < n && r[2u * c + 2u] > r[2u * c])
+            c++;
+        if (r[2u * at] >= r[2u * c])
+            return;
+        a = r[2u * at];
+        b = r[2u * at + 1u];
+        r[2u * at] = r[2u * c];
+        r[2u * at + 1u] = r[2u * c + 1u];
+        r[2u * c] = a;
+        r[2u * c + 1u] = b;
+        at = c;
+    }
+}
+
+static void sort(mt_u32 *r, mt_u32 n)
+{
+    for (mt_u32 k = n / 2u; k--;)
+        sift(r, k, n);
+    for (mt_u32 k = n; k > 1u; k--) {
+        mt_u32 a = r[0], b = r[1];
+        r[0] = r[2u * k - 2u];
+        r[1] = r[2u * k - 1u];
+        r[2u * k - 2u] = a;
+        r[2u * k - 1u] = b;
+        sift(r, 0u, k - 1u);
+    }
+}
+
 /* -- reading ------------------------------------------------------------------------------------------------------------- */
 
 void mt_lib_init(struct mt_lib *l, const struct mt_lib_io *io, void *ram, mt_u32 formats)
@@ -270,7 +321,8 @@ int mt_lib_keep(struct mt_lib *l, mt_u32 lo, mt_u32 hi)
 
 static const mt_u8 FIRST[2][9] = {"INCOMING", "RECORDED"};
 
-/* part P's records, when they count -> 0, or it cannot be known */
+/* part P's records -> 0, or it cannot be known. A header that is not right does not make the part empty: it counts when one of
+ * its records does */
 static int part_get(struct mt_lib *l, mt_u32 p)
 {
     const struct part *q = &PART[p];
@@ -278,33 +330,80 @@ static int part_get(struct mt_lib *l, mt_u32 p)
     int h, there;
     if (l->io->read(q->head, 512u, SEC(l)) != 0)
         return MT_LIB_DRIVE;
-    h = head_is(SEC(l), q->magic, q->cap, q->key, &there);
-    if (h == OTHER)
+    h = head_is(SEC(l), q->magic, q->cap, q->key);
+    if (h == OTHER || get_span(l, q->head + 1u, q->secs, ram) != 0)
         return MT_LIB_DRIVE;
-    if (h == NEVER)
-        return 0;
-    if (get_span(l, q->head + 1u, q->secs, ram) != 0)
-        return MT_LIB_DRIVE;
-    if (h == RIGHT)
-        there = 1;
-    else if (p == 0u) {                         /* damaged: each entry has its own check; a folder's record has none */
-        there = 0;
-        for (mt_u32 k = CAP_LO; k < MT_LIB_CAP && !there; k++)
-            there = good(ENT(l, k));
-    }
+    there = h == RIGHT;
+    for (mt_u32 k = 0; k < 512u * q->secs && !there; k += p ? MT_LIB_FNAME : 64u)
+        there = p ? is_folder(ram + k) : good(ram + k);
     if (!there) {
         zero(ram, 512u * q->secs);
         return 0;
     }
     l->parts |= 1u << p;
-    if (h == DAMAGED)
+    if (h != RIGHT)
         l->torn |= 1u << p;
     return 0;
 }
 
+/* entries past 2,047 under a header that is not right may be an older library's, which a writer before 2026-12-29 made a new one
+ * over: one whose sectors an entry of the first half has is, and is dropped (mend writes its sector) */
+static void stale(struct mt_lib *l)
+{
+    mt_u32 *r = RUNS(l), n = 0;
+    for (mt_u32 k = 0; k < CAP_LO; k++)
+        if (good(ENT(l, k))) {
+            r[2u * n] = rd32(ENT(l, k));
+            r[2u * n + 1u] = end_of(r[2u * n], rd32(ENT(l, k) + 20));
+            n++;
+        }
+    sort(r, n);
+    for (mt_u32 k = 1; k < n; k++)              /* each end: the furthest up to there */
+        if (r[2u * k + 1u] < r[2u * k - 1u])
+            r[2u * k + 1u] = r[2u * k - 1u];
+    for (mt_u32 k = CAP_LO; k < MT_LIB_CAP; k++) {
+        mt_u8 *e = ENT(l, k);
+        mt_u32 at = rd32(e), end = end_of(at, rd32(e + 20)), lo = 0, hi = 2u * n;
+        if (!good(e))
+            continue;
+        while (lo < hi) {                       /* LO: twice how many start before END (even: no scaled index of 8) */
+            mt_u32 mid = (lo + hi) >> 1 & ~1u;
+            if (r[mid] < end)
+                lo = mid + 2u;
+            else
+                hi = mid;
+        }
+        if (lo && r[lo - 1u] > at)
+            zero(e, 64u);
+    }
+}
+
+/* a library is there though its superblock is not right: a good entry before TO, or its first folder */
+static int there_is(const struct mt_lib *l, mt_u32 to)
+{
+    mt_u32 k = 0;
+    while (k < 8u && REC(l, 0u)[k] == FIRST[0][k])
+        k++;
+    if (k == 8u)
+        return 1;
+    for (k = 0; k < to; k++)
+        if (good(ENT(l, k)))
+            return 1;
+    return 0;
+}
+
+static int none(struct mt_lib *l)               /* there is no library */
+{
+    l->parts = l->torn = 0;
+    zero(IDX(l), 64u * MT_LIB_CAP);
+    zero(FOLD(l), MT_LIB_FNAME * MT_LIB_FOLDERS);
+    look_all(l);
+    return l->state = MT_LIB_NONE;
+}
+
 int mt_lib_read(struct mt_lib *l)
 {
-    int h, any;
+    int h;
     l->parts = 0;
     l->torn = 0;
     l->open = 0;
@@ -315,34 +414,22 @@ int mt_lib_read(struct mt_lib *l)
     l->foreign = mt_foreign_find(l->io->read, l->io->sectors(), SEC(l), l->keep[0]);
     if (l->io->read(LIB, 512u, SEC(l)) != 0)
         return l->state = MT_LIB_FAILED;
-    h = head_is(SEC(l), M_LIB, CAP_LO, 0x5AA5C33Cu, &any);
-    if (h == OTHER)
+    h = head_is(SEC(l), M_LIB, CAP_LO, 0x5AA5C33Cu);
+    if (h == OTHER || get_span(l, INDEX, CAP_LO / 8u, IDX(l)) != 0 || get_span(l, FOLD0, 4u, FOLD(l)) != 0)
         return l->state = MT_LIB_FAILED;
-    if (h == NEVER) {
-        look_all(l);
-        return l->state = MT_LIB_NONE;
-    }
-    if (get_span(l, INDEX, CAP_LO / 8u, IDX(l)) != 0 || get_span(l, FOLD0, 4u, FOLD(l)) != 0)
-        return l->state = MT_LIB_FAILED;
+    if (h == BLANK && !there_is(l, CAP_LO))     /* never made, or erased */
+        return none(l);
     for (mt_u32 p = 0; p < 3u; p++)             /* one that cannot be read is not an empty one: it would be written over */
         if (part_get(l, p) != 0)
             return l->state = MT_LIB_FAILED;
-    look_all(l);
-    if (h == DAMAGED) {                         /* a library is there if it has one good entry or its first folder */
-        any = 1;
-        for (mt_u32 k = 0; k < 8u; k++)
-            any &= REC(l, 0u)[k] == FIRST[0][k];
-        for (mt_u32 k = 0; k < MT_LIB_CAP / 32u; k++)
-            any |= l->taken[k] != 0;
-        if (!any) {
-            l->parts = l->torn = 0;
-            zero(IDX(l), 64u * MT_LIB_CAP);
-            zero(FOLD(l), MT_LIB_FNAME * MT_LIB_FOLDERS);
-            look_all(l);
-            return l->state = MT_LIB_NONE;
-        }
+    if (l->torn & 1u)
+        stale(l);
+    if (h != RIGHT) {
+        if (!there_is(l, MT_LIB_CAP))
+            return none(l);
         l->torn |= TORN_LIB;
     }
+    look_all(l);
     return l->state = MT_LIB_READY;
 }
 
@@ -377,7 +464,8 @@ int mt_lib_frames(struct mt_lib *l, mt_u32 k, mt_u32 off, mt_u32 bytes, void *bu
 
 /* -- a new library, and room in it --------------------------------------------------------------------------------------- */
 
-/* the damaged headers written again: before anything new, or an older firmware would not see what is behind them */
+/* the headers that are not right written again: before anything new, or an older firmware would not see what is behind them. The
+ * entries past 2,047 first, where they are not what the RAM has (stale) */
 static int mend(struct mt_lib *l)
 {
     int e = 0;
@@ -386,6 +474,16 @@ static int mend(struct mt_lib *l)
         e = put_sectors(l, LIB, 512u, SEC(l));
         if (!e)
             l->torn &= ~TORN_LIB;
+    }
+    for (mt_u32 s = 0; l->torn & 1u && s < EXT_SECS && !e; s++) {
+        const mt_u8 *ram = ENT(l, CAP_LO + 8u * s);
+        mt_u32 k = 0;
+        if (l->io->read(EXT + 1u + s, 512u, SEC(l)) != 0)
+            return MT_LIB_DRIVE;
+        while (k < 512u && SEC(l)[k] == ram[k])
+            k++;
+        if (k < 512u)
+            e = put_sectors(l, EXT + 1u + s, 512u, ram);
     }
     for (mt_u32 p = 0; p < 3u && !e; p++)
         if (l->torn >> p & 1u) {
@@ -408,14 +506,13 @@ static int make(struct mt_lib *l)
     copy(REC(l, 1u), FIRST[1], 8u);
     e = put_span(l, INDEX, CAP_LO / 8u, IDX(l));
     if (!e)
-        e = put_span(l, FOLD0, 4u, FOLD(l));
-    if (!e)
         e = part_make(l, 1u);
     if (!e)
         e = part_make(l, 2u);
-    zero(SEC(l), 512u);
     if (!e)
-        e = put_sectors(l, EXT, 512u, SEC(l));  /* an older library's second half counts no more */
+        e = part_make(l, 0u);                   /* empty, never blank over an older library's entries */
+    if (!e)
+        e = put_span(l, FOLD0, 4u, FOLD(l));    /* INCOMING there: a library, so all else is made by then */
     head_make(SEC(l), M_LIB, CAP_LO, 0x5AA5C33Cu);
     if (!e)
         e = put_sectors(l, LIB, 512u, SEC(l));
@@ -424,28 +521,6 @@ static int make(struct mt_lib *l)
     tree(l);
     return e;
 }
-
-static void sift(mt_u32 *r, mt_u32 at, mt_u32 n)            /* a heap of (first, end) by its first, the largest on top */
-{
-    for (;;) {
-        mt_u32 c = 2u * at + 1u, a, b;
-        if (c >= n)
-            return;
-        if (c + 1u < n && r[2u * c + 2u] > r[2u * c])
-            c++;
-        if (r[2u * at] >= r[2u * c])
-            return;
-        a = r[2u * at];
-        b = r[2u * at + 1u];
-        r[2u * at] = r[2u * c];
-        r[2u * at + 1u] = r[2u * c + 1u];
-        r[2u * c] = a;
-        r[2u * c + 1u] = b;
-        at = c;
-    }
-}
-
-static mt_u32 end_of(mt_u32 at, mt_u32 n) { return n > 0xFFFFFFFFu - at ? 0xFFFFFFFFu : at + n; }
 
 /* what is taken or kept out, sorted by its first sector, in RUNS -> how many */
 static mt_u32 runs(struct mt_lib *l)
@@ -461,16 +536,7 @@ static mt_u32 runs(struct mt_lib *l)
         r[2u * n] = l->keep[k][0];
         r[2u * n + 1u] = l->keep[k][1];
     }
-    for (mt_u32 k = n / 2u; k--;)
-        sift(r, k, n);
-    for (mt_u32 k = n; k > 1u; k--) {
-        mt_u32 a = r[0], b = r[1];
-        r[0] = r[2u * k - 2u];
-        r[1] = r[2u * k - 1u];
-        r[2u * k - 2u] = a;
-        r[2u * k - 1u] = b;
-        sift(r, 0u, k - 1u);
-    }
+    sort(r, n);
     return n;
 }
 

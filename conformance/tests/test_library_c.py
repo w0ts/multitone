@@ -192,7 +192,8 @@ class C(unittest.TestCase):
                         d = self.dn2(was)
                         self.assertEqual(d.writes, 0)
                         self.assertEqual(self.fill(d), [0] * 4)
-                        self.assertEqual((d.d.s[at], d.log[0]), (L.header(magic, cap), (at, 1)))
+                        if at != L.FOLD_H2 or n > 128:      # (no folder behind it: made with the first)
+                            self.assertEqual((d.d.s[at], d.log[0]), (L.header(magic, cap), (at, 1)))
                         self.still_there(d, body, n)
                         self.sound(d)
 
@@ -229,13 +230,75 @@ class C(unittest.TestCase):
         """zeros or ones: never made; something else over an index without a good entry: no library, a sample makes one"""
         for blank in (bytes(512), b"\xff" * 512):
             was, _ = self.damaged(64)
-            was.s.update({at: blank for at, *_ in self.HEADS[1:]})
+            was.s.update({at: blank for at, *_ in self.HEADS[1:]} | {L.EXT + 1 + (3000 - 2048) // 8: bytes(512)})
             d = self.dn2(was)
             self.assertEqual((d.send(b"N", bytes(1024)), d.log), (0, [(L.DATA + 4, 2), (L.INDEX, 1)]))
         d = self.dn2(MemDrive({L.LIB: random.Random(2).randbytes(512), L.INDEX: random.Random(3).randbytes(512)}))
         self.assertEqual(struct.unpack("<I", d.rx(16)[1][:4])[0], 1)
         self.assertEqual(d.send(b"FIRST", bytes(512)), 0)
         self.sound(d)
+
+    def test_a_blank_header_over_a_library(self):
+        """a power cut in a header's own write leaves its sector blank: what is behind it still counts, all four"""
+        for at, magic, cap in self.HEADS:
+            for blank in (bytes(512), b"\xff" * 512):
+                for n in (100, 200):
+                    with self.subTest(at=hex(at), blank=blank[0], n=n):
+                        was, body = self.damaged(n)
+                        was.s[at] = blank
+                        self.assertTrue(at == L.FOLD_H2 and n <= 128 or L.damaged(was))
+                        d = self.dn2(was)
+                        self.assertEqual(d.writes, 0)
+                        self.assertEqual(self.fill(d), [0] * 4)
+                        self.still_there(d, body, n)
+                        self.sound(d)
+
+    def test_folders_under_a_header_with_nothing_right(self):
+        for at in (L.FOLD_HI, L.FOLD_H2):
+            was, body = self.damaged(200)
+            was.s[at] = random.Random(1).randbytes(512)
+            d = self.dn2(was)
+            self.assertEqual(self.fill(d), [0] * 4)
+            self.still_there(d, body, 200)
+
+    def test_a_damaged_superblock_over_nothing_and_a_part_unread(self):
+        """nothing found, the entries past 2,047 not read: not known, never empty"""
+        was, _ = self.damaged()
+        s = {k: v for k, v in was.s.items() if L.EXT <= k <= L.EXT + 1792}
+        d = self.dn2(MemDrive(s | {L.LIB: random.Random(2).randbytes(512)}), bad=(L.EXT,))
+        self.assertTrue(all(self.fill(d)))
+        self.assertEqual(d.writes, 0)
+
+    GHOSTS = {L.EXT + 1: b"".join(entry(L.DATA + 4 * k, 1024) for k in range(8))}
+
+    def test_an_older_librarys_entries(self):
+        """entries past 2,047 of a library a new one was made over: those on a sample of ours are none, on the +Drive too once the
+        header is right again; one on free sectors is the old sample still whole, and is kept"""
+        flipped = bytearray(L.header(L.MAGIC_X, L.CAP))
+        flipped[2] ^= 2
+        for h in (bytes(512), b"\xff" * 512, bytes(flipped)):
+            was = image({k: entry(L.DATA + 4 * k, 1024) for k in range(7)}, extra=self.GHOSTS | {L.EXT: h})
+            d = self.dn2(was)
+            self.assertEqual((d.rx(15, struct.pack("<H", 2055))[0], d.rx(15, struct.pack("<H", 2048))[0], d.writes), (0, 1, 0))
+            self.assertEqual(self.fill(d), [0] * 4)
+            self.assertEqual(d.d.s[L.EXT + 1], bytes(448) + self.GHOSTS[L.EXT + 1][448:])
+            self.sound(d)
+
+    def test_a_new_library_leaves_no_old_entries(self):
+        """made over an older one: its entries past 2,047 are zeros and their header right before the superblock is"""
+        for cut in (None, *range(0, 60, 3)):
+            d = self.dn2(MemDrive({L.EXT: L.header(L.MAGIC_X, L.CAP)} | self.GHOSTS))
+            d.cut = cut
+            st = d.send(b"A", bytes(512))
+            if any(d.d.s.get(L.LIB, b"")):
+                self.assertEqual((d.d.s[L.EXT + 1], d.d.s[L.EXT]), (bytes(512), L.header(L.MAGIC_X, L.CAP)))
+            self.assertTrue(st == 0 or cut is not None)
+
+    def test_a_size_past_a_u32(self):
+        for fmt, frames in ((0, 0x3FFFFFFF), (0, 0x40000001), (1, 0x7FFFFF81), (2, 0x3FFFFF81)):
+            d = self.dn2(self.damaged()[0])
+            self.assertNotEqual(d.rx(18, struct.pack("<IBBf", frames, fmt, 0, 1.0) + b"HUGE")[0], 0)
+            self.assertEqual(d.writes, 0)
 
     def test_power_cut_after_any_write(self):
         """the +Drive as it is after each write: never a fault, the new sample there whole or not at all"""
@@ -245,7 +308,10 @@ class C(unittest.TestCase):
                 d.cut = cut
                 st = d.send(b"NEW", bytes(range(256)) * 600)
                 lib = d.read()
-                self.assertNotIn(FAIL, [r.status for r in L.check_library(d.d, True)])
+                bad = [r.text for r in L.check_library(d.d, True) if r.status == FAIL]
+                self.assertIn(bad, ([], ["the header at 0x700000 is damaged"]))     # (all of it made but the superblock)
+                if bad:
+                    self.assertEqual(self.dn2(MemDrive(dict(d.d.s))).send(b"NEXT", bytes(512)), 0)
                 self.assertEqual("NEW" in [e.name for e in (lib or ([], 0))[0]], st == 0)
                 if st == 0:
                     break

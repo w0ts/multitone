@@ -95,11 +95,51 @@ def read_library(d) -> tuple[list[Entry], dict[int, Folder]] | None:
     return [e for e in found if e], folders
 
 
+def is_folder(r: bytes) -> bool:
+    """R reads as a folder's record: letters, then zeros to byte 30, where a name of 31 has no parent (spec 2)"""
+    n = next((k for k, c in enumerate(r[:31]) if c < 0x20 or c == 0xFF), 31)
+    return n > 0 and not any(r[n:31]) and (n < 31 or not r[31])
+
+
+def blank(b: bytes) -> bool:
+    return b in (bytes(512), b"\xff" * 512)
+
+
+def _other(b: bytes, magic: int, key: int) -> bool:
+    w = struct.unpack(">4I", b[:16])
+    return w[0] == magic and w[3] == (~w[0] & 0xFFFFFFFF ^ w[1] ^ w[2] ^ key)
+
+
+def _records(d, at: int, secs: int, size: int) -> list[bytes]:
+    raw = b"".join(d.read(at + k) or bytes(512) for k in range(secs))
+    return [raw[k:k + size] for k in range(0, len(raw), size) if any(raw[k:k + size])]
+
+
+def _behind(d, at: int) -> bool:
+    """a record that counts lies behind the header at AT (spec 2)"""
+    if at in (FOLD_HI, FOLD_H2):
+        return any(is_folder(r) for r in _records(d, at + 1, 4 if at == FOLD_HI else 6, 32))
+    if at == LIB and (d.read(FOLDERS_LO) or b"")[:8] == b"INCOMING":
+        return True
+    if at == LIB and any(read_entry(0, e, {}) for e in _records(d, INDEX, CAP_LO // 8, 64)):
+        return True
+    return (at == EXT or not blank(d.read(LIB))) and any(read_entry(0, e, {}) for e in _records(d, EXT + 1, 1792, 64))
+
+
 def damaged(d) -> list[str]:
-    """the headers that are neither right nor never made (all zeros or all ones; spec 2). One not in the image: not one"""
+    """the headers that are not right over records that count, and those of another version (spec 2). One not in the image: not
+    one"""
     heads = {LIB: (MAGIC, CAP_LO), EXT: (MAGIC_X, CAP), FOLD_HI: (MAGIC_F, 128), FOLD_H2: (MAGIC_F, N_FOLDERS)}
-    return [f"the header at {at:#x} is damaged" for at, h in heads.items()
-            if d.read(at) not in (None, header(*h), bytes(512), b"\xff" * 512)]
+    out = []
+    for at, (magic, cap) in heads.items():
+        h = d.read(at)
+        if h in (None, header(magic, cap)):
+            continue
+        if _other(h, magic, KEY[magic]):
+            out.append(f"the header at {at:#x} is another version's")
+        elif _behind(d, at):
+            out.append(f"the header at {at:#x} is damaged")
+    return out
 
 
 def ceiling(device_sectors: int) -> int:

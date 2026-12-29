@@ -39,16 +39,22 @@ Big-endian words, the rest of the sector zero:
 
 `K` is 0x5AA5C33C for `DN2L`, 0xA55AC33C for `DN2X`, 0x3CC35AA5 for both `DN2F`.
 
-A header sector is one of four things (2026-12-29; before, whatever was not right counted as never made, and one wrong bit
-let the next sample be written over up to 14,336 entries and their samples):
+A header alone never makes its part empty (2026-12-29; before, whatever was not right counted as never made, and one wrong bit
+let the next sample be written over up to 14,336 entries and their samples). A power cut in a header's own write can leave the
+sector blank, so a blank one is judged by what is behind it too:
 
 | the sector | the superblock | `DN2X`, `DN2F` |
 |---|---|---|
 | **right** (magic, version, capacity, check) | the library | that part counts |
-| **never made:** all zeros, or all ones | no library: a reader shows none, a writer makes one (section 6) | that part is empty; not an error, an older firmware made the library |
 | **another version's:** magic and check right, version or capacity not | refuse: nothing is written | the same |
-| **damaged:** anything else | read the rest. A good entry in either half, or folder 0 `INCOMING`: the library, damaged. Neither: no library | read the part. `DN2X`: at least one good entry, each judged by its own check. `DN2F`: one of magic, capacity, check still right (a folder's record has no check). Else: never made |
+| **anything else**, all zeros and all ones too | a good entry among the first 2,048, or folder 0 `INCOMING`: the library, its header **damaged**. For a sector that is not blank a good entry past 2,047 is enough. Else: **never made**, no library: a reader shows none, a writer makes one (section 6) | a record that counts: the part, its header **damaged**. Else: **never made**, that part is empty; not an error, an older firmware made the library |
 
+- **A record that counts.** An entry: section 3, by its own check. A folder's record has no check: one or more bytes 0x20..0xFE
+  from byte 0, then zeros to byte 30; with 31 of them, byte 31 is 0.
+- **`DN2X` over an older library's entries.** Until 2026-12-29 a new library was made over an old one with `DN2X` blanked and its
+  entries left. So under a damaged `DN2X` an entry that shares a sector with one of the first 2,048 is not a sample: a reader
+  drops it, and a writer writes its sector without it before the header is right again. One on free sectors is the old
+  sample, still whole, and is kept.
 - A damaged header is written again, one sector, before the next new sample or folder, never at power-on.
 - A sector that cannot be read is **not known**: nothing new is stored, the host or the user gets the refusal, and it is read
   again. Never take it for empty.
@@ -113,7 +119,9 @@ A power cut at any point must leave the library whole.
   of the index.
 - **A delete** clears the entry and leaves the frames.
 - **The first entry past 2,047, the first folder past 63 or 127:** all sectors of that part first, its header last.
-- **A new library:** the entries, the folders, both `DN2F` parts, an empty sector at 0x6F0000, the superblock last.
+- **A new library:** the first 2,048 entries, both `DN2F` parts, the `DN2X` part (all of it zeros, then its header: 896 KB; since
+  2026-12-29, a blank header alone before), folders 0..63, the superblock last. `INCOMING` in folder 0 makes a library (section
+  2), so everything else is there before it.
 - One firmware runs at a time, so there is no lock. Read the index again at every power-on: another firmware may have
   changed it. A host asks the running firmware to write; it never writes behind its back.
 - Sample identities (`DN2H`) are Wishes' own table. An entry you wrote is found and hashed by Wishes later.

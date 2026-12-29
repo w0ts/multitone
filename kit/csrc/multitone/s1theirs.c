@@ -1,6 +1,13 @@
 /* ERASE SAMPLES' look for the sample library of a firmware that has not joined (s1erase.c er_samples; mtlib/foreign.c), in
  * the debug chunk (head version 4, 1.3.0): the kernel has no room for it. Called once, at the decision point, before the
- * first TRIM; four sectors read through stock's driver, each tried five times, nothing written. */
+ * first TRIM; each sector read through stock's driver, tried five times, nothing written.
+ *
+ * What it answers must be the same when a cut erase goes on, with the library's index already erased: so it says only what
+ * the fixed places say (0x888000 and right below the ceiling), and all from 0x7C0000 up is left, wherever in it 0.6's, 0.7.0's
+ * and 0.7.1's samples lie. Digiwerk finds them again and enters them anew. Its tables in another place (0.7.1, when both of
+ * those were taken) are found by their entry alone, by Digiwerk too: then nothing at all is erased (REFUSED). The same for any
+ * entry of format MT_LIB_PRIVATE outside what is left: another firmware's own tables, and what else is its is not known here. An index sector
+ * that cannot be read says nothing here: the erase reads the index too before its first TRIM of it, and fails there. */
 #include "../mtlib/foreign.h"
 
 #define MT_READ ((int (*)(mt_u32, mt_u32, void *))0x4012C87Au)
@@ -13,4 +20,53 @@ static int look(mt_u32 sector, mt_u32 bytes, void *buf)
     return -1;
 }
 
-mt_u32 s1_theirs(mt_u32 sectors, mt_u8 *buf, mt_u32 *range) { return mt_foreign_find(look, sectors, buf, range); }
+static mt_u32 le(const mt_u8 *p);
+
+/* an entry's check over its first 60 bytes (spec/sample-library.md 2) */
+static int whole(const mt_u8 *e)
+{
+    mt_u32 a = 1u, b = 0;
+    for (mt_u32 k = 0; k < 60u; k++) {
+        a = (a + e[k]) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    return le(e + 60) == ((b << 16 | a) ^ 0x4C494245u);
+}
+
+static mt_u32 le(const mt_u8 *p) { return p[0] | (mt_u32)p[1] << 8 | (mt_u32)p[2] << 16 | (mt_u32)p[3] << 24; }
+
+/* an index sector: a firmware's own tables have an entry in it, and lie elsewhere than where they are looked for; FROM: the
+ * first sector of what is left anyway */
+static int elsewhere(mt_u32 sector, mt_u32 from, mt_u32 top, mt_u32 end, mt_u8 *buf)
+{
+    mt_u32 at[8], n = 0, took;
+    if (look(sector, 512u, buf) != 0)
+        return 0;
+    for (const mt_u8 *e = buf; e < buf + 512; e += 64)
+        if (e[12] == MT_LIB_PRIVATE && whole(e) && (le(e) < from || le(e) >= end))
+            return 1;
+    for (const mt_u8 *e = buf; e < buf + 512; e += 64)
+        if (le(e + 20) == MT_FOREIGN_TABLES && le(e) != 0x888000u && le(e) != top
+            && le(e) >= 0x700105u && le(e) < end - MT_FOREIGN_TABLES)
+            at[n++] = le(e);
+    while (n)
+        if (mt_foreign_tables(look, at[--n], buf, &took) != 0)
+            return 1;
+    return 0;
+}
+
+mt_u32 s1_theirs(mt_u32 sectors, mt_u8 *buf, mt_u32 *range)
+{
+    mt_u32 found = mt_foreign_find(look, sectors, buf, 0, range), end = sectors < 0x2E1A000u ? sectors : 0x2E1A000u;
+    mt_u32 top = ((end - 0x200000u) & ~0x7FFu) - MT_FOREIGN_TABLES;
+    for (mt_u32 k = 0; k < 2048u; k++)              /* the entries' sectors: 256 at 0x700001, 1,792 at 0x6F0001 */
+        if (elsewhere(k < 256u ? 0x700001u + k : 0x6F0001u + k - 256u,
+                      found & MT_FOREIGN_DWS5 ? MT_FOREIGN_LO : end, top, end, buf)) {
+            range[0] = 0x6F0000u;
+            range[1] = sectors;
+            return found | MT_FOREIGN_ENTERED | MT_FOREIGN_DWS5;
+        }
+    if (found & MT_FOREIGN_DWS5)
+        range[0] = MT_FOREIGN_LO;
+    return found;
+}

@@ -65,13 +65,13 @@ sector blank, so a blank one is judged by what is behind it too:
 | offset | size | what |
 |---|---|---|
 | 0 | 4 | first sector of the frames; below 0x700105: the entry is free |
-| 4 | 4 | frames |
+| 4 | 4 | frames; for the formats that are not a sample (0x4C, 0x4D, 0x50) the length in **bytes** |
 | 8 | 4 | rate: a float32, 1.0 = 48,000 Hz |
 | 12 | 1 | format (section 4) |
 | 13 | 1 | folder, 0..127 |
 | 14 | 1 | folder past 127 (W): 128..223 with byte 13 = 0, else 0 |
 | 15 | 1 | 0 |
-| 16 | 4 | Adler-32 of the frames' bytes, without the zeros that fill the last sector |
+| 16 | 4 | Adler-32 of the frames' bytes, without the zeros that fill the last sector. **0: not known yet** (below) |
 | 20 | 4 | sectors |
 | 24 | 36 | name, 35 characters at most, zero-filled |
 | 60 | 4 | Adler-32 of bytes 0..59, XOR 0x4C494245 |
@@ -80,6 +80,12 @@ An entry counts when its first sector is 0x700105 or more, its check is right an
 entry is **free**: a sector cut half way through a write leaves no sample, never a wrong one.
 
 Byte 14 counts only when it names a folder that has a name; otherwise the sample is in folder 0.
+
+**A sum of 0 is no sum.** A writer may enter a sample first and add up its bytes later (Digiwerk 0.7.1 does). Until then the entry
+says nothing about what it holds: 0 equals no other sum, not even another 0; it finds no sample, proves no copy, gives no identity
+(`DN2H`), and no room is ever given away because of it. "Used in" answers *not known*. Whoever wrote the entry fills the sum in; another
+firmware may, over the frames it has read whole. Wishes and the kit do so for what they write themselves, before the entry
+counts, and for no one else's. (A real sample's sum is 0 once in some four thousand million: it is then not known, never wrong.)
 
 An entry has no field to spare that every firmware keeps: do not put data of your own in it.
 
@@ -91,10 +97,24 @@ An entry has no field to spare that every firmware keeps: do not put data of you
 | 1 | int16, 2 bytes |
 | 2 | int16 stereo, 4 bytes: left, then right |
 | 0x4C (W) | not a sample: a lamp's file. +4 is its length in bytes, +8 its order |
+| 0x4D | not a single sample: a multi-sample in one piece (`spec/multi-samples.md`). +4 is its length in bytes, +16 a true Adler-32. Digiwerk 0.7.1 still writes it as format 1 |
+| 0x50 | **private:** a firmware's own tables, not a sample. +4 is their length in bytes, +16 a true Adler-32. Everyone else leaves it alone |
 
-Little-endian. One sample is one run of whole sectors, the last one filled with zeros.
+This table is where a new number is given. Little-endian. One sample is one run of whole sectors, the last one filled with zeros.
 
-**A format you do not know is not a free entry.** Do not show it, do not play it, and leave its sectors alone.
+**None of these is a free entry**, known or not: its sectors are taken.
+
+| | list | play, load into a slot, rename, move | delete |
+|---|---|---|---|
+| 0x4D, and an entry of format 1 whose first four bytes are `DWM1` | name, size, "multi-sample" | no (a firmware that plays the block may play and load it) | yes |
+| 0x50, and Digiwerk's tables under format 1 (section 9) | not as a sample; at most as space in use | no | **never**, not by a clean-up either |
+| any other number you do not know | name, size, "unknown type" | no | only after a question that says the type is not known |
+
+A host's backup leaves 0x50 out and says so. The kit answers with `mt_lib_other` (the first and the last row) and leaves 0x50 out of its
+list. Its `mt_lib_delete` asks nothing: the question is the caller's.
+
+*Firmware from before 2026-12-29 (Wishes up to 2.1, dn2mk2, RIFT as read) treats every number but 0, 1, 2 and 0x4C as a sample: it
+keeps the sectors, but plays noise and deletes what the user deletes, a private entry too.*
 
 ## 5. A folder (32 bytes)
 
@@ -130,11 +150,11 @@ A power cut at any point must leave the library whole.
 
 Proposals, none decided; each needs the format's owner (De-Pattern) and the firmwares that use it.
 
-1. **Multi-samples and beats** (Digiwerk 0.7 has both): proposed in `spec/multi-samples.md`, in tables of their own. Each sound
-   stays an ordinary entry here, so this format does not change.
+1. **Multi-samples:** Digiwerk's block, one entry each (`spec/multi-samples.md`); its format number is given (0x4D, section 4), the author has not agreed yet. **Beats**
+   (a sample's tempo and root key, which Digiwerk keeps in its own tables) have no place here.
 2. **More folders:** Digiwerk has 512, this has 224.
-3. **One library with Digiwerk.** Its own lies inside this one's range. Members keep out of it (section 9); it does not look for
-   this one yet, so it can still write over samples placed there earlier, or put its first library where samples already lie.
+3. **One library with Digiwerk:** there since its 0.7.1 (section 9). Its older versions do not look for this library, so they can
+   write over samples placed in their range, or put their first library where samples already lie.
 
 ## 8. The commands a host manages it with
 
@@ -165,35 +185,62 @@ u16 entry number, `f` a u8 folder; parent 0xFF is the top. The web manager's Sam
 | 103 | RENAME | u8 0 a sample or 1 a folder, u16 which, name | |
 | 107 | FREE | | u32 free sectors, u32 the longest run of them (the largest sample that fits); what is kept out (section 9) is not free |
 
-375 sectors are a second of int16 stereo or float mono at 48 kHz, two seconds of int16 mono. Wishes 2.2.0 does not answer 107
-(status 2): a host then adds up the free runs from READ's index itself.
+MOVE and RENAME answer 1 for an entry that is no single sample (section 4). 105 and 106 are not used.
 
-Which projects use a sample (104 USED IN): `kit/csrc/mtdata/usedin.h`, `mt_usedin_rx`. Multi-samples and beats (105, 106):
-`spec/multi-samples.md` 7. Raw blocks instead of WRITE: `spec/fast-transfer.md`.
+375 sectors are a second of int16 stereo or float mono at 48 kHz, two seconds of int16 mono. 107 is answered by the kit and by
+Wishes from 2.2.0; status 3: a part of the library cannot be read, so what is free is not known. An older firmware answers status
+2: a host then subtracts what the entries take, which leaves out what section 9 keeps. The longest run may be more than one
+sample can hold (its bytes are a u32).
+
+Which projects use a sample (104 USED IN): `kit/csrc/mtdata/usedin.h`, `mt_usedin_rx`. Raw blocks instead of WRITE: `spec/fast-transfer.md`.
 
 ## 9. What a writer keeps out of
 
 A firmware that has not joined may keep a library of its own inside 0x700105..CEIL-1. `registry/foreign.txt` lists those known.
-Before a writer places anything new (a sample; the library's other parts lie below them all) it looks for each:
+Before a writer places anything new (a sample; the library's other parts lie below them all) it looks for each.
+
+**With entries here: Digiwerk from 0.7.1.** Each of its samples (0.6's and 0.7.0's too) has a normal entry of format 1, and so
+have its own tables: one entry (format 1 too; 0x50 is proposed to its author) of exactly 0x5000 sectors whose first sector is their superblock `DWS5`, usually 0x888000, else
+CEIL-0x5000, else the first free place. It goes round every entry of others. So:
+
+- The entries protect its samples as they do anyone's. Nothing more is kept out, except what of its has **no** entry: its own
+  index (2,048 sectors from the tables' sector + 0x400) is read once, and from the first such sample to the last is kept out;
+  0x7C0000..0x887FFF too when a `DWS4` catalog there is later than the one the tables took over (superblock +8; the catalog's
+  number at +8). That happens when 0.7.0 or 0.6 ran after 0.7.1, when the power went while it made its entries (the tables' is the
+  first), and when the list was full. 0.7.1 mends it at its next start.
+- **The tables' entry is private,** as one of format 0x50 (section 4). Until Digiwerk writes that number it is known by
+  its 0x5000 sectors and the superblock at its first sector or 8 further on, never by its name. One that is damaged or cannot be
+  read counts as it.
+- A sample of its deleted here is free at once. 0.7.1 enters it again at its next start if its place is still whole, else drops it.
+- An entry of the tables that is gone (deleted by a firmware that does not know this): the table below, as for 0.7.0, until 0.7.1
+  runs again and enters them.
+- **Version, capacity and check of a header that is right are never changed.** Digiwerk writes nothing at all while the superblock
+  is not version 1, 2,048 entries, its check right; so does the kit with a version it does not know (section 2).
+
+**Without entries here: Digiwerk 0.6 and 0.7.0.**
 
 | there | means | kept out, [first, end) |
 |---|---|---|
-| `DWS5` at 0x888000 or 0x888008, version 5, CRC-32 of bytes 0..507 at +508 right, +8 zero | Digiwerk 0.7 | 0x888000 .. 0x2E1A000 |
-| the same with +8 not zero | 0.7, which took 0.6's samples over where they lie | 0x7C0000 .. 0x2E1A000 |
+| `DWS5` at 0x888000 or 0x888008 (or at CEIL-0x5000 or 8 further on), version 5, CRC-32 of bytes 0..507 at +508 right, +8 zero | Digiwerk 0.7.0, or 0.7.1 whose tables have no entry | 0x888000 .. 0x2E1A000 |
+| the same with +8 not zero | the same, and it took 0.6's samples over where they lie | 0x7C0000 .. 0x2E1A000 |
 | `DWS5` with a wrong CRC or another version | a write cut short, or a later one | 0x7C0000 .. 0x2E1A000 |
 | `DWS4` at 0x7C0000 or 0x7C0030, no `DWS5` | Digiwerk 0.6 | 0x7C0000 .. 0x888000 |
-| one of the four sectors cannot be read | not known, so taken as there | as if it held its magic, damaged |
+| one of the six sectors cannot be read | not known, so taken as there | as if it held its magic, damaged |
 
 (the end: the device's, when that is smaller.) Words big-endian.
 
-- **The whole range, not the sectors in use.** Digiwerk puts a new sample in the first free place of its own range and does not
-  look for this library, so a free place there today is not free tomorrow. The cost: beside a 0.7 library this one has
+- **The whole range, not the sectors in use.** Digiwerk up to 0.7.0 puts a new sample in the first free place of its own range and
+  does not look for this library, so a free place there today is not free tomorrow. The cost: beside a 0.7.0 library this one has
   0x700105..0x887FFF, 822 MB; beside 0.6's samples 402 MB. Then "no room".
 - **Only new samples.** One already in such a range stays listed, is read and played, and may be renamed, moved to another folder
   or deleted. Its frames are not moved.
 - **Look when it matters:** the kit looks at every `mt_lib_read`; Wishes only when the place found reaches past 0x7C0000, so a
-  smaller library costs nothing. Four sectors read, nothing written, nothing remembered on the +Drive.
-- **Erasing.** An erase of the shared samples (stage 1's ERASE SAMPLES) leaves the range and says so. ERASE ALL MOD DATA and
-  ERASE EVERYTHING erase it with the rest; their question says so.
+  smaller library costs nothing. Six sectors read (with Digiwerk's entries: 4 and its index of 1 MB, by Wishes once a power-on),
+  nothing written, nothing remembered on the +Drive.
+- **Erasing.** An erase of the shared samples (stage 1's ERASE SAMPLES, from 1.3.0) erases this library's list and leaves every sector
+  from 0x7C0000 up when a `DWS5` is there (0x7C0000..0x887FFF for a `DWS4`): the screen says DIGIWERK LIBRARY KEPT. Digiwerk's
+  tables and all of its samples lie in there, so 0.7.1 enters them again at its next start. Until then the table above holds. Its
+  tables in a third place (both usual ones were taken) can be found by their entry alone: ERASE SAMPLES is then refused, nothing
+  erased. The same for a 0x50 entry anywhere below what is left: whose it is, and what else is that firmware's, is not known. ERASE ALL MOD DATA and ERASE EVERYTHING erase it with the rest; their question says so.
 
 In C: `kit/csrc/mtlib/foreign.c`; in Python: `foreign()` in `conformance/mtkit/library.py` (`check.py --drive` reports it).

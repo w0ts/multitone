@@ -23,6 +23,7 @@ static mt_u32 up = 1, sectors = 48340992, ticks = 1;
 static int erasing, lib_state = 2, pl_on, pl_owner, fb_open, fb_menu, redraw;
 static signed char active = 3;
 int slots, all_float;                                           /* slots filled; none of them with an identity */
+int nosum;      /* 1: every library sample is 100 frames long and has no sum yet, and the slots came from the library; 2: sums */
 static mt_u8 *at(mt_u32 s)
 {
     static mt_u8 none[512];
@@ -42,15 +43,15 @@ static int yes(void) { return 1; }
 /* library sample K: 100 + K frames; slot K holds frames of the same bytes */
 static int lused(int k) { return k < 1200; }
 static int lfmt(int k) { (void)k; return 1; }
-static mt_u32 lsum(int k) { return 77u + (mt_u32)k; }
-static mt_u32 lframes(int k) { return 100u + (mt_u32)k; }
+static mt_u32 lsum(int k) { return nosum == 1 ? 0 : 77u + (mt_u32)k; }
+static mt_u32 lframes(int k) { return nosum ? 100u : 100u + (mt_u32)k; }
 static mt_u32 lfirst(int k) { return 0x700105u + (mt_u32)k; }
 static int lread(int k, mt_u32 o, mt_u32 n, void *b) { (void)o; memset(b, k & 255, n); return 0; }
 static int slot(int k, mt_u32 *a, mt_u32 *f, mt_u32 *fmt, mt_u32 *id)
 {
     if (k >= slots)
         return -1;
-    *a = (mt_u32)k, *f = 100u + (mt_u32)k, *fmt = all_float ? 0 : 1, *id = 0;
+    *a = (mt_u32)k, *f = lframes(k), *fmt = all_float ? 0 : 1, *id = nosum ? lsum(k) ^ *a * 0x9E3779B1u : 0;
     return 0;
 }
 static const mt_u8 *frames(mt_u32 a, mt_u32 o, mt_u32 n, mt_u8 *b) { (void)o; memset(b, (int)(a & 255), n); return b; }
@@ -80,6 +81,8 @@ void run(mt_u32 n)
     }
 }
 const mt_u8 *place(mt_u32 k) { return drive[64 * k]; }
+mt_u32 slot_hash(int k) { mt_u32 v = 0; return mt_ids_pool_hash(&h, (struct mt_ids *)st_b, k, &v) == 1 ? v : 0; }
+int lib_state_of(int k) { mt_u32 v; return mt_ids_lib_hash(&h, (struct mt_ids *)st_b, k, &v); }
 int id_state(void) { return ((struct mt_ids *)st_b)->id_state; }
 int lists(mt_u32 hash, mt_u32 size) { static mt_u8 sc[MT_SP_LMAX]; return mt_sp_lists(&io, 3, sc, hash, size); }
 int known(mt_u32 s) { return (int)(((struct mt_usedin *)(ui_b + MT_USEDIN_STATE))->known[s >> 5] >> (s & 31) & 1); }
@@ -143,6 +146,23 @@ class Ids(unittest.TestCase):
         self.assertEqual(so.lists(*map(ctypes.c_uint32, first)), 1)
         self.assertEqual(so.lists(ctypes.c_uint32(1), ctypes.c_uint32(2)), -1)
         self.assertEqual(so.known(SLOT), 0)
+
+    def test_a_sum_of_0_is_no_sum(self):
+        """two library samples of one length without a sum yet (Digiwerk enters first, sums later): each slot has its own
+        frames' identity, the entries none, and "used in" does not know them; with their sums all is known"""
+        so = self.std
+        so.slot_hash.restype = ctypes.c_uint32
+        got = {}
+        try:
+            for mode in (2, 1):
+                ctypes.c_int.in_dll(so, "nosum").value = mode
+                self.go(so, 3, pool_n=512, polls=20_000)
+                got[mode] = [so.slot_hash(k) for k in range(3)]
+                self.assertEqual([so.lib_state_of(k) for k in range(3)], [1 if mode == 2 else -1] * 3)
+        finally:
+            ctypes.c_int.in_dll(so, "nosum").value = 0
+        self.assertEqual(got[1], got[2])
+        self.assertEqual(len({*got[1], 0}), 4)
 
     def test_exactly_the_most_is_whole(self):
         _, n, flags = self.go(self.big, 768, pool_n=1143)

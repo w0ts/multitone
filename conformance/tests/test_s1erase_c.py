@@ -25,7 +25,7 @@ SRC = ROOT / "kit/csrc/multitone"
 DEVICE, CEIL = 48_340_992, 0x2C1A000
 U32 = ctypes.c_uint32
 CB = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, U32, U32, ctypes.c_void_p)
-TABLES, SAMPLES = (0x4DA141, 0x4DBD41), [(0x6F0000, 0x6F0700), (0x6FF800, 0x6FF80E), (0x700000, CEIL - 1)]
+SAMPLES = [(0x6F0000, 0x6F0700), (0x6FF800, 0x6FF80E), (0x700000, CEIL - 1)]
 DWS5 = b"DWS5" + struct.pack(">2I", 5, 0) + bytes(496)
 DWS5 += struct.pack(">I", zlib.crc32(DWS5))
 
@@ -93,11 +93,10 @@ void mt1_bar(u32 pct);
 void mt1_bar(u32 pct) { (void)pct; }
 const char *s1_stop(u8 *buf);
 struct s1dbg_head { u32 (*theirs)(u32, u8 *, u32 *); const char *(*stop)(u8 *); };
-static int rd(u32 s, u32 n, void *b) { return MT_READ(s, n, b); }
-static u32 theirs(u32 n, u8 *b, u32 *r) { return mt_foreign_find(rd, n, b, r); }
+u32 s1_theirs(u32 sectors, u8 *buf, u32 *range);
 static const struct s1dbg_head *s1dbg(void)
 {
-    static const struct s1dbg_head h = {theirs, HOST_STOP};
+    static const struct s1dbg_head h = {s1_theirs, HOST_STOP};
     return &h;
 }
 #include "s1erase_host.c"
@@ -131,16 +130,20 @@ def build() -> ctypes.CDLL:
     host = HOST.replace("HOST_STOP", "s1_stop" if has else "0").replace("HOST_CALL_STOP", "mt1_erase_stop()" if has else "0")
     (d / "s1erase_host.c").write_text(src)
     (d / "host.c").write_text(host.replace("HOST_DEVICE", f"{DEVICE}u"))
-    extra = []
+    io = ("extern int host_rd(unsigned, unsigned, void *);\nextern int host_wr(unsigned, unsigned, const void *);\n"
+          "#define MT_READ host_rd\n#define MT_WRITE host_wr\n")
+    look, n = re.subn(r"(?m)^#define MT_READ .*$", "", (SRC / "s1theirs.c").read_text())
+    assert n == 1
+    (d / "s1theirs_host.c").write_text(io + look)
+    extra = [str(d / "s1theirs_host.c")]
+    with (d / "host.c").open("a") as f:
+        f.write("int host_rd(u32 s, u32 n, void *b);\nint host_rd(u32 s, u32 n, void *b) { return MT_READ(s, n, b); }\n"
+                "int host_wr(u32 s, u32 n, const void *b);\nint host_wr(u32 s, u32 n, const void *b) { return MT_WRITE(s, n, b); }\n")
     if has:
         stop, n = re.subn(r"(?m)^#define (MT_READ|MT_WRITE) .*$", "", (SRC / "s1stop.c").read_text())
         assert n == 2
-        (d / "s1stop_host.c").write_text("extern int host_rd(unsigned, unsigned, void *);\nextern int host_wr(unsigned, unsigned, const void *);\n"
-                                         "#define MT_READ host_rd\n#define MT_WRITE host_wr\n" + stop)
-        with (d / "host.c").open("a") as f:
-            f.write("int host_rd(u32 s, u32 n, void *b);\nint host_rd(u32 s, u32 n, void *b) { return MT_READ(s, n, b); }\n"
-                    "int host_wr(u32 s, u32 n, const void *b);\nint host_wr(u32 s, u32 n, const void *b) { return MT_WRITE(s, n, b); }\n")
-        extra = [str(d / "s1stop_host.c")]
+        (d / "s1stop_host.c").write_text(io + stop)
+        extra.append(str(d / "s1stop_host.c"))
     subprocess.run([cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O1", "-shared", "-fPIC", f"-I{SRC}", f"-I{d}", "-o", str(d / "e.so"),
                     str(d / "host.c"), *extra, str(ROOT / "kit/csrc/mtlib/foreign.c"), str(ROOT / "kit/csrc/mtdata/stamp.c"),
                     str(ROOT / "kit/csrc/mtdata/record.c")], check=True)
@@ -219,28 +222,53 @@ class Erase(unittest.TestCase):
     def test_samples(self):
         d = drive()
         self.assertEqual(d.power_on(), "ERASING SAMPLES/")
-        self.assertEqual(d.erased(), E.norm([TABLES, *SAMPLES, ABOVE]))
+        self.assertEqual(d.erased(), E.norm([*SAMPLES, ABOVE]))
         self.assertEqual((d.result()["outcome"], d.pending()), ("DONE", False))
 
     def test_another_library_is_left(self):
-        for more, bad, lo, hi in (({0x888000: DWS5}, (), 0x888000, DEVICE), ({0x888008: DWS5}, (), 0x888000, DEVICE),
+        for more, bad, lo, hi in (({0x888000: DWS5}, (), 0x7C0000, DEVICE), ({0x888008: DWS5}, (), 0x7C0000, DEVICE),
+                                  ({0x2C15000: DWS5}, (), 0x7C0000, DEVICE),
                                   ({0x7C0000: b"DWS4" + bytes(508)}, (), 0x7C0000, 0x888000), ({}, (0x888000,), 0x7C0000, DEVICE),
                                   ({}, (0x7C0000,), 0x7C0000, 0x888000)):
             with self.subTest(at=hex(lo), bad=bad):
                 d = drive(more=more)
                 d.bad = set(bad)
                 self.assertEqual(d.power_on(), "ERASING SAMPLES/DIGIWERK LIBRARY KEPT/")
-                want = less([TABLES, *SAMPLES, ABOVE], lo, hi - 1)
+                want = less([*SAMPLES, ABOVE], lo, hi - 1)
                 got = d.erased()
                 self.assertEqual([x for x in got if x[1] >= lo and x[0] < hi], [])
                 if not bad:
                     self.assertEqual(got, want)
                 self.assertEqual((d.result()["outcome"], d.result()["kept"]), ("DONE", 1 << 31))
 
+    def test_digiwerk_0_7_1(self):
+        """its tables with an entry, where they usually are: as before; anywhere else, or the index not read: nothing of the shared
+        library erased, what names its samples neither"""
+        for at, more in ((0x888000, True), (0x2C15000, True), (0x700105, False), (0x1234560, False)):
+            for k in (5, 3000):
+                with self.subTest(at=hex(at), k=k):
+                    d = drive(more={at: DWS5, 0x700001 + k // 8 if k < 2048 else 0x6F0001 + (k - 2048) // 8:
+                                    bytes(64 * (k % 8)) + entry(at, 0x5000 * 256).ljust(512 - 64 * (k % 8), b"\0")})
+                    d.power_on()
+                    self.assertEqual((d.result()["outcome"], d.result()["kept"]), ("DONE" if more else "REFUSED", 1 << 31))
+                    self.assertEqual([x for x in d.erased() if x != ABOVE], less(SAMPLES, 0x7C0000, DEVICE) if more else [])
+        for other in (0x2E19FFF, 0xFFFFFFF0, 0x1234560):                   # an entry of that size that is not the tables'
+            d = drive(more={0x700001: entry(other, 0x5000 * 256).ljust(512, b"\0")})
+            d.power_on()
+            self.assertEqual((d.result()["outcome"], d.result()["kept"]), ("DONE", 0))
+
+    def test_an_index_that_cannot_be_read(self):
+        """nothing of the library erased (its tables may be named there), the request stays, given up at the third time"""
+        d = drive()
+        d.bad = {0x700044}
+        for outcome in ("FAILED", "FAILED", "GAVE_UP"):
+            d.power_on()
+            self.assertEqual((d.result()["outcome"], [x for x in d.erased() if x != ABOVE]), (outcome, []))
+
     def test_a_cut_anywhere(self):
         """SAMPLES cut after any of its TRIMs near the start and at each checkpoint, then powered on: all of it erased, nothing else"""
         for theirs in ({}, {0x888000: DWS5}):
-            want = less([TABLES, *SAMPLES], 0x888000, DEVICE) if theirs else E.norm([TABLES, *SAMPLES])
+            want = less(SAMPLES, 0x7C0000, DEVICE) if theirs else E.norm(SAMPLES)
             whole = drive(more=theirs)
             whole.power_on()
             n = len(whole.trims)
@@ -256,7 +284,8 @@ class Erase(unittest.TestCase):
                     self.assertEqual((d.result()["outcome"], d.pending()), ("DONE", False))
 
     def test_an_erase_another_stage_1_began(self):
-        """1.2.1's checkpoint (its jobs: the three spans alone, its total theirs): begun again from the first job, never given up"""
+        """1.2.1's checkpoint (the same three jobs, a total without a library left out): gone on with where it stopped; beside
+        Digiwerk's begun again from the first job; never given up"""
         total = sum(b - a + 1 for a, b in SAMPLES)
         for job, nxt in ((0, 0x6F0400), (1, 0), (2, 0x900000), (2, 0x2000000), (3, 0)):
             for theirs in ({}, {0x888000: DWS5}):
@@ -265,16 +294,9 @@ class Erase(unittest.TestCase):
                     d.checkpoint(job, nxt, 1000, total)
                     d.power_on()
                     self.assertEqual((d.result()["outcome"], d.pending()), ("DONE", False))
-                    want = [TABLES, *SAMPLES] if not theirs else less([TABLES, *SAMPLES], 0x888000, DEVICE)
+                    left = [(max(a, nxt), b) if k == job else (a, b) for k, (a, b) in enumerate(SAMPLES) if k >= job]
+                    want = left if not theirs else less(SAMPLES, 0x7C0000, DEVICE)
                     self.assertEqual([x for x in d.erased() if x != ABOVE], E.norm(want))
-
-    def test_the_jobs_1_2_1_knows_come_first(self):
-        """the other way round, 1.2.1 resuming ours: jobs 0..2 are its own three spans, the tables come after them"""
-        d = drive()
-        d.power_on()
-        at = [a for a, _ in d.trims]
-        self.assertEqual([k for k, a in enumerate(at) if TABLES[0] <= a <= TABLES[1]], list(range(len(at) - 4, len(at))))
-        self.assertLess(at.index(0x6F0000), at.index(0x6FF800))
 
     def test_a_library_that_can_no_longer_be_read(self):
         """begun with none there, resumed with Digiwerk's place unreadable: taken as there, begun again without it"""

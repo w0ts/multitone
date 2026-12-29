@@ -233,7 +233,11 @@ static void tree(struct mt_lib *l)
 }
 
 static int is_taken(const struct mt_lib *l, mt_u32 k) { return k < MT_LIB_CAP && (l->taken[k >> 5] >> (k & 31u) & 1u); }
-static int is_sample(const struct mt_lib *l, mt_u32 k) { return is_taken(l, k) && ENT(l, k)[12] <= 2u; }
+/* listed: a sample, or an entry of a format not known here (mt_lib_other); not a lamp's file, not a firmware's own tables */
+static int is_sample(const struct mt_lib *l, mt_u32 k)
+{
+    return is_taken(l, k) && ENT(l, k)[12] != 0x4Cu && ENT(l, k)[12] != MT_LIB_PRIVATE && k + 1u != l->tables;
+}
 
 static int good(const mt_u8 *e) { return rd32(e) >= MT_LIB_DATA && e[13] < 128u && rd32(e + 60) == (adler(e, 60u, 1u) ^ E_KEY); }
 
@@ -246,17 +250,31 @@ static void look(struct mt_lib *l, mt_u32 k)
     l->taken[k >> 5] &= ~bit;
     if (good(e)) {
         l->taken[k >> 5] |= bit;
-        l->samples += e[12] <= 2u;
+        l->samples += (mt_u32)is_sample(l, k);
     }
+}
+
+static void theirs_find(struct mt_lib *l);
+
+/* the entry of Digiwerk's tables (0.7.1), found by its size and by what lies there: two reads for each entry of that size */
+static void tables_find(struct mt_lib *l)
+{
+    mt_u32 took;
+    l->tables = 0;
+    for (mt_u32 k = 0; k < MT_LIB_CAP && !l->tables; k++)
+        if (rd32(ENT(l, k) + 20) == MT_FOREIGN_TABLES && good(ENT(l, k)) && mt_foreign_tables(l->io->read, rd32(ENT(l, k)), SEC(l), &took))
+            l->tables = k + 1u;
 }
 
 static void look_all(struct mt_lib *l)
 {
+    tables_find(l);
     l->samples = 0;
     for (mt_u32 k = 0; k < MT_LIB_CAP / 32u; k++)
         l->taken[k] = 0;
     for (mt_u32 k = 0; k < MT_LIB_CAP; k++)
         look(l, k);
+    theirs_find(l);
     tree(l);
 }
 
@@ -411,7 +429,6 @@ int mt_lib_read(struct mt_lib *l)
     zero(FOLD(l), MT_LIB_FNAME * MT_LIB_FOLDERS);
     if (!l->io->sectors())
         return l->state = MT_LIB_UNREAD;
-    l->foreign = mt_foreign_find(l->io->read, l->io->sectors(), SEC(l), l->keep[0]);
     if (l->io->read(LIB, 512u, SEC(l)) != 0)
         return l->state = MT_LIB_FAILED;
     h = head_is(SEC(l), M_LIB, CAP_LO, 0x5AA5C33Cu);
@@ -522,8 +539,8 @@ static int make(struct mt_lib *l)
     return e;
 }
 
-/* what is taken or kept out, sorted by its first sector, in RUNS -> how many */
-static mt_u32 runs(struct mt_lib *l)
+/* what is taken, sorted by its first sector, in RUNS -> how many */
+static mt_u32 entries(struct mt_lib *l)
 {
     mt_u32 *r = RUNS(l), n = 0;
     for (mt_u32 k = 0; k < MT_LIB_CAP; k++)
@@ -532,6 +549,26 @@ static mt_u32 runs(struct mt_lib *l)
             r[2u * n + 1u] = end_of(r[2u * n], rd32(ENT(l, k) + 20));
             n++;
         }
+    sort(r, n);
+    return n;
+}
+
+/* a library of a firmware that has not joined, once the index is known (foreign.h) */
+static void theirs_find(struct mt_lib *l)
+{
+    struct mt_foreign_ext x;
+    x.n = entries(l);
+    x.ext = RUNS(l);
+    x.big = (mt_u8 *)(RUNS(l) + 2u * ((x.n + 63u) & ~63u));     /* what is left of RUNS, in whole sectors */
+    x.bytes = (8u * (MT_LIB_CAP - ((x.n + 63u) & ~63u))) & ~511u;
+    x.bytes = x.bytes > MT_LIB_CHUNK ? MT_LIB_CHUNK : x.bytes;
+    l->foreign = mt_foreign_find(l->io->read, l->io->sectors(), SEC(l), &x, l->keep[0]);
+}
+
+/* what is taken or kept out, the same */
+static mt_u32 runs(struct mt_lib *l)
+{
+    mt_u32 *r = RUNS(l), n = entries(l);
     for (mt_u32 k = 0; k < l->keeps; k++, n++) {
         r[2u * n] = l->keep[k][0];
         r[2u * n + 1u] = l->keep[k][1];
@@ -715,11 +752,18 @@ int mt_lib_delete(struct mt_lib *l, mt_u32 k)
     return entry_set(l, k, none);
 }
 
+int mt_lib_other(struct mt_lib *l, mt_u32 k)
+{
+    if (l->state != MT_LIB_READY || !is_sample(l, k) || ENT(l, k)[12] > 2u)
+        return 1;
+    return ENT(l, k)[12] == 1u && (l->io->read(rd32(ENT(l, k)), 512u, SEC(l)) != 0 || rd32(SEC(l)) == MT_MULTI_MAGIC);
+}
+
 int mt_lib_move(struct mt_lib *l, mt_u32 k, mt_u32 folder)
 {
     mt_u8 b[64];
     int e = may_change(l);
-    if (e || !is_sample(l, k) || !named(l, folder))
+    if (e || mt_lib_other(l, k) || !named(l, folder))
         return e ? e : MT_LIB_BAD;
     copy(b, ENT(l, k), 64u);
     folder_to(b, folder);
@@ -730,7 +774,7 @@ int mt_lib_rename(struct mt_lib *l, mt_u32 k, const mt_u8 *name, mt_u32 len)
 {
     mt_u8 b[64];
     int e = may_change(l);
-    if (e || !is_sample(l, k) || !len || !name[0])
+    if (e || mt_lib_other(l, k) || !len || !name[0])
         return e ? e : MT_LIB_BAD;
     copy(b, ENT(l, k), 64u);
     name_to(b + 24, MT_LIB_NAME, name, len);

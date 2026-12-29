@@ -330,7 +330,7 @@ class C(unittest.TestCase):
 
     def test_what_it_does_not_know_stays(self):
         d = self.dn2(image({0: entry(L.DATA, 2000, L.LAMP), 1: entry(L.DATA + 4, 512, 9)}))
-        self.assertEqual(struct.unpack("<I", d.rx(16)[1][8:12])[0], 0)
+        self.assertEqual(struct.unpack("<I", d.rx(16)[1][8:12])[0], 1)
         self.assertEqual(d.rx(22, b"\0\0")[0], 1)
         self.assertEqual(d.send(b"NEW", bytes(100)), 0)
         self.assertEqual([(e.index, e.sector) for e in d.read()[0]], [(0, L.DATA), (1, L.DATA + 4), (2, L.DATA + 8)])
@@ -385,6 +385,48 @@ class C(unittest.TestCase):
 
     def test_formats_a_firmware_cannot_play(self):
         self.assertEqual(self.dn2(formats=2).send(b"ST", bytes(8), 2), 1)
+
+    def test_what_is_no_single_sample(self):
+        """a format not known here, or a multi-sample in one piece: listed and deleted, never moved or renamed"""
+        d = self.dn2()
+        for name, body in ((b"ONE", b"abcd"), (b"MULTI", b"DWM1".ljust(700, b"\1")), (b"NEW KIND", b"1234"), (b"UNREAD", b"5678")):
+            self.assertEqual(d.send(name, body), 0)
+        e = bytearray(d.d.s[0x700001][128:192])
+        e[12] = 5
+        e[60:] = struct.pack("<I", zlib.adler32(e[:60]) ^ 0x4C494245)
+        d.d.s[0x700001] = d.d.s[0x700001][:128] + bytes(e) + d.d.s[0x700001][192:]
+        d = self.dn2(d.d, bad=(d.read()[0][3].sector,))
+        self.assertEqual([d.so.mt_lib_other(d.l, k) for k in range(5)], [0, 1, 1, 1, 1])
+        self.assertEqual(struct.unpack("<3I", d.rx(16)[1][:12])[2], 4)
+        self.assertEqual(d.rx(21, b"\0\0")[1][-4:], b"\1\1\5\1")
+        for k in range(4):
+            self.assertEqual((d.rx(77, struct.pack("<HB", k, 1))[0], d.rx(103, struct.pack("<BH", 0, k) + b"X")[0]), (0, 0) if k == 0 else (1, 1))
+        self.assertEqual([d.rx(22, struct.pack("<H", k))[0] for k in range(4)], [0] * 4)
+        self.assertEqual(d.read()[0], [])
+
+    def test_a_firmwares_own_tables(self):
+        """format 0x50: never listed, deleted, moved or renamed, its sectors and its folder taken; 0x4D: a multi-sample, listed"""
+        d = self.dn2()
+        for name in (b"ONE", b"TABLES", b"MULTI"):
+            self.assertEqual(d.send(name, bytes(1024)), 0)
+        s = d.d.s[0x700001]
+        for k, fmt in ((1, 0x50), (2, 0x4D)):
+            e = bytearray(s[64 * k:64 * k + 64])
+            e[12] = fmt
+            e[60:] = struct.pack("<I", zlib.adler32(e[:60]) ^ 0x4C494245)
+            s = s[:64 * k] + bytes(e) + s[64 * k + 64:]
+        d.d.s[0x700001] = s
+        d = self.dn2(d.d)
+        self.assertEqual(struct.unpack("<3I", d.rx(16)[1][:12])[2], 2)
+        self.assertEqual([d.so.mt_lib_other(d.l, k) for k in range(3)], [0, 1, 1])
+        was = dict(d.d.s)
+        for cmd, body in ((22, struct.pack("<H", 1)), (77, struct.pack("<HB", 1, 1)), (103, struct.pack("<BH", 0, 1) + b"X"), (15, struct.pack("<H", 1))):
+            self.assertEqual(d.rx(cmd, body)[0], 1, cmd)
+        self.assertEqual(d.d.s, was)
+        self.assertEqual(d.send(b"NEXT", bytes(512)), 0)
+        self.assertNotIn(b"TABLES", [r.name for r in d.read()[0]])
+        self.assertEqual(struct.unpack_from("<I", d.d.s[0x700001], 3 * 64)[0], 0x700105 + 6)
+        self.assertEqual(d.rx(22, struct.pack("<H", 2))[0], 0)
 
     def test_folders(self):
         d = self.dn2()

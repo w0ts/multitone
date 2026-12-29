@@ -63,9 +63,11 @@ static mt_u32 lib_tie(const struct mt_ids_host *h, int k)
     return h->lib_sum(k) ^ h->lib_first(k) * 0x9E3779B1u ^ h->lib_frames(k) * 0x85EBCA6Bu;
 }
 
+/* (2.2.0) an entry whose sum is 0 has none yet (its firmware computes it later: Digiwerk 0.7.1): the tie could not tell its
+ * frames from another sample's put in its place, so its identity is not known until the sum is there */
 static int lib_hashable(const struct mt_ids_host *h, int k)
 {
-    return h->lib_used(k) && SIDES(h->lib_fmt(k)) && h->lib_frames(k) - 1u < 0x3FFFFFFFu;
+    return h->lib_used(k) && h->lib_sum(k) && SIDES(h->lib_fmt(k)) && h->lib_frames(k) - 1u < 0x3FFFFFFFu;
 }
 
 /* hashable entry K's identity, held (bit 0 set, its tie the entry's now) -> it, else 0. The caller has asked
@@ -190,7 +192,7 @@ static int pool_next(const struct mt_ids_host *h, struct mt_ids *st, mt_u32 slic
             PK(st)[k] = key;
             return 1;
         }
-        if (libid) {                                /* LOAD TO PROJECT's: its library entry (the LIBID) */
+        if (libid && libid != addr * 0x9E3779B1u) { /* LOAD TO PROJECT's: its library entry (the LIBID; of a sum 0: none) */
             if (st->x_slot != k) {
                 st->x_slot = k;
                 st->xk = 0;

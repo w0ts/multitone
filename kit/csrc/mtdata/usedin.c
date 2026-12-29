@@ -119,7 +119,7 @@ u32 mt_usedin_rx(const struct mt_ids_host *h, struct mt_ids *ids, void *blk, con
         return r;
     }
     if (rq[3] == 1u) {
-        if (n < 14u || k >= MT_IDS_LIB || !h->lib_used((int)k) || h->lib_sum((int)k) != le32(rq + 6) || !(rq[10] & 1u))
+        if (n < 14u || k >= MT_IDS_LIB || !h->lib_used((int)k) || !le32(rq + 6) || h->lib_sum((int)k) != le32(rq + 6) || !(rq[10] & 1u))
             *st = 1;
         else
             mt_ids_lib_put(h, ids, (int)k, le32(rq + 10));
@@ -137,8 +137,9 @@ u32 mt_usedin_rx(const struct mt_ids_host *h, struct mt_ids *ids, void *blk, con
     for (; k < MT_IDS_LIB && r + 18u <= max; k++) {
         if (!h->lib_used((int)k))
             continue;
-        u32 tie = h->lib_sum((int)k) ^ h->lib_first((int)k) * 0x9E3779B1u ^ h->lib_frames((int)k) * 0x85EBCA6Bu;
-        u32 lost = !(idh[k] & 1u) || idt[k] != tie || SWEPT(blk)[k] != idh[k], any = 0;
+        u32 sum = h->lib_sum((int)k);           /* (0: not known yet, ids.c lib_hashable) */
+        u32 tie = sum ^ h->lib_first((int)k) * 0x9E3779B1u ^ h->lib_frames((int)k) * 0x85EBCA6Bu;
+        u32 lost = !sum || !(idh[k] & 1u) || idt[k] != tie || SWEPT(blk)[k] != idh[k], any = 0;
         if (!lost && w != k >> 5) {
             w = k >> 5;                         /* 32 samples' word of each project, read once */
             for (u32 s = 0; s < 128u; s++)

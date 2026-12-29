@@ -14,7 +14,8 @@ from test_library_c import DEVICE, RD, U32, Dn2
 from mtkit import library as L
 
 OLD, NEW, END = L.OLD_AT, L.NEW_AT, L.NEW_END
-OLD_BIT, NEW_BIT, UNREAD = 1, 2, 4
+OLD_BIT, NEW_BIT, UNREAD, ENTERED = 1, 2, 4, 8
+TOP = 0x2C15000                                                             # 0.7.1's other place for its tables
 
 
 def dws5(took: int = 0, version: int = 5) -> bytes:
@@ -26,6 +27,7 @@ def torn(b: bytes) -> bytes:
     return b[:300] + bytes(212)
 
 
+DATA = L.DATA
 DWS4 = b"DWS4" + struct.pack(">3I", 4, 7, 0x12345678) + bytes(496)
 # name -> the headers there, the sectors whose read fails, what is found, the range kept out
 CASES = {
@@ -46,27 +48,103 @@ CASES = {
 }
 
 
+class Ext(ctypes.Structure):
+    _fields_ = [("ext", ctypes.c_void_p), ("n", U32), ("big", ctypes.c_void_p), ("bytes", U32)]
+
+
+def own(k: int, first: int, frames: int, kind: int = 1, hurt: bool = False) -> dict[int, dict[int, bytes]]:
+    """entry K of Digiwerk's own index"""
+    e = struct.pack(">2H4I", kind, 0, first, frames, 48000, 0) + b"KICK".ljust(24, b"\0") + bytes(16)
+    return {k // 8: {k % 8: e + struct.pack(">I", zlib.crc32(e) ^ hurt)}}
+
+
+def own_index(at: int, *entries: dict) -> dict[int, bytes]:
+    out: dict[int, bytearray] = {}
+    for e in entries:
+        for s, row in e.items():
+            b = out.setdefault(at + 0x400 + s, bytearray(512))
+            for j, v in row.items():
+                b[64 * j:64 * j + 64] = v
+    return {k: bytes(v) for k, v in out.items()}
+
+
 class Foreign(unittest.TestCase):
     def dn2(self, *a, **k) -> Dn2:
         d = Dn2(*a, **k)
         self.addCleanup(d.close)
         return d
 
-    def find(self, d: Dn2, sectors: int = DEVICE) -> tuple[int, tuple[int, int]]:
+    def find(self, d: Dn2, sectors: int = DEVICE, spans=(), big: int = 0) -> tuple[int, tuple[int, int]]:
         d.so.mt_foreign_find.restype = U32
         buf, r = ctypes.create_string_buffer(512), (U32 * 2)()
+        e, room = (U32 * (2 * len(spans) + 1))(*(v for s in sorted(spans) for v in s)), ctypes.create_string_buffer(big + 1)
+        x = Ext(ctypes.cast(e, ctypes.c_void_p), len(spans), ctypes.cast(room, ctypes.c_void_p), big)
         d.reads.clear()
-        return d.so.mt_foreign_find(RD(d.rd), U32(sectors), buf, r), tuple(r)
+        return d.so.mt_foreign_find(RD(d.rd), U32(sectors), buf, ctypes.byref(x) if spans else None, r), tuple(r)
 
     def test_what_is_found(self):
         for name, (s, bad, found, keep) in CASES.items():
             with self.subTest(name):
                 d = self.dn2(MemDrive(dict(s)), bad=bad)
                 self.assertEqual(self.find(d), (found, keep))
-                self.assertEqual(d.reads, [(OLD, 1), (OLD + 48, 1), (NEW, 1), (NEW + 8, 1)])
+                self.assertEqual(d.reads, [(OLD, 1), (OLD + 48, 1), (NEW, 1), (NEW + 8, 1), (TOP, 1), (TOP + 8, 1)])
                 self.assertEqual(d.writes, 0)
                 if not bad:
                     self.assertEqual(L.foreign(d.d, DEVICE) or (0, 0), keep)
+
+    def test_with_entries(self):
+        """0.7.1: its tables have an entry, so nothing is kept out but what of its samples has none"""
+        big = 200_000                                                      # frames: 782 sectors, 49 units
+        rows = {"all entered": ([(1, 0x8C0000, big), (16382, 0x9C0000, 4)], (), (0, 0)),
+                "one without, 0.7.0's": ([(1, 0x8C0000, big), (9, 0x900000, big)], (9,), (0x900000, 0x900000 + 784)),
+                "two without": ([(1, 0x8C0000, big), (9, 0x900000, 5), (10, 0xA00000, 5)], (9, 10), (0x900000, 0xA00010)),
+                "a shorter entry of another": ([(1, 0x8C0000, big)], (1,), (0x8C0000, 0x8C0000 + 784))}
+        for at in (NEW, TOP, 0x700105, 0x1000000):
+            for name, (own_rows, bare, keep) in rows.items():
+                for size in (0, 512, 0x8000):
+                    with self.subTest(name, at=hex(at), size=size):
+                        s = {at: dws5(), at + 8: dws5()} | own_index(at, *(own(*r) for r in own_rows), own(77, 0xB00000, 9, hurt=True))
+                        spans = [(at, at + 0x5000)] + [(a, a + -(-((f + 255) // 256) // 16) * 16) for k, a, f in own_rows if k not in bare]
+                        spans += [(0x8C0000, 0x8C0001)] * (name[0:9] == "a shorter")
+                        d = self.dn2(MemDrive(s))
+                        self.assertEqual(self.find(d, spans=spans, big=size), (ENTERED | (NEW_BIT if bare else 0), keep))
+                        self.assertEqual(sum(n for _, n in d.reads), 2 + 2 + 2048)
+                        e = [L.Entry(k, a, 0, 1.0, 1, 0, 0, z - a, "") for k, (a, z) in enumerate(spans)]
+                        self.assertEqual(L.foreign(d.d, DEVICE, e) or (0, 0), keep)
+
+    def test_entries_that_do_not_settle_it(self):
+        tab, idx = (NEW, NEW + 0x5000), own_index(NEW, own(1, 0x8C0000, 4))
+        for name, s, spans, bad, found, keep in (
+                ("a sample of that size", {}, [(0x800000, 0x805000)], (), 0, (0, 0)),
+                ("a longer one at its place", {NEW: dws5()} | idx, [(NEW, NEW + 0x5001), (0x8C0000, 0x8C0010)], (), ENTERED, (0, 0)),
+                ("the entry gone", {NEW: dws5()} | idx, [(0x8C0000, 0x8C0010)], (), NEW_BIT, (NEW, END)),
+                ("up there, the entry gone", {TOP: dws5()}, [(DATA, DATA + 5)], (), NEW_BIT, (NEW, END)),
+                ("damaged", {NEW: torn(dws5())}, [tab], (), NEW_BIT | OLD_BIT, (OLD, END)),
+                ("elsewhere, damaged", {0x900000: torn(dws5())}, [(0x900000, 0x905000)], (), NEW_BIT | OLD_BIT, (OLD, END)),
+                ("elsewhere, not read", {}, [(0x900000, 0x905000)], (0x900000,), NEW_BIT | OLD_BIT | UNREAD, (OLD, END)),
+                ("its index not read", {NEW: dws5()} | idx, [tab], (NEW + 0x900,), NEW_BIT | OLD_BIT | UNREAD, (OLD, END)),
+                ("0.6 ran again", {NEW: dws5(6), OLD: DWS4} | idx, [tab, (0x8C0000, 0x8C0010)], (), ENTERED | NEW_BIT, (OLD, NEW)),
+                ("0.6's catalog, taken over", {NEW: dws5(7), OLD: DWS4} | idx, [tab, (0x8C0000, 0x8C0010)], (), ENTERED, (0, 0))):
+            with self.subTest(name):
+                d = self.dn2(MemDrive(dict(s)), bad=bad)
+                self.assertEqual(self.find(d, spans=spans, big=4096), (found, keep))
+
+    def test_its_tables_are_no_sample(self):
+        """0.7.1's entry for them: not listed, played, moved, renamed or deleted, its sectors taken; new samples go past 0x888000"""
+        s = {NEW: dws5(), NEW + 8: dws5()} | own_index(NEW, own(1, 0x8C0000, 4))
+        img = image({0: entry(L.DATA, (NEW - L.DATA) * 128, 0, body=b"-"), 1: entry(NEW, 0x5000 * 256, folder=2, name="ANY NAME"),
+                     2: entry(0x8C0000, 4, name="THEIRS"), 3: entry(0x900000, 0x5000 * 256, name="LONG")}, extra=s)
+        d = self.dn2(img)
+        was = d.d.s[L.INDEX]
+        for cmd, args in ((22, b"\1\0"), (77, b"\1\0\0"), (103, b"\0\1\0NEW")):
+            self.assertNotEqual(d.rx(cmd, args)[0], 0, cmd)
+        self.assertEqual((d.d.s[L.INDEX], d.log), (was, []))
+        p = d.rx(102, bytes(3), room=400)[1]
+        self.assertTrue(b"THEIRS" in p and b"LONG" in p and b"ANY NAME" not in p)
+        self.assertNotEqual(d.so.mt_lib_frames(d.l, 1, 0, 512, ctypes.create_string_buffer(512)), 0)
+        self.assertEqual(d.send(b"NEW", bytes(512)), 0)
+        self.assertEqual([e.sector for e in d.read()[0]], [L.DATA, NEW, 0x8C0000, 0x900000, NEW + 0x5000])
+        self.assertEqual(d.rx(22, b"\3\0")[0], 0)
 
     def test_the_end_of_the_device(self):
         d = self.dn2(MemDrive({NEW: dws5(), NEW + 8: dws5()}))

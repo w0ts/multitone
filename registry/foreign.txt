@@ -14,5 +14,9 @@
 # A firmware that joins gets a line in firmwares.txt and formats.txt, and its line here goes.
 #
 # magic | firmware     | +Drive range        | headers            | what
+# From 0.7.1 (elekloader at 4aa00f9, examples/sample-store-dn2/shared.c) every sample of these two and the DWS5 tables have entries
+# in the shared library, and it goes round everyone's: spec/sample-library.md 9. Its tables then lie at 0x888000, right below the
+# library's ceiling (0x2C15000), or in the first free place; their entry is private (format 1 today, 0x50 proposed). The ranges below are where 0.6 and 0.7.0 write without asking.
+#
 DWS4    | Digiwerk 0.6 | 0x7C0000..0x887FFF  | 0x7C0000, 0x7C0030 | its sample library: the catalog twice, then the samples (store.c at 09c6a22: cat_read)
 DWS5    | Digiwerk 0.7 | 0x888000..0x2E19FFF | 0x888000, 0x888008 | its sample library: the superblock twice, the index, the samples to the end of a 48,340,992-sector +Drive (store.c at 09c6a22)

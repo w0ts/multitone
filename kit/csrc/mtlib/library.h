@@ -9,6 +9,7 @@
 #define MTLIB_LIBRARY_H
 
 #include "foreign.h"
+#include "multi.h"
 
 #define MT_LIB_CAP      16384u
 #define MT_LIB_FOLDERS  224u
@@ -44,6 +45,7 @@ struct mt_lib {
     mt_u32 parts;                               /* bit 0 the entries past 2,047, 1 folders 64.., 2 folders 128.. */
     mt_u32 torn;                                /* the same bits, 3 the superblock: a damaged header, written again before anything new */
     mt_u32 samples;
+    mt_u32 tables;                              /* 1 + the entry that is not a sample but Digiwerk's own tables (foreign.h); 0 none */
     mt_u32 taken[MT_LIB_CAP / 32u];
     mt_u8 parent[MT_LIB_FOLDERS], depth[MT_LIB_FOLDERS];
     /* a sample being written */
@@ -53,7 +55,8 @@ struct mt_lib {
 };
 
 struct mt_lib_sample {
-    mt_u32 sector, frames, rate, format, folder, sum, sectors;   /* rate: a float32's bits */
+    mt_u32 sector, frames, rate, format, folder, sum, sectors;   /* rate: a float32's bits. Of format MT_LIB_MULTI, FRAMES are
+                                                    bytes. SUM 0: not known yet; it equals nothing, not even another 0 */
     const mt_u8 *name;
 };
 
@@ -69,7 +72,12 @@ mt_u32 mt_lib_ceil(const struct mt_lib *l);     /* the first sector never writte
 mt_u32 mt_lib_free(struct mt_lib *l, mt_u32 *most);
 /* that many sectors in whole seconds at 48 kHz of FORMAT (0 float mono, 1 int16 mono, 2 int16 stereo) */
 static inline mt_u32 mt_lib_seconds(mt_u32 sectors, mt_u32 format) { return (format == 1u ? 2u * sectors : sectors) / 375u; }
-int mt_lib_sample(const struct mt_lib *l, mt_u32 k, struct mt_lib_sample *s);    /* -> 1: entry K is a sample */
+int mt_lib_sample(const struct mt_lib *l, mt_u32 k, struct mt_lib_sample *s);    /* -> 1: entry K is listed */
+/* before entry K is played or loaded: 1 when it is no single sample (a format not known here, or a multi-sample in one piece:
+ * multi.h reads that), or cannot be read. It is listed; mt_lib_move and mt_lib_rename refuse it, mt_lib_delete does not: of a
+ * format that is neither 0..2 nor MT_LIB_MULTI, the user is told first that nobody here knows what it is. An entry of
+ * MT_LIB_PRIVATE is not even listed */
+int mt_lib_other(struct mt_lib *l, mt_u32 k);
 const mt_u8 *mt_lib_folder(const struct mt_lib *l, mt_u32 f);                    /* its name, or 0 */
 const mt_u8 *mt_lib_sector(struct mt_lib *l, mt_u32 sector);   /* any sector, read as it lies -> 512 bytes until the next call, or 0 */
 int mt_lib_frames(struct mt_lib *l, mt_u32 k, mt_u32 off, mt_u32 bytes, void *buf);   /* whole sectors of sample K */

@@ -238,6 +238,7 @@ void mt_lib_init(struct mt_lib *l, const struct mt_lib_io *io, void *ram, mt_u32
     l->io = io;
     l->ram = (mt_u8 *)ram;
     l->formats = formats & 7u;
+    l->keeps = 1u;                              /* [0]: nothing found yet */
 }
 
 int mt_lib_keep(struct mt_lib *l, mt_u32 lo, mt_u32 hi)
@@ -258,6 +259,7 @@ int mt_lib_read(struct mt_lib *l)
     zero(FOLD(l), MT_LIB_FNAME * MT_LIB_FOLDERS);
     if (!l->io->sectors())
         return l->state = MT_LIB_UNREAD;
+    l->foreign = mt_foreign_find(l->io->read, l->io->sectors(), SEC(l), l->keep[0]);
     if (l->io->read(LIB, 512u, SEC(l)) != 0)
         return l->state = MT_LIB_FAILED;
     if (!head_is(SEC(l), M_LIB, CAP_LO, 0x5AA5C33Cu)) {

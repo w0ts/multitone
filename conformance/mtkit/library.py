@@ -15,7 +15,7 @@ KEY = {MAGIC: 0x5AA5C33C, MAGIC_X: 0xA55AC33C, MAGIC_F: 0x3CC35AA5}
 FRAME_BYTES = {0: 4, 1: 2, 2: 4, 0x4C: 1}
 LAMP = 0x4C
 DEPTH = 6
-DIGIWERK, DIGIWERK_MAGIC = 0x888000, b"DWS5"
+OLD_AT, NEW_AT, NEW_END = 0x7C0000, 0x888000, 0x2E1A000       # Digiwerk's libraries: DWS4 (0.6), DWS5 (0.7)
 LINES = 20
 
 
@@ -99,13 +99,26 @@ def ceiling(device_sectors: int) -> int:
     return (device_sectors - 0x200000) & ~0x7FF
 
 
-def free_run(entries: list[Entry], sectors: int, ceil: int) -> int | None:
-    """the first free run of SECTORS below CEIL"""
+def foreign(d, device_sectors: int) -> tuple[int, int] | None:
+    """the sectors [lo, hi) of a library of a firmware that has not joined (spec/sample-library.md 9; the kit's
+    mtlib/foreign.c), or None. A sector that is not in the image counts as one without a header"""
+    old = any((d.read(OLD_AT + k) or b"")[:4] == b"DWS4" for k in (0, 48))
+    new = [b for b in (d.read(NEW_AT + k) or b"" for k in (0, 8)) if b[:4] == b"DWS5"]
+    for b in new:                                   # one that took a DWS4 over, or is damaged: that range too
+        version, took, check = *struct.unpack(">2I", b[4:12]), struct.unpack(">I", b[508:])[0]
+        old = old or version != 5 or took != 0 or check != zlib.crc32(b[:508])
+    if not old and not new:
+        return None
+    return OLD_AT if old else NEW_AT, min(device_sectors, NEW_END) if new else NEW_AT
+
+
+def free_run(entries: list[Entry], sectors: int, ceil: int, keep: tuple[tuple[int, int], ...] = ()) -> int | None:
+    """the first free run of SECTORS below CEIL, outside every range [lo, hi) of KEEP"""
     at = DATA
-    for e in sorted(entries, key=lambda e: e.sector):
-        if e.sector >= at + sectors:
+    for lo, hi in sorted([(e.sector, e.end) for e in entries] + list(keep)):
+        if lo >= at + sectors:
             break
-        at = max(at, e.end)
+        at = max(at, hi)
     return at if at + sectors <= ceil else None
 
 
@@ -148,10 +161,11 @@ def check_library(d, frames: bool = False) -> list[Result]:
         mb = sum(e.sectors for e in entries) * 512 / 1e6
         out.append(Result(INFO if bad else PASS, "library",
                           f"{len(entries) - lamps:,} samples and {lamps} lamps in {len(folders)} folders, {mb:,.1f} MB"))
-    if (d.read(DIGIWERK) or b"")[:4] == DIGIWERK_MAGIC:
-        hit = [e for e in entries if e.end > DIGIWERK]
+    theirs = foreign(d, NEW_END)
+    if theirs:
+        hit = [e for e in entries if e.end > theirs[0] and e.sector < theirs[1]]
         out.append(Result(FAIL if hit else INFO, "library-digiwerk",
-                          f"a Digiwerk library at {DIGIWERK:#x}, inside this library's range; "
+                          f"a Digiwerk library, sectors {theirs[0]:#x}..{theirs[1] - 1:#x}, inside this library's range; "
                           + (f"{len(hit)} samples of this one reach into it, the first '{hit[0].name}'" if hit
                              else "no sample of this one reaches it")))
     return out

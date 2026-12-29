@@ -46,7 +46,8 @@ def build() -> ctypes.CDLL:
     (d / "host.c").write_text(HOST)
     src = ROOT / "kit/csrc/mtlib"
     subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-shared", "-fPIC", f"-I{src}", "-o", str(d / "l.so"),
-                    str(d / "host.c"), str(src / "library.c"), str(src / "librx.c")], check=True)
+                    str(d / "host.c"), str(src / "library.c"), str(src / "librx.c"), str(src / "foreign.c"),
+                    str(src.parent / "mtdata/stamp.c"), str(src.parent / "mtdata/record.c")], check=True)
     so = ctypes.CDLL(str(d / "l.so"))
     shutil.rmtree(d)
     so.host_new.restype = ctypes.c_void_p
@@ -58,9 +59,10 @@ class Dn2:
     """the C library over the sectors of D; CUT: the +Drive refuses every write after that many"""
     so = None
 
-    def __init__(self, d: MemDrive | None = None, formats: int = 7, keep=()):
+    def __init__(self, d: MemDrive | None = None, formats: int = 7, keep=(), bad=()):
         Dn2.so = Dn2.so or build()
         self.d, self.cut, self.writes, self.log = d or MemDrive({}), None, 0, []
+        self.bad, self.reads = set(bad), []             # sectors whose read fails; every read asked
         self.io = IO(RD(self.rd), RD(self.wr), N(lambda: DEVICE))
         self.l = ctypes.c_void_p(self.so.host_new(ctypes.byref(self.io), formats))
         for lo, hi in keep:
@@ -71,6 +73,9 @@ class Dn2:
         self.so.host_free(self.l)
 
     def rd(self, at, n, p):
+        self.reads.append((at, n // 512))
+        if any(at <= s < at + n // 512 for s in self.bad):
+            return -1
         ctypes.memmove(p, self.d.bytes_at(at, n), n)
         return 0
 

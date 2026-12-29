@@ -3,11 +3,12 @@
  *
  * No stock address and no data of its own: the +Drive comes through struct mt_lib_io, the RAM from the firmware.
  * Everything runs in the caller's task; one task at a time. Nothing is written outside the library's own sectors, at or
- * above its ceiling, or in a range the firmware keeps out (mt_lib.keep). */
+ * above its ceiling, or in a range kept out (mt_lib.keep): the sample library of a firmware that has not joined, which
+ * mt_lib_read looks for itself (foreign.h), and what the firmware adds. Links with foreign.c and mtdata/stamp.c, record.c. */
 #ifndef MTLIB_LIBRARY_H
 #define MTLIB_LIBRARY_H
 
-#include "../mtdata/mtdata.h"
+#include "foreign.h"
 
 #define MT_LIB_CAP      16384u
 #define MT_LIB_FOLDERS  224u
@@ -16,7 +17,7 @@
 #define MT_LIB_FNAME    32u                     /* a folder's record */
 #define MT_LIB_TOP      0xFFu                   /* "no parent" */
 #define MT_LIB_DATA     0x700105u
-#define MT_LIB_KEEPS    4u
+#define MT_LIB_KEEPS    5u                      /* the first is mt_lib_read's own; four for the firmware */
 #define MT_LIB_CHUNK    0x10000u
 
 struct mt_lib_io {                              /* whole sectors; 0: done */
@@ -38,7 +39,8 @@ struct mt_lib {
     int state;
     mt_u32 rev;                                 /* changes with the index or the folders */
     mt_u32 formats;                             /* bit F: this firmware takes samples of format F (7: all three) */
-    mt_u32 keep[MT_LIB_KEEPS][2], keeps;        /* sectors [lo, hi) never written: another firmware's */
+    mt_u32 keep[MT_LIB_KEEPS][2], keeps;        /* sectors [lo, hi) never written: another firmware's; [0] as found */
+    mt_u32 foreign;                             /* whose [0] is: MT_FOREIGN_* bits, 0 none */
     mt_u32 parts;                               /* bit 0 the entries past 2,047, 1 folders 64.., 2 folders 128.. */
     mt_u32 samples;
     mt_u32 taken[MT_LIB_CAP / 32u];
@@ -54,7 +56,8 @@ struct mt_lib_sample {
     const mt_u8 *name;
 };
 
-/* once a boot. IO, RAM (MT_LIB_BYTES) and FORMATS; keep-out ranges are added after it, before the first write */
+/* once a boot. IO, RAM (MT_LIB_BYTES) and FORMATS; a firmware's own keep-out ranges are added after it, before the first
+ * write (a firmware that shares its sectors with the library; another firmware's library needs none: foreign.h) */
 void mt_lib_init(struct mt_lib *l, const struct mt_lib_io *io, void *ram, mt_u32 formats);
 int mt_lib_keep(struct mt_lib *l, mt_u32 lo, mt_u32 hi);
 int mt_lib_read(struct mt_lib *l);              /* the index and the folders (once the device is up) -> the state */

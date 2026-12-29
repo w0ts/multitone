@@ -105,10 +105,10 @@ class Library(unittest.TestCase):
         self.assertIn(FAIL, [r.status for r in L.check_library(bad, True)])
 
     def test_digiwerk_on_the_same_card(self):
-        dw = {L.DIGIWERK: b"DWS5".ljust(512, b"\0")}
+        dw = {L.NEW_AT: b"DWS5".ljust(512, b"\0")}
         clear = L.check_library(image({0: entry(L.DATA, 300)}, extra=dw))
         self.assertEqual([r.status for r in clear], [PASS, INFO])
-        hit = L.check_library(image({0: entry(L.DIGIWERK - 1, 300, name="LONG")}, extra=dw))
+        hit = L.check_library(image({0: entry(L.NEW_AT - 1, 300, name="LONG")}, extra=dw))
         self.assertEqual(hit[-1].status, FAIL)
         self.assertIn("LONG", hit[-1].text)
 
@@ -118,6 +118,7 @@ class Library(unittest.TestCase):
         self.assertEqual(L.free_run(es, 6, 1 << 25), L.DATA + 4)
         self.assertEqual(L.free_run(es, 7, 1 << 25), L.DATA + 11)
         self.assertIsNone(L.free_run(es, 7, L.DATA + 12))
+        self.assertEqual(L.free_run(es, 6, 1 << 25, ((L.DATA + 5, L.DATA + 40),)), L.DATA + 40)
         self.assertEqual(L.ceiling(48_340_992), 0x2C1A000)
 
 

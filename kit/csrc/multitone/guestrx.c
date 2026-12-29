@@ -260,6 +260,13 @@ static int drive_ok(void)
 /* RESTART (10): asked at 132 MHz DMA-timer ticks; our soft reset once 200 ms have passed (the reply sent) */
 #define RX_DTCN0        (*(volatile const u32 *)0xFC07000Cu)  /* DMA timer 0, 132 MHz, free running */
 #define RX_RESTART_WAIT (132000000u / 5u)                     /* 200 ms */
+/* stock's own way to write the working project before a reset it knows of (0x400dbde4, the OS upgrade's call before the flash
+ * is erased): the image into the bank the power-fail interrupt would fill, then the old bank's mark cleared, then that index
+ * -1. It does nothing while the index is -1: no project up yet, or one of another firmware held back (mtdata/boot112.c). A
+ * member that is not stock 1.12's application defines its own */
+#ifndef MT_RX_STORE
+#define MT_RX_STORE() (((void (*)(void))0x400DBDE4u)())
+#endif
 static volatile u32 rx_restart __attribute__((section(".data"))) = 0, rx_restart_at __attribute__((section(".data"))) = 0;
 
 #ifdef MT_RX_STAGE1
@@ -1219,7 +1226,9 @@ int mt_rx(const u8 *msg, u32 len, u32 source)
 /* RESTART's second half, from the UI loop every pass (Wishes: page.c; stage 1: mt1_poll): 200 ms after the request,
  * our soft reset as stage 1's reset_with: the panel link quiet (guest.h: returns with interrupts masked), the kernel's
  * mark and the bootstrap's reboot marker word cleared, RCR SOFTRST. The same reset stage 1 makes before every chain,
- * so the DN2 boots as at power-on (the card keeps its power). An install opened since the request cancels it (a
+ * so the DN2 boots as at power-on (the card keeps its power). First the working project is written, as at power-off: that is
+ * the power-fail interrupt's work, which a reset never raises, so until stage 1 1.3.0 and Wishes 2.2.0 every edit since the
+ * last power-on was lost here (~13 MB, in this task). An install opened since the request cancels it (a
  * request is taken only with none open; the host asks again). A pass that finds the receiver at work (rx_busy: a 7D 03
  * request in the MIDI task, an INFO inside its +Drive read) or held (an erase, a FORGET) keeps it, and a later pass
  * resets (Wishes 2.0.1, stage 1 1.2.2: such a pass dropped it, silently, and the installer asked for the DN2 off and
@@ -1235,6 +1244,7 @@ void mt_rx_poll(void)
         rx_restart = rx_on - 1u;                               /* opened since: 0, cancelled; else kept (nonzero) */
         return;
     }
+    MT_RX_STORE();
     mt1_panel_quiet();
     __asm__ volatile("move.w #0x2700,%%sr" ::: "memory");
     *(volatile u32 *)(MT_MARK + MT1_UC) = 0;              /* the mark's magic (uncached alias), never a stale chain */

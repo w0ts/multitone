@@ -208,6 +208,38 @@ class C(unittest.TestCase):
         self.assertEqual(d.send(b"FITS", bytes(1024)), 0)
         self.assertEqual(d.read()[0][2].sector, top - 2)
 
+    def test_free_sectors(self):
+        """107 FREE and mt_lib_free: what no sample takes and nothing keeps out, and the longest run, which then fits exactly"""
+        top, rng = L.ceiling(DEVICE), random.Random(9)
+
+        def free(d):
+            st, r = d.rx(107)
+            self.assertEqual((st, len(r)), (0, 8))
+            return struct.unpack("<2I", r)
+
+        self.assertEqual(free(self.dn2()), (top - L.DATA, top - L.DATA))
+        for _ in range(12):
+            taken, at = {}, L.DATA
+            for k in range(rng.randrange(1, 200)):
+                at += rng.choice((0, 0, 1, 7, 9000))
+                n = rng.choice((1, 3, 400, 60000))
+                taken[k] = entry(at, n * 128, 0, body=b"-")
+                at += n
+            keep = [(L.DATA + 5000, L.DATA + 9000), (top - 100, top + 50)][:rng.randrange(3)]
+            d = self.dn2(image(taken), keep=keep)
+            runs, gaps, at = sorted([(e.sector, e.end) for e in d.read()[0]] + keep), [], L.DATA
+            for lo, hi in runs + [(top, top)]:
+                gaps.append(max(0, min(lo, top) - at))
+                at = max(at, hi)
+            self.assertEqual(free(d), (sum(gaps), max(gaps)))
+            self.assertEqual((L.free_run(d.read()[0], max(gaps), top, tuple(keep)) is None,
+                              L.free_run(d.read()[0], max(gaps) + 1, top, tuple(keep))), (False, None))
+        self.assertEqual(d.writes, 0)
+
+    def test_free_of_a_library_that_cannot_be_read(self):
+        d = self.dn2(image({}), bad=(0x700001,))
+        self.assertEqual(d.rx(107), (3, bytes(8)))
+
     def test_formats_a_firmware_cannot_play(self):
         self.assertEqual(self.dn2(formats=2).send(b"ST", bytes(8), 2), 1)
 

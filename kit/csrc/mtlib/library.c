@@ -364,10 +364,10 @@ static void sift(mt_u32 *r, mt_u32 at, mt_u32 n)            /* a heap of (first,
 
 static mt_u32 end_of(mt_u32 at, mt_u32 n) { return n > 0xFFFFFFFFu - at ? 0xFFFFFFFFu : at + n; }
 
-/* the first free run of SECS sectors, or 0 */
-static mt_u32 find_room(struct mt_lib *l, mt_u32 secs)
+/* what is taken or kept out, sorted by its first sector, in RUNS -> how many */
+static mt_u32 runs(struct mt_lib *l)
 {
-    mt_u32 *r = RUNS(l), n = 0, at = MT_LIB_DATA, top = mt_lib_ceil(l);
+    mt_u32 *r = RUNS(l), n = 0;
     for (mt_u32 k = 0; k < MT_LIB_CAP; k++)
         if (is_taken(l, k)) {
             r[2u * n] = rd32(ENT(l, k));
@@ -388,6 +388,14 @@ static mt_u32 find_room(struct mt_lib *l, mt_u32 secs)
         r[2u * k - 1u] = b;
         sift(r, 0u, k - 1u);
     }
+    return n;
+}
+
+/* the first free run of SECS sectors, or 0 */
+static mt_u32 find_room(struct mt_lib *l, mt_u32 secs)
+{
+    const mt_u32 *r = RUNS(l);
+    mt_u32 n = runs(l), at = MT_LIB_DATA, top = mt_lib_ceil(l);
     for (mt_u32 k = 0; k < n; k++) {
         if (r[2u * k] > at && r[2u * k] - at >= secs)
             break;
@@ -395,6 +403,28 @@ static mt_u32 find_room(struct mt_lib *l, mt_u32 secs)
             at = r[2u * k + 1u];
     }
     return at < top && secs <= top - at ? at : 0u;
+}
+
+mt_u32 mt_lib_free(struct mt_lib *l, mt_u32 *most)
+{
+    const mt_u32 *r = RUNS(l);
+    mt_u32 at = MT_LIB_DATA, top = mt_lib_ceil(l), sum = 0, best = 0;
+    mt_u32 n = l->state == MT_LIB_READY || l->state == MT_LIB_NONE ? runs(l) : 0u;
+    if (!n)                                     /* (read: at least its own kept range) */
+        at = top;
+    for (mt_u32 k = 0; k <= n && at < top; k++) {
+        mt_u32 a = k < n && r[2u * k] < top ? r[2u * k] : top;
+        if (a > at) {
+            sum += a - at;
+            if (a - at > best)
+                best = a - at;
+        }
+        if (k < n && r[2u * k + 1u] > at)
+            at = r[2u * k + 1u];
+    }
+    if (most)
+        *most = best;
+    return sum;
 }
 
 /* -- a new sample -------------------------------------------------------------------------------------------------------- */

@@ -63,6 +63,11 @@ int mt_lib_keep(struct mt_lib *l, mt_u32 lo, mt_u32 hi);
 int mt_lib_read(struct mt_lib *l);              /* the index and the folders (once the device is up) -> the state */
 
 mt_u32 mt_lib_ceil(const struct mt_lib *l);     /* the first sector never written */
+/* the sectors a new sample may take, what is kept out not counted, and in *MOST (0: not asked) the longest run of them: the
+ * largest sample that fits. 0 when the library was not read. It sorts the index: ask once a change, not every pass */
+mt_u32 mt_lib_free(struct mt_lib *l, mt_u32 *most);
+/* that many sectors in whole seconds at 48 kHz of FORMAT (0 float mono, 1 int16 mono, 2 int16 stereo) */
+static inline mt_u32 mt_lib_seconds(mt_u32 sectors, mt_u32 format) { return (format == 1u ? 2u * sectors : sectors) / 375u; }
 int mt_lib_sample(const struct mt_lib *l, mt_u32 k, struct mt_lib_sample *s);    /* -> 1: entry K is a sample */
 const mt_u8 *mt_lib_folder(const struct mt_lib *l, mt_u32 f);                    /* its name, or 0 */
 const mt_u8 *mt_lib_sector(struct mt_lib *l, mt_u32 sector);   /* any sector, read as it lies -> 512 bytes until the next call, or 0 */

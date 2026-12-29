@@ -234,6 +234,12 @@ mt_u32 mt_lib_rx(struct mt_lib *l, const mt_u8 *rq, mt_u32 n, mt_u8 *rp, mt_u32 
         else
             e = i < 2u || !mt_lib_folder(l, i) ? MT_LIB_BAD : mt_lib_folder_set(l, i, l->parent[i], rq + 6, n - 6u);
         break;
+    case 107:                                   /* FREE -> u32 sectors, u32 the longest run of them */
+        if (l->state != MT_LIB_READY && l->state != MT_LIB_NONE)
+            e = MT_LIB_DRIVE;
+        i = mt_lib_free(l, &k);
+        r = p32(rp, p32(rp, r, i), k);
+        break;
     default:
         e = 2;
     }

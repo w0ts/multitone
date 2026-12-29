@@ -145,6 +145,10 @@ u16 entry number, `f` a u8 folder; parent 0xFF is the top. The web manager's Sam
 | 82 | FOLDERS' names' ends | f | four times 7 letters |
 | 102 | PAGE | u8 0 samples or 1 folders, u16 from | u8 what, u16 next (0xFFFF none), u16 samples, then as many as fit: k, u32 frames, f, u8 format, u8 length, name; or f, parent, u8 length, name |
 | 103 | RENAME | u8 0 a sample or 1 a folder, u16 which, name | |
+| 107 | FREE | | u32 free sectors, u32 the longest run of them (the largest sample that fits); what is kept out is not free |
+
+375 sectors are a second of int16 stereo or float mono at 48 kHz, two seconds of int16 mono. Wishes 2.2.0 does not answer 107
+(status 2): a host then adds up the free runs from READ's index itself.
 
 Which projects use a sample (104 USED IN): `kit/csrc/mtdata/usedin.h`, `mt_usedin_rx`. Multi-samples and beats (105, 106):
 `spec/multi-samples.md` 7. Raw blocks instead of WRITE: `spec/fast-transfer.md`.

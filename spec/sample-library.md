@@ -4,6 +4,8 @@ Status: **a description of the format as it is** (2026-12-29), so that a firmwar
 without breaking the others. The format is upstream's (De-Pattern, dn2mk2); Wishes added the parts marked W. Its owner
 alone changes its layout (`spec/data-rule.md` 1.2). Section 7 lists what is only proposed.
 
+A firmware that joins it can take the kit's code: `kit/csrc/mtlib/` (AGPL or MIT, at your choice).
+
 Read from dn2-wishes' `csrc/sampler/lib.c`; checked by `conformance/check.py --drive` (`mtkit/library.py`).
 
 One library for every firmware on the unit: a sample is sent once, every member can load it. A project does not hold
@@ -116,3 +118,32 @@ Proposals, none decided; each needs the format's owner (De-Pattern) and the firm
 3. **A library of another firmware on the same card.** Digiwerk 0.7 keeps its own (`DWS5` at sector 0x888000, its data up to
    the card's end; samples of 0.6 at 0x7C0000..0x887FFF), inside this library's range. Neither looks for the other yet: past
    the first sector of theirs, new samples overwrite each other. `check.py --drive` reports it.
+
+## 8. The commands a host manages it with
+
+Bodies `u16 seq, u8 cmd, args` on a member's sample link (Wishes: `F0 00 20 3C 7D 01`; framing: `docs/protocol-7d03.md` 1),
+**little-endian**. Answers: status 0 done, 1 refused, 2 no room or no such command, 3 the +Drive refused, 4 busy. `k` is a
+u16 entry number, `f` a u8 folder; parent 0xFF is the top. The web manager's Samples tab uses these.
+
+| cmd | | args | answer |
+|---|---|---|---|
+| 15 | ENTRY | k | k, its 64 bytes |
+| 16 | INFO | | u32 each: state (1 none, 2 ready), 16,384, samples, CEIL, 0x700105, 224 |
+| 17 | FOLDER | a path `A/B/C`, made where new | f |
+| 18 | BEGIN | u32 frames, u8 format, f, u32 rate, name | u32 entry, u32 first sector |
+| 19 | WRITE | u32 at, bytes, in order | u32 where the next one goes |
+| 20 | END | u32 Adler-32 of all the frames | u32 entry |
+| 21 | LIST | k | u32 samples; four times k, u32 frames, f (0xFF none), 24 letters; four formats |
+| 22 | DELETE | k | |
+| 23 | FOLDERS | f | four names' first 24 letters |
+| 26 | DROP FOLDER | f, empty and not 0 or 1 | |
+| 30 | FOLDER IN | parent, name | f, u8: 1 made, 2 the parent is at the sixth level (f is the parent) |
+| 31 | TREE | f | u8 6, 64 parents |
+| 77 | MOVE | k, f | |
+| 78 | MOVE FOLDER | f, parent | |
+| 81 | LIST's names' ends | k | u32 samples; four times k, 12 letters |
+| 82 | FOLDERS' names' ends | f | four times 7 letters |
+| 102 | PAGE | u8 0 samples or 1 folders, u16 from | u8 what, u16 next (0xFFFF none), u16 samples, then as many as fit: k, u32 frames, f, u8 format, u8 length, name; or f, parent, u8 length, name |
+| 103 | RENAME | u8 0 a sample or 1 a folder, u16 which, name | |
+
+Raw blocks instead of WRITE: `spec/fast-transfer.md`.

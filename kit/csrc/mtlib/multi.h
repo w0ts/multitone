@@ -1,68 +1,35 @@
-/* Multi-samples (MTMS) and a sample's musical data (MTSX) on the +Drive: spec/multi-samples.md. A PROPOSAL: no unit has them yet.
+/* A multi-sample in one piece: a map of zones (which keys and velocities play which sound) in front, its 16-bit mono sounds
+ * behind it. The format is Digiwerk's, by its author (dn2-cfw, notes MSM1 and SMP16); spec/multi-samples.md describes it. This
+ * file reads one: code of its own, written from that description. No stock address, no data of its own, no float computed.
  *
- * No stock address, no data of its own: the +Drive comes through struct mt_lib_io (library.h). One task. */
+ *     u8 *t;  the first MT_MULTI_TABLE bytes of the entry (or all of it when it is shorter)
+ *     n = mt_multi_check(t, have, 2 * frames of the entry);        0: not one, or one that makes no sense: do not play it
+ *     z = mt_multi_pick(t, key, velocity, turn, random);
+ *     mt_multi_zone(t, z, &zone);                                  every offset in it lies inside the piece */
 #ifndef MTLIB_MULTI_H
 #define MTLIB_MULTI_H
-#include "library.h"
+#include "../mtdata/mtdata.h"
 
-#define MT_MS_AT      0x4DA141u
-#define MT_MS_PLACES  384u
-#define MT_MS_ZONES   640u
-#define MT_MS_HEAD    128u
-#define MT_MS_ZONE    48u
-#define MT_MS_BYTES   0x8000u                   /* the most one takes: a buffer for mt_ms_load / _store, on a page */
-#define MT_SX_AT      0x4DB942u
-#define MT_SX_SECTORS 1024u
+#define MT_MULTI_MAGIC  0x314D5744u             /* 'DWM1', its first letter in the low byte */
+#define MT_MULTI_ZONES  512u
+#define MT_MULTI_TABLE  (64u + 32u * MT_MULTI_ZONES)        /* 33 sectors hold it */
+#define MT_MULTI_TRIES  64u                     /* the zones looked at for one note, from the first that holds its key */
 
-struct mt_ms {                                  /* what lies in the places */
-    const struct mt_lib_io *io;
-    int state;                                  /* MT_LIB_UNREAD, _READY, _FAILED */
-    mt_u32 at;                                  /* the next place mt_ms_step looks at */
-    mt_u32 id[MT_MS_PLACES], gen[MT_MS_PLACES]; /* of the place one starts in; id 0: none starts here */
-    mt_u8 n[MT_MS_PLACES];                      /* its places */
+struct mt_multi_zone {
+    mt_u8 key_lo, key_hi, vel_lo, vel_hi;       /* 0..127, both included */
+    mt_u8 loops;                                /* 1: from its last frame but one back to LOOP; the last is a copy of LOOP's */
+    mt_u8 turn, turns;                          /* round robin: its number from 1, of how many (0 or 1: always) */
+    mt_u8 rnd_lo, rnd_hi;                       /* it plays while rnd_lo <= random < rnd_hi (both 0: always); random 0..254 */
+    mt_u32 at, frames;                          /* its first byte in the piece, its frames of 2 bytes (2 or more) */
+    mt_u32 loop;                                /* a frame, frames - 2 at most */
+    mt_u32 rate, level, track;                  /* float32 bits: frames a 48 kHz frame at key 60; the gain; semitones a key */
 };
 
-struct mt_ms_zone {
-    mt_u32 hash, size;
-    mt_u8 key_lo, key_hi, vel_lo, vel_hi;
-    mt_u32 loops, root;
-    mt_u32 tune, follow, level;                 /* float32 bits */
-    mt_u32 start, end, loop;
-    mt_u8 turn, turns, rnd_lo, rnd_hi;
-};
-
-struct mt_sx {
-    mt_u32 beats, root, loops, loop, end;       /* root 0xFF: not known */
-};
-
-/* the places looked at, N at a time from the first (a firmware's MIDI task must not wait for all 384) -> the state: _UNREAD
- * until the last. SEC: 512 bytes. mt_ms_scan: all at once, from the start; once a boot, and after another writer */
-int mt_ms_step(struct mt_ms *m, const struct mt_lib_io *io, void *sec, mt_u32 n);
-int mt_ms_scan(struct mt_ms *m, const struct mt_lib_io *io, void *sec);
-/* BUF (MT_MS_BYTES) filled -> 0, MT_LIB_BAD (no such one, or it does not check) or MT_LIB_DRIVE */
-int mt_ms_load(struct mt_ms *m, mt_u32 id, void *buf);
-/* a new one's head in BUF, its zones then put 0, 1, ... with mt_ms_put */
-void mt_ms_new(void *buf, mt_u32 id, const char *name, mt_u32 folder);
-int mt_ms_put(void *buf, const struct mt_ms_zone *z);                       /* one more zone -> 0 or MT_LIB_BAD */
-mt_u32 mt_ms_zones(const void *buf);
-void mt_ms_get(const void *buf, mt_u32 i, struct mt_ms_zone *z);
-/* BUF written as its id's new version -> 0, MT_LIB_BAD, _ROOM, _DRIVE. BUF's head is brought up to date */
-int mt_ms_store(struct mt_ms *m, void *buf, void *sec);
-int mt_ms_drop(struct mt_ms *m, mt_u32 id, void *sec);
-
-void mt_ms_parse(const mt_u8 *raw, struct mt_ms_zone *z);                   /* a zone's 48 bytes */
-
-int mt_sx_get(const struct mt_lib_io *io, mt_u32 hash, mt_u32 size, struct mt_sx *x, void *sec);      /* 0, _BAD: none, _DRIVE */
-int mt_sx_put(const struct mt_lib_io *io, mt_u32 hash, mt_u32 size, const struct mt_sx *x, void *sec); /* X 0: taken out */
-
-/* A host's commands 105 MULTI and 106 SAMPLE DATA (multirx.c; spec/multi-samples.md 7). RAM of the firmware's own, zero at start */
-struct mt_ms_rx {
-    mt_u8 buf[MT_MS_BYTES], sec[512];           /* on a page: the +Drive's DMA */
-    struct mt_ms m;
-    int put;                                    /* 1: BUF is a multi-sample being sent */
-};
-/* RQ (N bytes: u16 seq, u8 cmd, args), the answer from RP + R, at most ROOM bytes of RP -> its new length; *ST 0 done, 1 refused,
- * 2 no such command, 3 the +Drive refused, 4 not ready yet: ask again, 5 no room. MAY_WRITE 0: what writes answers 4 */
-mt_u32 mt_ms_answer(struct mt_ms_rx *x, const struct mt_lib_io *io, int may_write, const mt_u8 *rq, mt_u32 n, mt_u8 *rp, mt_u32 r,
-                    mt_u32 room, mt_u8 *st);
+/* TABLE's HAVE bytes of a piece of BYTES -> its zones, 1..512, or 0 */
+mt_u32 mt_multi_check(const mt_u8 *table, mt_u32 have, mt_u32 bytes);
+/* the rest: only with a table that passed */
+void mt_multi_zone(const mt_u8 *table, mt_u32 i, struct mt_multi_zone *z);
+/* the zone KEY and VELOCITY (0..127) play, or -1. TURN counts this key's notes (*ROUND, when not 0: 1 if a zone looked at takes
+ * turns, so count on); RANDOM 0..254. None whose turn or chance it is: the first that holds both */
+int mt_multi_pick(const mt_u8 *table, mt_u32 key, mt_u32 velocity, mt_u32 turn, mt_u32 random, int *round);
 #endif

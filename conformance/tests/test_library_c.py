@@ -303,5 +303,18 @@ class C(unittest.TestCase):
         self.assertNotIn(INFO, [r.status for r in L.check_library(d.d)])
 
 
+class ReadBack(unittest.TestCase):
+    def test_a_host_reads_what_lies_there_and_nothing_below(self):
+        u = Dn2()
+        u.d.s[0x600000] = bytes(range(256)) * 2
+        u.d.s[0x600001] = b"\x55" * 512
+        ask = lambda sector, q: u.rx(11, struct.pack("<IB", sector, q))    # noqa: E731
+        head = lambda sector, q: struct.pack("<IB", sector, q)             # noqa: E731
+        self.assertEqual(ask(0x600000, 1), (0, head(0x600000, 1) + bytes(range(128, 256))))
+        self.assertEqual(ask(0x600000, 0x82), (0, head(0x600000, 0x82) + bytes(range(256)) * 2 + b"\x55" * 512))
+        for sector, q in ((0x5FFFFF, 0), (0x600000, 4), (0x600000, 0x80), (0x600000, 0x84), (0xFFFFFFFF, 0x83)):
+            self.assertEqual(ask(sector, q), (1, head(sector, q)))
+
+
 if __name__ == "__main__":
     unittest.main()

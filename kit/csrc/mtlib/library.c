@@ -658,3 +658,5 @@ int mt_lib_folder_drop(struct mt_lib *l, mt_u32 f)
     tree(l);
     return e;
 }
+
+const mt_u8 *mt_lib_sector(struct mt_lib *l, mt_u32 sector) { return l->io->read(sector, 512u, SEC(l)) == 0 ? SEC(l) : 0; }

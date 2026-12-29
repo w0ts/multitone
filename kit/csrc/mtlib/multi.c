@@ -37,23 +37,33 @@ static int head_ok(mt_u8 *b, mt_u32 p)
         && rd16(b + 14) == places_of(zones) && p + places_of(zones) <= MT_MS_PLACES && !b[63] && rd32(b + 20) == head_crc(b);
 }
 
-int mt_ms_scan(struct mt_ms *m, const struct mt_lib_io *io, void *sec)
+int mt_ms_step(struct mt_ms *m, const struct mt_lib_io *io, void *sec, mt_u32 n)
 {
     mt_u8 *s = sec;
+    if (m->state != MT_LIB_UNREAD)
+        return m->state;
     m->io = io;
-    m->state = MT_LIB_FAILED;
-    for (mt_u32 p = 0; p < MT_MS_PLACES; p++) {
+    for (; n && m->at < MT_MS_PLACES; n--) {
+        mt_u32 p = m->at;
         m->id[p] = m->gen[p] = 0;
         m->n[p] = 0;
         if (io->read(place_sector(p), 512u, s) != 0)
-            return m->state;
+            return m->state = MT_LIB_FAILED;
         if (head_ok(s, p)) {
             m->id[p] = rd32(s + 8);
             m->gen[p] = rd32(s + 16);
             m->n[p] = (mt_u8)rd16(s + 14);
         }
+        m->at = p + 1u;
     }
-    return m->state = MT_LIB_READY;
+    return m->at < MT_MS_PLACES ? m->state : (m->state = MT_LIB_READY);
+}
+
+int mt_ms_scan(struct mt_ms *m, const struct mt_lib_io *io, void *sec)
+{
+    m->state = MT_LIB_UNREAD;
+    m->at = 0;
+    return mt_ms_step(m, io, sec, MT_MS_PLACES);
 }
 
 /* the place ID's newest version starts in, older than the generation BELOW (0: any) -> -1: none */
@@ -130,9 +140,10 @@ int mt_ms_put(void *buf, const struct mt_ms_zone *z)
     return 0;
 }
 
-void mt_ms_get(const void *buf, mt_u32 i, struct mt_ms_zone *z)
+void mt_ms_get(const void *buf, mt_u32 i, struct mt_ms_zone *z) { mt_ms_parse((const mt_u8 *)buf + bytes_of(i), z); }
+
+void mt_ms_parse(const mt_u8 *r, struct mt_ms_zone *z)
 {
-    const mt_u8 *r = (const mt_u8 *)buf + bytes_of(i);
     z->hash = rd32(r);
     z->size = rd32(r + 4);
     z->key_lo = r[8]; z->key_hi = r[9]; z->vel_lo = r[10]; z->vel_hi = r[11];

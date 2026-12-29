@@ -126,6 +126,7 @@ u16 entry number, `f` a u8 folder; parent 0xFF is the top. The web manager's Sam
 
 | cmd | | args | answer |
 |---|---|---|---|
+| 11 | READ | u32 sector (0x600000 or later), u8 0..3 its quarter, or 0x81..0x83 so many whole sectors | u32 sector, u8, the 128 bytes or the sectors. For a backup |
 | 15 | ENTRY | k | k, its 64 bytes |
 | 16 | INFO | | u32 each: state (1 none, 2 ready), 16,384, samples, CEIL, 0x700105, 224 |
 | 17 | FOLDER | a path `A/B/C`, made where new | f |
@@ -145,4 +146,5 @@ u16 entry number, `f` a u8 folder; parent 0xFF is the top. The web manager's Sam
 | 102 | PAGE | u8 0 samples or 1 folders, u16 from | u8 what, u16 next (0xFFFF none), u16 samples, then as many as fit: k, u32 frames, f, u8 format, u8 length, name; or f, parent, u8 length, name |
 | 103 | RENAME | u8 0 a sample or 1 a folder, u16 which, name | |
 
-Raw blocks instead of WRITE: `spec/fast-transfer.md`.
+Which projects use a sample (104 USED IN): `kit/csrc/mtdata/usedin.h`, `mt_usedin_rx`. Multi-samples and beats (105, 106):
+`spec/multi-samples.md` 7. Raw blocks instead of WRITE: `spec/fast-transfer.md`.

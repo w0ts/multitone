@@ -62,6 +62,7 @@ int mt_lib_read(struct mt_lib *l);              /* the index and the folders (on
 mt_u32 mt_lib_ceil(const struct mt_lib *l);     /* the first sector never written */
 int mt_lib_sample(const struct mt_lib *l, mt_u32 k, struct mt_lib_sample *s);    /* -> 1: entry K is a sample */
 const mt_u8 *mt_lib_folder(const struct mt_lib *l, mt_u32 f);                    /* its name, or 0 */
+const mt_u8 *mt_lib_sector(struct mt_lib *l, mt_u32 sector);   /* any sector, read as it lies -> 512 bytes until the next call, or 0 */
 int mt_lib_frames(struct mt_lib *l, mt_u32 k, mt_u32 off, mt_u32 bytes, void *buf);   /* whole sectors of sample K */
 
 /* a new sample: BEGIN finds its entry and its room, PUT takes its bytes in order, END writes the entry, last. SUM: the host's

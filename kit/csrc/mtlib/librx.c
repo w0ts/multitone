@@ -85,6 +85,28 @@ static mt_u32 page(const struct mt_lib *l, mt_u32 op, mt_u32 from, mt_u8 *rp, mt
     return r;
 }
 
+/* 11 READ: what a host backs up, as it lies on the +Drive; from the samples' part of it on, never a project's or a setting's */
+#define READ_FROM 0x600000u
+static int read_back(struct mt_lib *l, const mt_u8 *rq, mt_u32 n, mt_u8 *rp, mt_u32 *at, mt_u32 room)
+{
+    mt_u32 sector = n >= 8u ? g32(rq + 3) : 0u, q = n >= 8u ? rq[7] : 0xFFu, r = *at;
+    mt_u32 many = q > 0x80u && q <= 0x83u ? q - 0x80u : 0u, count = many ? many : 1u, end = l->io->sectors();
+    r = p32(rp, r, sector);
+    rp[r++] = (mt_u8)q;
+    *at = r;
+    if ((q > 3u && !many) || sector < READ_FROM || sector >= end || count > end - sector || r + 512u * many > room)
+        return MT_LIB_BAD;
+    for (mt_u32 s = 0; s < count; s++) {
+        const mt_u8 *b = mt_lib_sector(l, sector + s);
+        if (!b)
+            return MT_LIB_DRIVE;
+        for (mt_u32 k = 0; k < (many ? 512u : 128u); k++)
+            rp[r++] = b[many ? k : 128u * q + k];
+    }
+    *at = r;
+    return 0;
+}
+
 mt_u32 mt_lib_rx(struct mt_lib *l, const mt_u8 *rq, mt_u32 n, mt_u8 *rp, mt_u32 r, mt_u32 room, mt_u8 *st)
 {
     mt_u32 cmd = n >= 3u ? rq[2] : 0u, k = n >= 5u ? g16(rq + 3) : 0xFFFFu, f = n >= 4u ? rq[3] : 0xFFu, i;
@@ -98,6 +120,9 @@ mt_u32 mt_lib_rx(struct mt_lib *l, const mt_u8 *rq, mt_u32 n, mt_u8 *rp, mt_u32 
     if (l->state == MT_LIB_UNREAD)
         mt_lib_read(l);
     switch (cmd) {
+    case 11:                                    /* READ u32 sector, u8 0..3 its quarter | 0x81..0x83 so many whole sectors */
+        e = read_back(l, rq, n, rp, &r, room);
+        break;
     case 15:                                    /* ENTRY k -> k, its 64 bytes */
         r = p16(rp, r, k);
         if (!mt_lib_sample(l, k, &s)) {

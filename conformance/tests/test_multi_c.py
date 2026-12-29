@@ -22,7 +22,7 @@ class IO(ctypes.Structure):
 
 
 class Ms(ctypes.Structure):
-    _fields_ = [("io", P), ("state", I), ("id", U32 * PLACES), ("gen", U32 * PLACES), ("n", U8 * PLACES)]
+    _fields_ = [("io", P), ("state", I), ("at", U32), ("id", U32 * PLACES), ("gen", U32 * PLACES), ("n", U8 * PLACES)]
 
 
 class Zone(ctypes.Structure):
@@ -33,6 +33,10 @@ class Zone(ctypes.Structure):
 
 class Sx(ctypes.Structure):
     _fields_ = [(n, U32) for n in ("beats", "root", "loops", "loop", "end")]
+
+
+class Rx(ctypes.Structure):
+    _fields_ = [("buf", U8 * 0x8000), ("sec", U8 * 512), ("m", Ms), ("put", I)]
 
 
 def bits(x: float) -> int:
@@ -51,11 +55,12 @@ def build() -> ctypes.CDLL:
         raise RuntimeError("test_multi_c needs a host C compiler (cc)")
     d = pathlib.Path(tempfile.mkdtemp(prefix="mtmulti-"))
     subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-shared", "-fPIC", "-o", str(d / "m.so"),
-                    str(ROOT / "kit/csrc/mtlib/multi.c"), str(ROOT / "kit/csrc/mtdata/stamp.c"),
+                    str(ROOT / "kit/csrc/mtlib/multi.c"), str(ROOT / "kit/csrc/mtlib/multirx.c"), str(ROOT / "kit/csrc/mtdata/stamp.c"),
                     str(ROOT / "kit/csrc/mtdata/record.c")], check=True)
     so = ctypes.CDLL(str(d / "m.so"))
     shutil.rmtree(d)
     so.mt_ms_zones.restype = U32
+    so.mt_ms_answer.restype = U32
     return so
 
 
@@ -225,6 +230,123 @@ class Multi(unittest.TestCase):
         self.assertEqual((put(2, Sx(1, 60)), put(1, Sx(70000, 60)), put(1, Sx(1, 60, 1, 9, 9))), (BAD, BAD, BAD))
         self.assertTrue(all(SX <= k < SX + 1024 for k in disk))
         self.assertLessEqual(SX + 1024, 0x4DC000)
+
+
+class Commands(unittest.TestCase):
+    """What a host sends (multirx.c, spec/multi-samples.md 7)"""
+
+    def setUp(self):
+        self.disk: dict[int, bytes] = {}
+        self.u, self.x = Unit(self.disk), Rx()
+
+    def ask(self, cmd: int, body: bytes, room: int = 1992, write: int = 1) -> tuple[int, bytes]:
+        rq = b"\1\2" + bytes([cmd]) + body
+        rp, st = ctypes.create_string_buffer(b"\xEE" * (room + 16), room + 16), U8(0)
+        n = self.u.so.mt_ms_answer(ctypes.byref(self.x), ctypes.byref(self.u.io), write, rq, len(rq), rp, 4, room, ctypes.byref(st))
+        self.assertLessEqual(n, room)
+        self.assertEqual(rp.raw[n:], b"\xEE" * (room + 16 - n))
+        return st.value, rp.raw[4:n]
+
+    def ready(self):
+        for _ in range(13):
+            r = self.ask(105, b"\0\0\0")
+            if r[0] != 4:
+                return r
+        self.fail("never ready")
+
+    @staticmethod
+    def raw(zones: int) -> list[bytes]:
+        u = Unit({})
+        u.store(1, zones)
+        return [u.buf.raw[128 + 48 * i:176 + 48 * i] for i in range(zones)]
+
+    def send(self, id_: int, zones: list[bytes], name: bytes = b"PIANO", folder: int = 7) -> int:
+        self.assertEqual(self.ask(105, struct.pack("<BIH", 2, id_, folder) + name)[0], 0)
+        for i in range(0, len(zones), 10):
+            some = zones[i:i + 10]
+            st, a = self.ask(105, struct.pack("<BH", 3, i) + b"".join(some))
+            self.assertEqual((st, a), (0, b"\3" + struct.pack("<H", i + len(some))))
+        return self.ask(105, b"\4")[0]
+
+    def fetch(self, id_: int) -> tuple[bytes, list[bytes]]:
+        got: list[bytes] = []
+        while True:
+            st, a = self.ask(105, struct.pack("<BIH", 1, id_, len(got)))
+            self.assertEqual(st, 0)
+            n, folder, ln = struct.unpack_from("<HHB", a, 1)
+            z = a[6 + ln:]
+            self.assertEqual(len(z) % 48, 0)
+            got += [z[k:k + 48] for k in range(0, len(z), 48)]
+            if len(got) >= n:
+                return a[6:6 + ln], got
+
+    def listed(self) -> dict[int, tuple[int, int, bytes]]:
+        out, at = {}, 0
+        while at != 0xFFFF:
+            st, a = self.ask(105, struct.pack("<BH", 0, at))
+            self.assertEqual(st, 0)
+            at, k = struct.unpack_from("<H", a, 1)[0], 3
+            while k < len(a):
+                id_, gen, zones, _folder, ln = struct.unpack_from("<IIHHB", a, k)
+                self.assertNotIn(id_, out)
+                out[id_] = (gen, zones, a[k + 13:k + 13 + ln])
+                k += 13 + ln
+        return out
+
+    def test_there_and_back(self):
+        self.assertEqual(self.ready(), (0, b"\0\xff\xff"))
+        z = self.raw(300)
+        self.assertEqual(self.send(9, z), 0)
+        self.assertEqual(self.fetch(9), (b"PIANO", z))
+        self.assertEqual(self.send(9, z[:5], b"N" * 50), 0)
+        self.assertEqual(self.fetch(9), (b"N" * 35, z[:5]))
+        self.assertEqual(self.listed(), {9: (2, 5, b"N" * 35)})
+        self.x = Rx()                                       # after a power-on
+        self.ready()
+        self.assertEqual(self.fetch(9), (b"N" * 35, z[:5]))
+        self.assertEqual((self.ask(105, struct.pack("<BI", 5, 9))[0], self.listed()), (0, {}))
+        self.assertEqual(self.ask(105, struct.pack("<BIH", 1, 9, 0))[0], 1)
+
+    def test_a_long_list_comes_in_pages_and_a_full_table_says_so(self):
+        self.ready()
+        z = self.raw(1)
+        for i in range(384):
+            self.assertEqual(self.send(i + 1, z, b"S%034d" % i), 0)
+        self.assertEqual(self.send(999, z), 5)
+        self.assertEqual(self.listed(), {i + 1: (1, 1, b"S%034d" % i) for i in range(384)})
+
+    def test_what_is_out_of_order_is_refused(self):
+        self.assertEqual(self.ask(105, struct.pack("<BIH", 2, 5, 0) + b"X")[0], 4)     # the places are not read yet
+        self.ready()
+        z = self.raw(3)
+        self.assertEqual(self.ask(105, b"\3\0\0" + z[0])[0], 1)                       # no BEGIN
+        self.assertEqual(self.ask(105, b"\4")[0], 1)
+        self.assertEqual(self.ask(105, struct.pack("<BIH", 2, 0, 0) + b"X")[0], 1)     # id 0
+        self.assertEqual(self.ask(105, struct.pack("<BIH", 2, 5, 0) + b"X")[0], 0)
+        self.assertEqual(self.ask(105, b"\3\0\0" + z[0])[0], 0)
+        self.assertEqual(self.ask(105, b"\3\0\0" + z[1]), (1, b"\3\1\0"))             # the same place again
+        self.assertEqual(self.ask(105, b"\3\1\0" + z[1][:-1])[0], 1)
+        self.assertEqual(self.ask(105, b"\3\1\0" + b"\0" * 48)[0], 1)                 # not a zone
+        self.assertEqual(self.ask(105, b"\4", write=0)[0], 4)                          # the +Drive is busy: kept, ask again
+        self.assertEqual(self.ask(105, b"\4")[0], 0)
+        self.assertEqual(self.fetch(5)[1], z[:1])
+        for body in (b"\x09", b"\1", b"\0", b"\2\1"):
+            self.assertEqual(self.ask(105, body)[0], 1)
+        self.assertEqual(self.ask(107, b"\0")[0], 2)
+        for cmd in (105, 106):
+            rnd = random.Random(cmd)
+            for _ in range(4000):
+                self.ask(cmd, bytes([rnd.randrange(8)]) + rnd.randbytes(rnd.randrange(120)), rnd.choice((64, 90, 400, 1992)))
+        self.assertTrue(all(AT <= s < SX + 1024 for s in self.disk))
+
+    def test_a_samples_data_from_a_host(self):
+        key = struct.pack("<II", 0x1235, 9000)
+        self.assertEqual(self.ask(106, b"\0" + key)[0], 1)
+        v = struct.pack("<HBBII", 16, 48, 1, 100, 8000)
+        self.assertEqual(self.ask(106, b"\1" + key + v, write=0)[0], 4)
+        self.assertEqual(self.ask(106, b"\1" + key + v)[0], 0)
+        self.assertEqual(self.ask(106, b"\0" + key), (0, b"\0" + v))
+        self.assertEqual((self.ask(106, b"\2" + key)[0], self.ask(106, b"\0" + key)[0]), (0, 1))
 
 
 if __name__ == "__main__":

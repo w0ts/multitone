@@ -108,7 +108,26 @@ other sample it uses. Nothing in the sidecar changes.
    library entry at 48,000 Hz and the rest as tune. A looped zone has one extra frame at its end: leave it out, the loader adds it.
 3. The old library is erased only after every sample's identity is read back from the new one, and only when the user says so.
 
-## 7. To settle
+## 7. The commands a host manages them with
+
+Framing and statuses as `spec/sample-library.md` 8, and status 5: no room. Little-endian, but a zone is its 48 bytes as in
+section 2. Status 4 also means the table is still being read after power-on: ask again.
+
+| cmd | op | args | answer |
+|---|---|---|---|
+| 105 MULTI | 0 LIST | u16 from | u8 0, u16 next (0xFFFF none), then: u32 id, u32 generation, u16 zones, u16 folder, u8 length, name |
+| | 1 GET | u32 id, u16 from zone | u8 1, u16 zones, u16 folder, u8 length, name, then as many zones as fit |
+| | 2 BEGIN | u32 id, u16 folder, name | u8 2. A known id: its next version |
+| | 3 ZONES | u16 how many were sent before, zones | u8 3, u16 how many it has now |
+| | 4 END | | u8 4: stored whole, or not at all |
+| | 5 DROP | u32 id | u8 5. Its samples stay |
+| 106 SAMPLE DATA | 0 GET | u32 hash, u32 size | u8 0, u16 beats, u8 root, u8 loops, u32 loop, u32 end; status 1: none |
+| | 1 PUT | the same, then those five | u8 1 |
+| | 2 DROP | u32 hash, u32 size | u8 2 |
+
+GET and BEGIN use the same memory: a GET ends a send that is under way.
+
+## 8. To settle
 
 - 640 zones and 384 multi-samples: enough?
 - Loading reads each zone from its own place on the +Drive, not one run. Not measured on a unit.

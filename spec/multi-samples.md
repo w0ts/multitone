@@ -1,8 +1,9 @@
 # Multi-samples and a sample's musical data (`MTMS`, `MTSX`)
 
-Status: **proposal, 2026-12-29.** Nothing on a unit writes it yet. The code is in the kit (`kit/csrc/mtlib/multi.c`, `multi.h`)
-and tested on a computer. Written with Digiwerk 0.7's multi-samples in mind; every value of its zones has a place here. It becomes
-final when the first two firmwares that use it agree, and goes into `registry/formats.txt` then.
+Status: **2026-12-29, used by one firmware.** The code is in the kit (`kit/csrc/mtlib/multi.c`, `multi.h`); Wishes 2.2.0 carries it
+and stores what a host sends (commands 105, 106; it does not play multi-samples yet); shown in the emulator, not yet on a DN2.
+Both formats are in `registry/formats.txt`. Written with Digiwerk 0.7's multi-samples in mind; every value of its zones has a
+place here. A second firmware that uses it may still ask for a change; until then the layout is version 1 as written here.
 
 ## 1. The idea
 

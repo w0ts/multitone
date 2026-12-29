@@ -681,12 +681,12 @@
   // -- ERASE (protocol 6): the manager only SCHEDULES; stage 1 erases at the next power-on, before stock starts --
   //    The design: Wishes' docs/design/multitone/erase-split2.md (branch claude/erase-split, 6580a277), sections 2
   //    (the wire; 2.6 byte for byte: the argument rules, the plan's id and its worked examples, the records, ERASE
-  //    STATUS), 4 (the safety rules, the plan) and 2.5 (the slot's identity). Not built on the DN2 yet.
+  //    STATUS), 4 (the safety rules, the plan) and 2.5 (the slot's identity). Stage 1's side: kit/csrc/multitone/s1erase.c.
   const ERASE_OP = { CANCEL: 0, SAMPLES: 1, DATA: 2, SLOT: 3, EVERYTHING: 4 };
   const ERASE_NAME = ["CANCEL", "SAMPLES", "DATA", "SLOT", "EVERYTHING"];
   const ERASE_CONFIRM = ["STOP", "SMPL", "DATA", "SLOT", "EVRY"];          // each op's confirm word (2.1)
   const ERASE_REASON = { 0: "scheduled", 1: "OP", 2: "TARGET", 3: "OPEN", 4: "PENDING", 5: "IN_USE" };   // the receiver's refusal (2.3)
-  const ERASE_OUTCOME = { 0: "none", 1: "DONE", 2: "CHANGED", 3: "HELD", 4: "UNKNOWN_NUMBER", 5: "FAILED", 6: "GAVE_UP", 7: "REFUSED" };
+  const ERASE_OUTCOME = { 0: "none", 1: "DONE", 2: "CHANGED", 3: "HELD", 4: "UNKNOWN_NUMBER", 5: "FAILED", 6: "GAVE_UP", 7: "REFUSED", 8: "STOPPED" };
   const ERASE_PHASE = { 0: "extents", 1: "headers", 2: "bulk", 3: "cells", 4: "read-back" };
   const ERASE_FAIL = { 1: "GUARD", 2: "TRIM", 3: "READ", 4: "NOT_ERASED", 5: "DRIVE", 6: "CARD_BUSY" };   // FAILED's reason (erase.c)
   const SAMPLE_FORMATS = ["DN2L", "DN2X", "DN2F"];   // the shared library: only SAMPLES erases it (4.2 rule 7)
@@ -702,7 +702,7 @@
       "0 | STOK | Elektron   | DN2       | 0..4   | 0x000000..0x4D7FFF                     | 0x40000000..0x466B84D0 | MTRO, MTSL, MTWS, DN2W, MTSP",
       "1 | MBK1 | w0ts       | Multitone | -      | 0x4D8000..0x5D7FFF, 0x5D8000..0x5EE7FF | 0x47800000..0x47F10000 | -",
       "2 | DPAT | De-Pattern | dn2mk2    | 5..30  | 0x600000..0x6FFFFF, 0x700000..CEIL-1   | -                      | -",
-      "3 | WISH | w0ts       | Wishes    | 50..62 | 0x5EE800..0x5FFFFF                     | 0x4670C000..0x47800000 | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2P, DN2B, DN2X, DN2S, DN2F, DN2L, MTSP",
+      "3 | WISH | w0ts       | Wishes    | 50..62 | 0x5EE800..0x5FFFFF                     | 0x4670C000..0x47800000 | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2P, DN2B, DN2X, DN2S, DN2F, DN2L, MTSP, MTMS, MTSX",
       "4 | RIFT | w0ts       | RIFT      | 35..48 | END-0x7FF..END                         | 0x4670C000..0x47800000 | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2X, DN2S, DN2F, DN2L",
       "5 | OVTN | w0ts       | Overtone  | 31..34, 49 | END-0x17FF..END-0x1000                 | 0x46800000..0x46920000 | MTRO, MTSL, MTWS, DN2W",
       "6 | DRST | w0ts       | DigiRust  | -      | END-0xFFF..END-0x800                   | 0x46740000..0x46800000 | MTRO, MTSL, MTWS, DN2W",
@@ -719,6 +719,7 @@
       "DRSS | 6 | END-0xFFF..END-0xFFF",                                   // format line 25 (DigiRust's settings, 2026-12-12)
       "OVSS | 5 | END-0x17FF..END-0x17FF",                                 // format line 26 (Overtone's settings, 2026-12-12)
       "DN2Y | 3 | 0x5F0000..0x5FC000",                                     // format line 27 (Wishes' stored sample analysis, 2026-12-25)
+      "MTMS | 1 | 0x4DA141..0x4DB940", "MTSX | 1 | 0x4DB942..0x4DBD41",   // format lines 28, 29 (multi-samples, a sample's musical data, 2026-12-29)
     ],
   };
   /** a sector value of the registry: hex, or END / CEIL with an optional +/- offset -> {base, off} (conformance/mtkit/registry.py _value) */
@@ -856,6 +857,18 @@
       || ((op === ERASE_OP.SAMPLES || op === ERASE_OP.DATA) && overlaps(spans, kernel))) throw new Error("erase plan: a span outside the guard");
     const total = spans.reduce((t, [a, b]) => t + b - a + 1, 0);
     return { op, target, sectors, spans, total, cells, kept, held, id: planId(op, target, spans, cells) };
+  }
+
+  const DATA_WHAT = { DN2Q: "the samples loaded into projects", DN2J: "the samples loaded into projects", DN2K: "the samples loaded into projects",
+    DN2B: "the samples loaded into projects", DN2T: "microtuning", DN2P: "PERFORM", DN2S: "the settings of dn2mk2" };
+  /** what an erase of one firmware's data takes and leaves, for the question before it */
+  function dataText(plan) {
+    const kept = plan.kept.map((k) => k.format), me = REGISTRY.firmwares.find((f) => f.number === plan.target) || { formats: [] };
+    const what = (ids) => [...new Set(ids.map((id) => DATA_WHAT[id]).filter(Boolean))].join(", ");
+    const gone = what(me.formats.filter((id) => !kept.includes(id))), left = what(kept);
+    return `Erased: its own settings and records${gone ? `, ${gone}` : ""}.`
+      + (left ? ` Left, another slot's firmware uses them: ${left}.` : "")
+      + " Left too: the shared sample library, and your projects and sounds. The firmware itself is not wiped: the slot's sectors stay until another is stored there.";
   }
 
   /** ERASE's 16 bytes of arguments: u32 op, u32 target, u32 plan id, u32 confirm (the op's word) */
@@ -1796,7 +1809,8 @@
             const plan = await mgr.erasePlan(ERASE_OP.DATA, mine.number);
             if (!plan.total) return;
             if (!ask(`No other slot holds ${mine.identity ? slotText(mine) : "this firmware"}.\n\nErase its data too (${fmt(plan.total)} sectors of the +Drive)?`
-              + "\n\nThe DN2 erases it at its next power-on, before anything starts; until then it can be cancelled (System).")) return;
+              + `\n\n${dataText(plan)}`
+              + "\n\nThe DN2 erases it at its next power-on, before anything starts; until then it can be cancelled (System), or by holding STOP at that power-on (Multitone 1.3.0 and later).")) return;
             await mgr.erase(ERASE_OP.DATA, mine.number, { confirm: "DATA", plan });
             msg("ok", `Slot ${n} is deleted. Its firmware's data is erased at the DN2's next power-on (cancel in System until then).`);
           } catch (e) { msg("bad", `Slot ${n} is deleted; its data was not scheduled: ` + fail(e, "ERASE")); }
@@ -1896,7 +1910,7 @@
     parseInfo, parseSlot, statusText, createManager, MtError, mount, timers,
     ERASE_OP, ERASE_NAME, ERASE_CONFIRM, ERASE_REASON, ERASE_OUTCOME, ERASE_PHASE, ERASE_FAIL, REGISTRY_LINES, REGISTRY, parseRegistry,
     ceiling, normSpans, cutSpans, planId, planErase, checkEraseTarget, eraseArgs, parseIdentity, slotIdentity, parseNote, noteBytes, autoNote,
-    versionText, slotText, IDENT, identReason, descriptorAt, findDescriptor, stage1Image, parseEraseStatus, keptFormats,
+    versionText, slotText, IDENT, identReason, descriptorAt, findDescriptor, stage1Image, parseEraseStatus, keptFormats, dataText,
     LOCK_KINDS, LOCK_STATUS, lockKind, checkLock, lockArgs, parseLock };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.MultitoneFw = api;

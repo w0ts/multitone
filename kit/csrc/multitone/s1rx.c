@@ -53,12 +53,13 @@ struct s1dbg_head {
                                                         (the install's box, s1ipbox.c); and rx takes 7D 03 first */
     mt_u32 (*theirs)(mt_u32, mt_u8 *, mt_u32 *);     /* version 4 (2026-12-29, 1.3.0): ERASE SAMPLES' look for a
                                                         library that has not joined (s1theirs.c) */
+    const char *(*stop)(mt_u8 *);                    /* version 5 (1.3.0): STOP held with an erase scheduled (s1stop.c) */
 };
 
 static const struct s1dbg_head *s1dbg(void)
 {
     const struct s1dbg_head *h = (const struct s1dbg_head *)S1DBG_LOAD;
-    if (!S1DBG_LOAD || h->magic != S1DBG_MAGIC || h->version != 4u)
+    if (!S1DBG_LOAD || h->magic != S1DBG_MAGIC || h->version != 5u)
         return 0;
     uint32_t rx = (uint32_t)h->rx, poll = (uint32_t)h->poll;
     if (((rx ^ S1DBG_LOAD) | (poll ^ S1DBG_LOAD)) & ((0u - (S1DBG_END - S1DBG_LOAD)) | 1u))

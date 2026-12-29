@@ -2,7 +2,7 @@
  * Included by s1rx.c after guestrx.c (its sector buffer `sec`, er_rec, slot_valid, crc, MT_READ / MT_WRITE: the
  * receiver is held while mt1_late runs, so nothing else uses them then).
  *
- * mt1_erase (from mt1_late, after STOP's test: STOP held leaves a request waiting) reads the request MTER (0x4D80F0).
+ * mt1_erase (from mt1_late, after STOP's test) reads the request MTER (0x4D80F0).
  * None: returns at once. Else, in 2.6.2's order: the argument rules (REFUSED), DATA's number in the table
  * (UNKNOWN_NUMBER), an identified slot holding it (HELD), SLOT n's header valid again (CHANGED), the plan's id
  * (CHANGED); then the plan's spans are erased with stock's TRIM in calls of 2,048 sectors, lowest sector first (each
@@ -19,7 +19,12 @@
  * (1.3.0) What SAMPLES does past its plan's id (er_samples: the id, which the host computes, stays what it was): the
  * sample library of a firmware that has not joined (Digiwerk's, mtlib/foreign.c) is cut out of the plan and of phase 0,
  * never erased; the screen says so and the result's bit 31 of "formats kept". And the multi-samples' and the beats' tables
- * (MTMS, MTSX, spec/multi-samples.md), which name the samples, are erased before them.
+ * (MTMS, MTSX, spec/multi-samples.md), which name the samples, are erased after them: the last job, so that the jobs before
+ * it are those stage 1 1.1..1.2.1 has, and either can go on with an erase the other began. A checkpoint made for another
+ * total (theirs; a library found or no longer found since) starts the jobs again: a TRIM made twice is harmless.
+ *
+ * (1.3.0) STOP held at power-on calls off a request that has not begun (mt1_erase_stop, s1stop.c in the debug chunk); so a
+ * checkpoint is written before the first TRIM. One that has begun waits, and goes on at the next power-on without STOP.
  *
  * The guard: every TRIM and read lies inside a span of the plan, at or above 0x4D8000 and at or below the device's
  * last sector; SAMPLES and DATA never touch the kernel's line (0x4D8000 .. 0x5EE7FF) but for those two tables; DN2V
@@ -61,34 +66,37 @@ enum { DRV_GUARD = 1, DRV_TRIM = 2, DRV_READ = 3, DRV_NOT_ERASED = 4, DRV_DRIVE 
  * REGISTRY_LINES): the formats in their file's order (the result's "formats kept" bits), each format's spans. A sector
  * value: hex; ER_CEIL1 = CEIL - 1; ER_END(x) = END - x (the device's last sector less x, a top range) */
 #define ER_END(x) (0xF0000000u | (x))
-#define ER_NFMT 26u
+#define ER_NFMT 29u
 #define F_MTRO 0
 #define F_DN2V 9
 #define F_DN2X 17
 #define F_DN2F 19
 #define F_DN2L 20
 static const u8 er_fmt_owner[ER_NFMT] = {1, 1, 1, 1, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-                                         1, 3, 4, 6, 5};   /* MTSP, DN2H, RSET, DRSS, OVSS (lines 22..26) */
-static const u32 er_fmt_span[][3] = {                /* format, first, last */
-    {0, 0x4D8000u, 0x4D8000u}, {1, 0x4D8001u, 0x4D8082u}, {2, 0x4DC000u, 0x5D7FFFu}, {3, 0x5D8000u, 0x5EE7FFu},
-    {4, 0x5EE800u, 0x5EF000u}, {5, 0x5FF000u, 0x5FF101u}, {6, 0x5FF102u, 0x5FF102u}, {7, 0x5FF200u, 0x5FFA00u},
-    {8, 0x5FFB00u, 0x5FFB00u}, {9, 0x5FFC00u, 0x5FFC00u}, {10, 0x5FFD00u, 0x5FFD00u}, {11, 0x600000u, 0x6C8000u},
-    {12, 0x6D0000u, 0x6D0001u}, {13, 0x6D0100u, 0x6E02FFu}, {14, 0x6E0400u, 0x6E04FFu}, {15, 0x6E0500u, 0x6E05FFu},
-    {16, 0x6E0600u, 0x6EEDFFu}, {16, 0x6F0800u, 0x6FEFFFu}, {17, 0x6F0000u, 0x6F0700u}, {18, 0x6FF000u, 0x6FF000u},
-    {19, 0x6FF800u, 0x6FF80Eu}, {20, 0x700000u, ER_CEIL1}, {21, 0x4D8100u, 0x4DA13Fu}, {22, 0x5EF100u, 0x5EF1FFu},
-    {23, ER_END(0x7FFu), ER_END(0x7FFu)}, {24, ER_END(0xFFFu), ER_END(0xFFFu)}, {25, ER_END(0x17FFu), ER_END(0x17FFu)},
+                                         1, 3, 4, 6, 5, 3, 1, 1};   /* MTSP, DN2H, RSET, DRSS, OVSS, DN2Y, MTMS, MTSX (lines 22..29) */
+static const u8 er_fmt_of[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 16, 17, 18,
+                                19, 20, 21, 22, 23, 24, 25, 26, 27, 28};   /* each span's format */
+static const u32 er_fmt_span[][2] = {                /* first, last */
+    {0x4D8000u, 0x4D8000u}, {0x4D8001u, 0x4D8082u}, {0x4DC000u, 0x5D7FFFu}, {0x5D8000u, 0x5EE7FFu},
+    {0x5EE800u, 0x5EF000u}, {0x5FF000u, 0x5FF101u}, {0x5FF102u, 0x5FF102u}, {0x5FF200u, 0x5FFA00u},
+    {0x5FFB00u, 0x5FFB00u}, {0x5FFC00u, 0x5FFC00u}, {0x5FFD00u, 0x5FFD00u}, {0x600000u, 0x6C8000u},
+    {0x6D0000u, 0x6D0001u}, {0x6D0100u, 0x6E02FFu}, {0x6E0400u, 0x6E04FFu}, {0x6E0500u, 0x6E05FFu},
+    {0x6E0600u, 0x6EEDFFu}, {0x6F0800u, 0x6FEFFFu}, {0x6F0000u, 0x6F0700u}, {0x6FF000u, 0x6FF000u},
+    {0x6FF800u, 0x6FF80Eu}, {0x700000u, ER_CEIL1}, {0x4D8100u, 0x4DA13Fu}, {0x5EF100u, 0x5EF1FFu},
+    {ER_END(0x7FFu), ER_END(0x7FFu)}, {ER_END(0xFFFu), ER_END(0xFFFu)}, {ER_END(0x17FFu), ER_END(0x17FFu)},
+    {0x5F0000u, 0x5FC000u}, {0x4DA141u, 0x4DB940u}, {0x4DB942u, 0x4DBD41u},
 };
 #define ER_NFSPAN (sizeof er_fmt_span / sizeof er_fmt_span[0])
-/* the firmwares: number, the formats its line implements (a bit per format), its own spans */
-struct er_fw { u32 number, impl; u32 span[2][2]; u32 nspan; };
+/* the firmwares, by their numbers: the formats its line implements (a bit per format), its own spans ({0, 0}: none) */
+struct er_fw { u32 impl; u32 span[2][2]; };
 static const struct er_fw er_fws[] = {
-    {0, 0x20000Fu, {{0, 0x4D7FFFu}, {0, 0}}, 1},                              /* STOK: MTRO, MTWS, MTSL, DN2W, MTSP */
-    {1, 0, {{0x4D8000u, 0x5D7FFFu}, {0x5D8000u, 0x5EE7FFu}}, 2},             /* MBK1 */
-    {2, 0, {{0x600000u, 0x6FFFFFu}, {0x700000u, ER_CEIL1}}, 2},              /* DPAT */
-    {3, 0x3FF80Fu, {{0x5EE800u, 0x5FFFFFu}, {0, 0}}, 1},                     /* WISH: + DN2Q..DN2L (11..20), MTSP */
-    {4, 0x1E780Fu, {{ER_END(0x7FFu), ER_END(0)}, {0, 0}}, 1},                /* RIFT: + DN2Q..DN2T, DN2X..DN2L */
-    {5, 0xFu, {{ER_END(0x17FFu), ER_END(0x1000u)}, {0, 0}}, 1},              /* OVTN */
-    {6, 0xFu, {{ER_END(0xFFFu), ER_END(0x800u)}, {0, 0}}, 1},                /* DRST */
+    {0x20000Fu, {{0, 0x4D7FFFu}, {0, 0}}},                              /* STOK: MTRO, MTWS, MTSL, DN2W, MTSP */
+    {0, {{0x4D8000u, 0x5D7FFFu}, {0x5D8000u, 0x5EE7FFu}}},             /* MBK1 */
+    {0, {{0x600000u, 0x6FFFFFu}, {0x700000u, ER_CEIL1}}},              /* DPAT */
+    {0x183FF80Fu, {{0x5EE800u, 0x5FFFFFu}, {0, 0}}},                   /* WISH: + DN2Q..DN2L (11..20), MTSP, MTMS, MTSX */
+    {0x1E780Fu, {{ER_END(0x7FFu), ER_END(0)}, {0, 0}}},                /* RIFT: + DN2Q..DN2T, DN2X..DN2L */
+    {0xFu, {{ER_END(0x17FFu), ER_END(0x1000u)}, {0, 0}}},              /* OVTN */
+    {0xFu, {{ER_END(0xFFFu), ER_END(0x800u)}, {0, 0}}},                /* DRST */
 };
 #define ER_NFW (sizeof er_fws / sizeof er_fws[0])
 
@@ -178,16 +186,13 @@ static u32 er_at(u32 v)
 static void sp_fmt(struct er_spans *s, u32 f)
 {
     for (u32 k = 0; k < ER_NFSPAN; k++)
-        if (er_fmt_span[k][0] == f)
-            sp_add(s, er_at(er_fmt_span[k][1]), er_at(er_fmt_span[k][2]));
+        if (er_fmt_of[k] == f)
+            sp_add(s, er_at(er_fmt_span[k][0]), er_at(er_fmt_span[k][1]));
 }
 
 static const struct er_fw *er_fw_of(int n)
 {
-    for (u32 k = 0; k < ER_NFW; k++)
-        if ((int)er_fws[k].number == n)
-            return &er_fws[k];
-    return 0;
+    return (u32)n < ER_NFW ? &er_fws[n] : 0;
 }
 
 /* each slot's identity (4.3 rule 1): a valid header, then its MTID record; else stock 1.12 by its image CRC; else -1 */
@@ -234,7 +239,7 @@ static u32 er_make_plan(void)
             }
         if (e->slots_hi | e->slots_lo)
             return OUT_HELD;
-        for (u32 k = 0; k < me->nspan; k++)
+        for (u32 k = 0; k < 2u && me->span[k][1]; k++)
             sp_add(p, er_at(me->span[k][0]), er_at(me->span[k][1]));
         for (u32 f = 0; f < ER_NFMT; f++) {
             u32 own = er_fmt_owner[f];
@@ -293,7 +298,7 @@ static u32 er_make_plan(void)
     return 0;
 }
 
-/* SAMPLES past its plan's id: another library out of it, the tables that name samples in (the lowest span: first) */
+/* SAMPLES past its plan's id: another library out of it, the tables that name samples after it */
 static void er_samples(void)
 {
     struct er_run *e = &mt1_er;
@@ -307,8 +312,8 @@ static void er_samples(void)
         e->kept_fmt = ER_KEPT_THEIRS;
         sp_add(&cut, e->theirs[0], e->theirs[1] - 1u);
     }
-    sp_add(&e->plan, ER_TABLES, ER_TABLES_END);
     sp_cut(&e->plan, &cut);
+    sp_add(&e->plan, ER_TABLES, ER_TABLES_END);      /* (not normalised again: the last job) */
     e->total = 0;
     for (u32 i = 0; i < e->plan.n; i++)
         e->total += e->plan.b[i] - e->plan.a[i] + 1u;
@@ -320,9 +325,9 @@ static void er_samples(void)
 static int er_reg(u32 k, u32 *a, u32 *b)
 {
     if (k < ER_NFSPAN) {
-        *a = er_at(er_fmt_span[k][1]);
-        *b = er_at(er_fmt_span[k][2]);
-        return er_fmt_span[k][0] != F_DN2L;
+        *a = er_at(er_fmt_span[k][0]);
+        *b = er_at(er_fmt_span[k][1]);
+        return er_fmt_of[k] != F_DN2L;
     }
     if (k == ER_NREG - 1u) {
         *a = mt1_er.theirs[0];
@@ -333,7 +338,7 @@ static int er_reg(u32 k, u32 *a, u32 *b)
     u32 j = (k - ER_NFSPAN) & 1u;
     *a = er_at(f->span[j][0]);
     *b = er_at(f->span[j][1]);
-    return j < f->nspan;
+    return f->span[j][1] != 0;
 }
 
 /* SAMPLES' phase 0 (4.4): from sector S, -> the last sector of the registered range holding S (*IN = 1), else the
@@ -711,6 +716,8 @@ static void er_resume(void)
         e->job = (u32)sec[22] << 8 | sec[23];
         e->next = s7_get32(sec + 24);
         e->done = s7_get32(sec + 28);
+        if (s7_get32(sec + 32) != e->total)          /* another plan's jobs */
+            e->job = e->next = e->done = 0;
     }
 }
 
@@ -788,6 +795,7 @@ void mt1_erase(void)
         sp_cut(&e->plan, &keep);
     }
     er_resume();
+    er_checkpoint(1u);                               /* begun: STOP no longer calls it off */
     er_show();
     u32 rv = 0;
     if (e->op == 1u && e->job == 0 && e->done == 0)     /* SAMPLES, from the start: phase 0 first */
@@ -825,4 +833,11 @@ void mt1_erase(void)
     er_result();
     er_clear();
     er_gone(pick);
+}
+
+/* STOP held at power-on (mt1_late) -> the screen's line, or 0: nothing pending */
+const char *mt1_erase_stop(void)
+{
+    const struct s1dbg_head *h = s1dbg();
+    return h && drive_ok() ? h->stop(sec) : 0;
 }

@@ -532,6 +532,7 @@ void mt1_keep(void)
 }
 
 void mt1_erase(void);                                    /* s1erase.c (via s1rx.c) */
+const char *mt1_erase_stop(void);
 
 /* the root's pick was removed (MT1_ROOT_GONE, erase-split2.md 3.3): "SLOT EMPTY" / "PICK WHAT TO BOOT" for about 2 s,
  * then the PLAY list titled PICK WHAT TO BOOT; any end clears the bit (menu.c): a firmware picked is chained now, else
@@ -586,17 +587,18 @@ u32 mt1_late(void)
 #endif
     if (keys & KEY_STOP) {
         static char recovery[] __attribute__((section(".data"))) = "RECOVERY MODE";
-        const char *stop[3];                             /* (the User, 2026-11-28; one frame, no bar: stock boots
+        const char *stop[4];                             /* (the User, 2026-11-28; one frame, no bar: stock boots
                                                             by itself) */
         stop[0] = mt1_txt_stock;
         stop[1] = mt1_txt_self_ver;
         stop[2] = recovery;
-        mt1_show(stop, 3);
+        stop[3] = mt1_erase_stop();                      /* s1erase.c: a scheduled erase that has not begun is called off */
+        mt1_show(stop, stop[3] ? 4u : 3u);
         return nothing(MT1_WHY_STOP);
     }
     mt_crc_init();
     mt1_erase();                                         /* s1erase.c: a request scheduled by a receiver (ERASE 12),
-                                                            run now, before anything boots; STOP held leaves it */
+                                                            run now, before anything boots */
     return mt1_decide(keys);
 }
 

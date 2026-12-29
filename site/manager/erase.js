@@ -31,7 +31,7 @@ export function mountErase(panel, ctx) {
       const q = st.request, r = st.result;
       status.append(...row("Waiting", q.present ? `${NAMES[q.op] || `op ${q.op}`}${q.op === OP.DATA || q.op === OP.SLOT ? ` (${q.target})` : ""}: at the next power-on` : "nothing"));
       if (st.checkpoint.present) status.append(...row("Under way", `${st.checkpoint.phaseName}, ${st.checkpoint.done} sectors done`));
-      if (r.outcome) status.append(...row("Last erase", `${r.outcomeName}${r.sectorsErased != null ? `, ${r.sectorsErased} sectors` : ""}${r.libraryKept ? "; Digiwerk's own sample library was left" : ""}`));
+      if (r.outcome) status.append(...row("Last erase", `${r.outcomeName === "STOPPED" ? "called off: STOP was held at the power-on" : r.outcomeName}${r.sectorsErased != null ? `, ${r.sectorsErased} sectors` : ""}${r.libraryKept ? "; Digiwerk's own sample library was left" : ""}`));
     } catch (e) { say(`Erase status: ${errorText(e)}`, "bad"); }
     try {
       const ids = await m.identities();
@@ -58,7 +58,7 @@ export function mountErase(panel, ctx) {
       const plan = await m.erasePlan(op, 0);
       const word = op === OP.SAMPLES ? "SMPL" : "EVRY";
       if (!(await ask([`Erase ${NAMES[op]} (${plan.total.toLocaleString()} sectors of the +Drive)?`,
-        "The DN2 erases it at its next power-on, before anything starts, and shows the progress. Until then it can be cancelled here.",
+        "The DN2 erases it at its next power-on, before anything starts, and shows the progress. Until then it can be cancelled here, or by holding STOP at that power-on (Multitone 1.3.0 and later).",
         op === OP.EVERYTHING ? "Everything that is not Elektron's goes: every firmware's data, the samples (Digiwerk's too), the slots." : "The shared sample library on the +Drive goes. Multitone 1.3.0 and later erase its multi-samples too and leave a sample library of Digiwerk's own; earlier ones erase that library."]))) return;
       await m.erase(op, 0, { confirm: word, plan });
     });

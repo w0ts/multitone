@@ -30,7 +30,7 @@
 #include "../devtest/devtest.h"
 
 #define S1DBG_MAGIC 0x4D544442u                   /* 'MTDB' (s1rx.c checks it before any call) */
-#define S1DBG_VERSION 4u                  /* 4 (1.3.0): theirs, ERASE SAMPLES' look; 2 (2026-11-30): hlog, the header recorder; 3 (2026-12-05, 1.0.1): screen,
+#define S1DBG_VERSION 5u                  /* 5 (1.3.0): stop, STOP held with an erase scheduled; 4 (1.3.0): theirs, ERASE SAMPLES' look; 2 (2026-11-30): hlog, the header recorder; 3 (2026-12-05, 1.0.1): screen,
                                                    * and rx takes the firmware receiver's messages first (s1ipbox.c) */
 #define RQ_MAX 160u
 #define SX_LEN 6u
@@ -46,6 +46,7 @@ u32 s1sp_cmd(const u8 *args, u32 n, u8 *out, u8 *st);
 void s1ip_poll(void *screen);
 void s1ip_screen(void *screen, void *canvas);
 u32 s1_theirs(u32 sectors, u8 *buf, u32 *range);  /* s1theirs.c */
+const char *s1_stop(u8 *b);                       /* s1stop.c */
 extern u32 dt_rx(u32 cmd, const u8 *rq, u32 n, u8 *rp, u32 r, u8 *st);
 
 struct s1dbg_head {
@@ -55,9 +56,10 @@ struct s1dbg_head {
     void (*hlog)(u32, u32, const u8 *);
     void (*screen)(void *, void *);
     u32 (*theirs)(u32, u8 *, u32 *);
+    const char *(*stop)(u8 *);
 };
 const struct s1dbg_head s1dbg_head __attribute__((section(".text.entry"), used)) = {
-    S1DBG_MAGIC, S1DBG_VERSION, s1dbg_rx, s1dbg_poll, s1dbg_hlog, s1ip_screen, s1_theirs};
+    S1DBG_MAGIC, S1DBG_VERSION, s1dbg_rx, s1dbg_poll, s1dbg_hlog, s1ip_screen, s1_theirs, s1_stop};
 
 /* the header recorder for stage 1's receiver (hlrec.h; the User, 2026-11-30): the kernel's 64 KiB has no room for it.
  * Called from the kernel's hl_log (s1rx.c) in the MIDI task, before a slot header is cleared or written; its own

@@ -37,3 +37,5 @@ RSET      | 4     | END-0x7FF..END-0x7FF                        | RIFT's own set
 DRSS      | 6     | END-0xFFF..END-0xFFF                        | DigiRust's own settings (REMOTE CONTROL; w0ts/digirust multitone/); format line 25, after RSET
 OVSS      | 5     | END-0x17FF..END-0x17FF                      | Overtone member's own settings (REMOTE CONTROL; w0ts/overtone multitone/); format line 26, after DRSS
 DN2Y      | 3     | 0x5F0000..0x5FC000                          | the stored sample analysis, by the sample identity: overview, fine waveform, 128 transients (spec/sample-analysis.md; kit mtdata/peaks.c)
+MTMS      | 1     | 0x4DA141..0x4DB940                          | the multi-samples: which samples belong together and which keys and velocities play each (spec/multi-samples.md 2; kit mtlib/multi.c); format line 28, after DN2Y
+MTSX      | 1     | 0x4DB942..0x4DBD41                          | a sample's musical data: root note, tempo, beats (spec/multi-samples.md 3); format line 29

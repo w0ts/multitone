@@ -119,7 +119,6 @@ static int data(struct mt_ms_rx *x, const struct mt_lib_io *io, const mt_u8 *p, 
     if (n < 9u || p[0] > 2u || (p[0] == 1u && n < 21u))
         return MT_LIB_BAD;
     if (p[0]) {
-        v = (struct mt_sx){0};
         if (p[0] == 1u)
             v = (struct mt_sx){g16(p + 9), p[11], p[12] & 1u, g32(p + 13), g32(p + 17)};
         return mt_sx_put(io, g32(p + 1), g32(p + 5), p[0] == 1u ? &v : 0, x->sec);

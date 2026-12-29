@@ -26,7 +26,8 @@ Two ranges in Multitone's own part of the +Drive, free until now. Owner: the ker
 | 0x4DB941 | reserved, 0 |
 | 0x4DB942..0x4DBD41 | `MTSX`: 1,024 sectors of 16 records |
 
-ERASE SAMPLES of stage 1 up to 1.3.0 leaves both alone; what they then name is gone, and section 4 says what a reader does.
+ERASE SAMPLES of stage 1 erases both with the samples they name (from 1.3.0; before, it left them). Wishes' ERASE ALL MOD DATA
+leaves them, as everything in the kernel's part: what they then name is gone, and section 4 says what a reader does.
 
 ## 2. A multi-sample (`MTMS`)
 

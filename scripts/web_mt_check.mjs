@@ -1147,6 +1147,11 @@ async function eraseChecks() {
     && st.result.checksDone === 300 && st.result.checksPlanned === 450 && st.result.failingSector === 0x700800 && st.result.failValue === 0x12345678
     && st.result.cellsErased === 92000 && st.result.cellsKept === 160 && st.result.slots.join() === "1,32,33,62"
     && M.keptFormats(st.result.formatsKept).join() === "DN2Q,DN2J,DN2K,DN2T", JSON.stringify(st));
+  const kept = (op, formats) => M.parseEraseStatus(Uint8Array.from(statusBytes({ result: { outcome: 1, reason: 0, op, target: 0, planId: 1, serial: 1, erased: 1,
+    planned: 1, checks: 1, checksPlanned: 1, failing: 0, value: 0, cellsErased: 0, cellsKept: 0, formats, slots: [] } }))).result;
+  check("ERASE STATUS after SAMPLES: bit 31 = the library of a firmware that has not joined was left, no format; after DATA a format's bit",
+    kept(1, 0x80000000).libraryKept && kept(1, 0x80000000).formatsKept === 0 && !kept(1, 0).libraryKept
+    && !kept(2, 0x80000000).libraryKept && kept(2, 0x80000000).formatsKept === 0x80000000);
   check("ERASE STATUS: nothing pending, no result; 95 bytes: null; outcome 7 REFUSED, reason 5 IN_USE named",
     (() => { const e = M.parseEraseStatus(Uint8Array.from(statusBytes({}))); return !e.request.present && !e.checkpoint.present && !e.result.present && e.result.outcomeName === "none"; })()
     && M.parseEraseStatus(new Uint8Array(95)) === null && M.ERASE_OUTCOME[7] === "REFUSED" && M.ERASE_REASON[5] === "IN_USE");

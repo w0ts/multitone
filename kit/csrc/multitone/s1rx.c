@@ -33,7 +33,7 @@ static int mt1_rx_held(void)
 }
 
 #include "guestrx.c"
-#include "s1erase.c"                                 /* a scheduled erase, at the decision point */
+#include "../mtlib/foreign.h"
 
 /* the debug channel (s1dbg.c, 2026-11-29): its own CODE chunk at S1DBG_LOAD, found by its head; absent (a harness that
  * places the kernel alone) or not its head: nothing is called. S1DBG_LOAD and S1DBG_END come from
@@ -51,22 +51,26 @@ struct s1dbg_head {
     void (*hlog)(uint32_t, uint32_t, const uint8_t *);   /* version 2 (2026-11-30): the header recorder (hlrec.h) */
     void (*screen)(void *, void *);                  /* version 3 (2026-12-05, 1.0.1): the overlay over stock's frame
                                                         (the install's box, s1ipbox.c); and rx takes 7D 03 first */
+    mt_u32 (*theirs)(mt_u32, mt_u8 *, mt_u32 *);     /* version 4 (2026-12-29, 1.3.0): ERASE SAMPLES' look for a
+                                                        library that has not joined (s1theirs.c) */
 };
 
 static const struct s1dbg_head *s1dbg(void)
 {
     const struct s1dbg_head *h = (const struct s1dbg_head *)S1DBG_LOAD;
-    if (!S1DBG_LOAD || h->magic != S1DBG_MAGIC || h->version != 3u)
+    if (!S1DBG_LOAD || h->magic != S1DBG_MAGIC || h->version != 4u)
         return 0;
     uint32_t rx = (uint32_t)h->rx, poll = (uint32_t)h->poll;
     if (((rx ^ S1DBG_LOAD) | (poll ^ S1DBG_LOAD)) & ((0u - (S1DBG_END - S1DBG_LOAD)) | 1u))
         return 0;                                    /* (2026-12-01) both inside the chunk's window and even: the window
                                                         is 64 KiB at a 64 KiB boundary (gen_multitone_code.py checks it),
                                                         so one mask test (the kernel's room paid for the type guard's call;
-                                                        hlog and screen: built with them, same head version; not checked
+                                                        hlog, screen, theirs: built with them, same head version; not checked
                                                         again: the kernel has no room left, 2026-11-30) */
     return h;
 }
+
+#include "s1erase.c"                                 /* a scheduled erase, at the decision point */
 
 /* the header recorder (guestrx.c's hl_log): the entry stored by the debug chunk (hlrec.h, its own buffer, s1dbg_hlog:
  * CMD, SLOT, the request's first two bytes, its seq); no chunk: nothing recorded */

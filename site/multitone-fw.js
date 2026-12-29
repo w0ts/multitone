@@ -966,7 +966,9 @@
    *   40 result: u8 present, u8 outcome, u8 reason (the driver's, FAILED and GAVE_UP), u8 op, u32 target, plan id
    *      (stage 1's), serial, sectors erased, sectors in the plan, u16 checks done, u16 checks in the plan, u32 the
    *      failing sector, the driver's return or the sector's first word, cells erased, cells kept, formats kept, u64
-   *      slots at 88 (bit k - 1 = slot k). The result is this request's when its serial is the request's. */
+   *      slots at 88 (bit k - 1 = slot k). The result is this request's when its serial is the request's.
+   *      SAMPLES names no kept format; its bit 31 (stage 1 1.3.0): the sample library of a firmware that has not joined
+   *      was there and is left (libraryKept; spec/sample-library.md 9). */
   function parseEraseStatus(d) {
     if (!d || d.length < C.ERASE_STATUS_BYTES) return null;
     const u16 = (i) => (d[i] << 8) | d[i + 1];
@@ -981,7 +983,8 @@
       result: { present: d[40] === 1, outcome, outcomeName: ERASE_OUTCOME[outcome] || "?", reason: d[42],
         reasonName: outcome === 5 || outcome === 6 ? ERASE_FAIL[d[42]] || "?" : "", op: d[43], target: get32(d, 44), planId: get32(d, 48),
         serial: get32(d, 52), sectorsErased: get32(d, 56), sectorsPlanned: get32(d, 60), checksDone: u16(64), checksPlanned: u16(66),
-        failingSector: get32(d, 68), failValue: get32(d, 72), cellsErased: get32(d, 76), cellsKept: get32(d, 80), formatsKept: get32(d, 84), slots },
+        failingSector: get32(d, 68), failValue: get32(d, 72), cellsErased: get32(d, 76), cellsKept: get32(d, 80), formatsKept: d[43] === 1 ? 0 : get32(d, 84),
+        libraryKept: d[43] === 1 && d[84] >>> 7 === 1, slots },
     };
   }
   // -- LOCK (11, protocol 5; dn2-wishes docs/design/multitone/lock.md 4, guestrx.c lock_take at claude/lock-erase

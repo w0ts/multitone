@@ -16,15 +16,26 @@
  * is not a line of the registry's formats.txt (so not in er_fmt_span below), inside the kernel's line: only
  * EVERYTHING (0x4D8000 .. END) erases it; SLOT n names one slot's part, SAMPLES and DATA never the kernel's line.
  *
+ * (1.3.0) What SAMPLES does past its plan's id (er_samples: the id, which the host computes, stays what it was): the
+ * sample library of a firmware that has not joined (Digiwerk's, mtlib/foreign.c) is cut out of the plan and of phase 0,
+ * never erased; the screen says so and the result's bit 31 of "formats kept". And the multi-samples' and the beats' tables
+ * (MTMS, MTSX, spec/multi-samples.md), which name the samples, are erased before them.
+ *
  * The guard: every TRIM and read lies inside a span of the plan, at or above 0x4D8000 and at or below the device's
- * last sector; SAMPLES and DATA never touch the kernel's line (0x4D8000 .. 0x5EE7FF); DN2V (0x5FFC00) never.
+ * last sector; SAMPLES and DATA never touch the kernel's line (0x4D8000 .. 0x5EE7FF) but for those two tables; DN2V
+ * (0x5FFC00) never.
  *
  * DATA's cells pass (er_cells): after the spans, every cell read, those holding the target's sections alone erased. */
+
+#include "../mtlib/foreign.h"
 
 #define ER_CKB        (MT1_DRV_BASE + 0xF2u)
 #define ER_FLOOR      MT1_DRV_BASE                   /* nothing below 0x4D8000 is ever named */
 #define ER_KERNEL_END 0x5EE7FFu                      /* the kernel's line: 0x4D8000 .. 0x5EE7FF */
 #define ER_DN2V       0x5FFC00u
+#define ER_TABLES     0x4DA141u                      /* MTMS, MTSX: .. ER_TABLES_END */
+#define ER_TABLES_END 0x4DBD41u
+#define ER_KEPT_THEIRS 0x80000000u                   /* the result's "formats kept": a library left (no format's bit) */
 #define ER_CHUNK      2048u
 #define ER_CK_EVERY   256u
 #define ER_TRIES      5u
@@ -94,6 +105,7 @@ struct er_run {
     u32 above_phase, above_sectors, above_extents;   /* SAMPLES' phase 0: the extents above the ceiling (4.4) */
     int num[MT_SLOTS];                               /* each slot's registry number, -1 not identified */
     struct er_spans plan;
+    mt_u32 foreign, theirs[2];                       /* SAMPLES: a library that has not joined, its sectors [0], [1) */
 };
 struct er_run mt1_er __attribute__((section(".data"))) = {0};
 
@@ -281,14 +293,41 @@ static u32 er_make_plan(void)
     return 0;
 }
 
+/* SAMPLES past its plan's id: another library out of it, the tables that name samples in (the lowest span: first) */
+static void er_samples(void)
+{
+    struct er_run *e = &mt1_er;
+    struct er_spans cut;
+    cut.n = 0;
+    const struct s1dbg_head *h = s1dbg();
+    e->theirs[0] = MT_FOREIGN_LO;                    /* (no chunk to look with, never in a build: taken as there) */
+    e->theirs[1] = e->end + 1u;
+    e->foreign = h ? h->theirs(e->end + 1u, sec, e->theirs) : MT_FOREIGN_UNREAD;
+    if (e->foreign) {
+        e->kept_fmt = ER_KEPT_THEIRS;
+        sp_add(&cut, e->theirs[0], e->theirs[1] - 1u);
+    }
+    sp_add(&e->plan, ER_TABLES, ER_TABLES_END);
+    sp_cut(&e->plan, &cut);
+    e->total = 0;
+    for (u32 i = 0; i < e->plan.n; i++)
+        e->total += e->plan.b[i] - e->plan.a[i] + 1u;
+}
+
 /* the registry's ranges on this device (every firmware line's and every format's, DN2L's aside: 4.4), K-th of
- * ER_NFSPAN + 2 * ER_NFW -> 1 and [*A, *B], or 0 (DN2L, a line's unused second span) */
+ * ER_NREG -> 1 and [*A, *B], or 0 (DN2L, a line's unused second span); the last: another library (er_samples) */
+#define ER_NREG (ER_NFSPAN + 2u * ER_NFW + 1u)
 static int er_reg(u32 k, u32 *a, u32 *b)
 {
     if (k < ER_NFSPAN) {
         *a = er_at(er_fmt_span[k][1]);
         *b = er_at(er_fmt_span[k][2]);
         return er_fmt_span[k][0] != F_DN2L;
+    }
+    if (k == ER_NREG - 1u) {
+        *a = mt1_er.theirs[0];
+        *b = mt1_er.theirs[1] - 1u;
+        return mt1_er.foreign != 0;
     }
     const struct er_fw *f = &er_fws[(k - ER_NFSPAN) >> 1];
     u32 j = (k - ER_NFSPAN) & 1u;
@@ -303,7 +342,7 @@ static u32 er_reg_run(u32 s, int *in)
 {
     u32 a, b, z = mt1_er.end;
     *in = 0;
-    for (u32 k = 0; k < ER_NFSPAN + 2u * ER_NFW; k++) {
+    for (u32 k = 0; k < ER_NREG; k++) {
         if (!er_reg(k, &a, &b) || a > b)
             continue;
         if (a <= s && s <= b) {
@@ -330,7 +369,7 @@ static int er_guard(u32 a, u32 n)
         int in;                                      /* outside every registered range */
         return e->op == 1u && a >= e->ceil && er_reg_run(a, &in) >= z && !in;
     }
-    if ((e->op == 1u || e->op == 2u) && a <= ER_KERNEL_END)
+    if ((e->op == 1u || e->op == 2u) && a <= ER_KERNEL_END && !(e->op == 1u && a >= ER_TABLES && z <= ER_TABLES_END))
         return 0;
     for (u32 i = 0; i < e->plan.n; i++)
         if (a >= e->plan.a[i] && z <= e->plan.b[i])
@@ -460,6 +499,7 @@ static void er_clear(void)
  * alone as it grows (er_bar: msg.c's mt1_bar, only while stock's UART ring has room, never a wait) */
 static char er_txt[4][MT1_MSG_COLS + 1u] __attribute__((section(".data"))) = {
     "ERASING SAMPLES", "ERASING DATA", "REMOVING SLOT", "ERASING EVERYTHING"};
+static char er_txt_theirs[] __attribute__((section(".data"))) = "DIGIWERK LIBRARY KEPT";
 static u32 er_pct(void)
 {
     const struct er_run *e = &mt1_er;
@@ -470,11 +510,12 @@ static u32 er_pct(void)
 static void er_show(void)
 {
     const struct er_run *e = &mt1_er;
-    const char *lines[3];
+    const char *lines[4];
     lines[0] = mt1_txt_self;
     lines[1] = mt1_txt_self_ver;
     lines[2] = er_txt[e->op - 1u];
-    mt1_show_bar(lines, 3, er_pct());
+    lines[3] = er_txt_theirs;
+    mt1_show_bar(lines, e->foreign ? 4u : 3u, er_pct());
 }
 
 static void er_bar(void)
@@ -734,6 +775,8 @@ void mt1_erase(void)
         er_clear();
         return;
     }
+    if (e->op == 1u)
+        er_samples();
     struct mt1_root r0;                              /* the pick before the erase (SLOT, EVERYTHING may take it) */
     u32 pick = (e->op == 3u || e->op == 4u) && !mt1_root_read(&r0) ? r0.pick : 0u;
     if (e->op == 3u && pick != e->target)

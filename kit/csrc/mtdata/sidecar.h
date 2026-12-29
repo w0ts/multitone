@@ -59,7 +59,7 @@ mt_u32 mt_sp_state(const struct mt_io *io, mt_u32 place, mt_u8 *buf, mt_u32 *len
 /* up to MAX bytes of the sidecar of length L from offset OFF into OUT -> the count, or -1 (a read failed) */
 int mt_sp_bytes(const struct mt_io *io, mt_u32 place, mt_u32 len, mt_u32 off, mt_u8 *buf, mt_u8 *out, mt_u32 max);
 /* USED IN: place PLACE's whole sidecar read into SC (MT_SP_LMAX bytes), checked (current, its CRC) and searched for the
- * identity (HASH, SIZE): -> 1 listed, 0 not listed, -1 unknown (not current, broken, PENDING without it), -2 a read
+ * identity (HASH, SIZE): -> 1 listed, 0 not listed, -1 unknown (not current, broken, PENDING or MORE without it), -2 a read
  * failed */
 int mt_sp_lists(const struct mt_io *io, mt_u32 place, mt_u8 *sc, mt_u32 hash, mt_u32 size);
 

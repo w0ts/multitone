@@ -38,7 +38,7 @@ void mt_usedin_init(void *blk)
 static int column(const struct mt_ids_host *h, struct mt_ids *st, void *blk, int s, const u8 *sc)
 {
     u32 *c = COL(blk, s), *seen = (u32 *)((u8 *)st + MT_IDS_BUF), n = (u32)sc[36] << 8 | sc[37], ok = 1;
-    for (u32 i = 0; i < 512u; i++)
+    for (u32 i = 0; i < MT_IDS_LIB / 32u; i++)      /* (a bit a library sample; the project's slots: any number) */
         c[i] = 0;
     for (u32 i = 0; i < 128u; i++)
         seen[i] = 0;

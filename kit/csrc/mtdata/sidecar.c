@@ -135,7 +135,7 @@ int mt_sp_lists(const struct mt_io *io, mt_u32 place, mt_u8 *sc, mt_u32 hash, mt
     for (at = h; at + e <= len - 4u; at += e)
         if (be32(sc + at) == hash && be32(sc + at + 4u) == size)
             return 1;
-    return (be16(sc + 18) & MT_SP_PENDING) ? -1 : 0;
+    return (be16(sc + 18) & (MT_SP_PENDING | MT_SP_MORE)) ? -1 : 0;
 }
 
 mt_u32 mt_sp_cmd(const struct mt_io *io, const mt_u8 *args, mt_u32 n, mt_u8 *out, mt_u8 *buf, mt_u8 *st)

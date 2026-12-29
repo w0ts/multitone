@@ -124,7 +124,11 @@ void mt_sid_feed_le(struct mt_l3 *s, const mt_u8 *p, mt_u32 n, mt_u32 *carry);
  * USED IN: a library entry's identity looked for in every project slot's sidecar, two places a poll. */
 #define MT_IDS_SECTOR 0x5EF100u
 #define MT_IDS_LIB    16384u
+#ifndef MT_IDS_POOL                             /* a project's sample slots, at most: a firmware with more (Digiwerk: 1,143)
+                                                 * builds ids.c itself with its own number, a multiple of 32; Multitone's
+                                                 * services are built with this one, and do nothing for a larger pool_n */
 #define MT_IDS_POOL   512u
+#endif
 #define MT_IDS_PASS   4096u
 /* THE SWEEPS, IN SLICES (2026-12-22, Wishes' CPU study cfcpu2, the User's yes): a poll looks at a slice of the pool's
  * slots and of the library's entries, not all of them, sized by the audio frames since the last poll so that a whole
@@ -187,13 +191,13 @@ struct mt_ids {
 #define MT_IDS_BUF    0x00400u                          /* 4.5 KB: whole sectors of frames, a slot's first sector */
 #define MT_IDS_UNAME  0x01600u                          /* USED IN: the listed projects' names, 128 x 17 */
 #define MT_IDS_PH     0x02000u                          /* the pool's hashes */
-#define MT_IDS_PK     0x02800u                          /* ... the key each was found for */
+#define MT_IDS_PK     (MT_IDS_PH + 4u * MT_IDS_POOL)     /* ... the key each was found for */
 #define MT_IDS_IDH    0x10000u                          /* the library's hashes */
 #define MT_IDS_IDT    0x20000u                          /* ... their ties */
 #define MT_IDS_SC     0x30000u                          /* a whole sidecar (MT_SP_LMAX) */
 #define MT_IDS_BYTES  (MT_IDS_SC + MT_SP_LMAX)
 _Static_assert(sizeof(struct mt_ids) <= MT_IDS_BUF && MT_IDS_BUF + MT_IDS_PASS + 512u <= MT_IDS_UNAME
-               && MT_IDS_UNAME + 128u * 17u <= MT_IDS_PH && MT_IDS_PK + 4u * MT_IDS_POOL <= MT_IDS_IDH,
+               && MT_IDS_POOL % 32u == 0 && MT_IDS_UNAME + 128u * 17u <= MT_IDS_PH && MT_IDS_PK + 4u * MT_IDS_POOL <= MT_IDS_IDH,
                "the identity engine's block");
 
 void mt_ids_poll(const struct mt_ids_host *h, struct mt_ids *st);                       /* every UI pass */

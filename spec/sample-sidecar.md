@@ -108,7 +108,7 @@ it is 24,644 (49 sectors).
 | 1 | ENGINES | the writer runs engines that play samples |
 | 2 | REFS | the REFERENCED bits are complete: every sound, kit and p-lock was looked at |
 | 3 | PENDING | some entries have no hash yet (NOHASH without NOTPCM16); the writer writes this sidecar again, same tie, when it has them |
-| 4 | MORE | the project used more than 768 samples; the rest are not listed |
+| 4 | MORE | the project used more than 768 samples; the rest are not listed. A reader that does not find a sample in it says "not known", never "not used" |
 | 5..15 | | zero |
 
 A sidecar with POOLS 0 and ENGINES 0 says "this writer plays no samples and reads no pool": stock 1.12's (5.1).

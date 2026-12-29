@@ -232,7 +232,7 @@ static void sp_write(const struct mt_ids_host *h, struct mt_ids *st, int slot)
 {
     struct mt_sp_head hd;
     mt_u8 *sc = SC(st);
-    mt_u32 n = 0, pending = 0, hash, frames, fmt, libid;
+    mt_u32 n = 0, pending = 0, more = 0, hash, frames, fmt, libid;
     int refs_ok = !h->refs(st->refs);
     for (mt_u32 i = 0; i < MT_SP_LMAX / 4u; i++)
         ((mt_u32 *)sc)[i] = 0;
@@ -240,6 +240,10 @@ static void sp_write(const struct mt_ids_host *h, struct mt_ids *st, int slot)
         int s = pool_id(h, st, k, &hash, &frames, &fmt, &libid);
         if (s < 0)
             continue;
+        if (n == MT_SP_NMAX) {                      /* (the format's most: said, never left out silently) */
+            more = MT_SP_MORE;
+            break;
+        }
         mt_u32 f = MT_SP_POOL | (libid ? MT_SP_LIBRARY : 0u)
                    | (refs_ok && (st->refs[k >> 5] >> (k & 31) & 1u) ? MT_SP_REFERENCED : 0u);
         if (!s)
@@ -256,7 +260,7 @@ static void sp_write(const struct mt_ids_host *h, struct mt_ids *st, int slot)
         return;
     hd.tie = mt_slot_tie(BUF(st));
     hd.writer = st->writer;
-    hd.flags = MT_SP_POOLS | MT_SP_ENGINES | (refs_ok ? MT_SP_REFS : 0u) | pending;
+    hd.flags = MT_SP_POOLS | MT_SP_ENGINES | (refs_ok ? MT_SP_REFS : 0u) | pending | more;
     hd.version = st->version;
     hd.saves = 1;
     hd.n = n;
@@ -373,6 +377,8 @@ static mt_u32 slice_of(mt_u32 all, mt_u32 dt, mt_u32 ticks, mt_u32 lo, mt_u32 hi
 /* -- the guest's UI loop, every pass ------------------------------------------------------------------------------ */
 void mt_ids_poll(const struct mt_ids_host *h, struct mt_ids *st)
 {
+    if (st->pool_n > MT_IDS_POOL)
+        return;                                     /* a pool this build's arrays do not hold: nothing known */
     if (!st->id_state && ready(h)) {
         st->id_state = h->read_n(MT_IDS_SECTOR, 0x10000u, IDH(st)) || h->read_n(ID_TIES, 0x10000u, IDT(st)) ? -1 : 1;
         for (mt_u32 s = 0; s < MT_IDS_POOL; s++)

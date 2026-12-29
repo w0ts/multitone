@@ -7,6 +7,7 @@ What it reads and checks, each against its spec:
   stamp-sN      project slot N's stamp at 0x4D8002 + N, tied to that slot's header sector (spec/envelope.md 6)
   cells         every DN2W cell in 0x5D8000..0x5EE7FF (spec/envelope.md 4), the record it holds (3), and the project
                 stamp a project settings' record carries (5)
+  library       the shared sample library at 0x700000 (spec/sample-library.md), and a Digiwerk library inside its range
   sidecar-pN    place N's sample sidecar at 0x4D8100 + 64 N (spec/sample-sidecar.md 7), tied to slot N's header sector
 
 A full image has sector n at byte n x 512; a dump starts at sector BASE. A sector outside it is "not in the image".
@@ -16,6 +17,7 @@ from __future__ import annotations
 import pathlib
 from typing import Iterator
 
+from . import library as L
 from . import mtdata as M
 from . import sidecar as SC
 from .guest import FAIL, INFO, PASS, Result
@@ -366,4 +368,4 @@ def check_cells(d: Drive, every: bool = False) -> list[Result]:
 def check(d: Drive, every: bool = False) -> list[Result]:
     """every record of Multitone's on the +Drive image D"""
     return (check_root(d) + check_fw_slots(d) + check_ws_stamp(d) + check_slot_stamps(d) + check_sidecars(d)
-            + check_cells(d, every))
+            + check_cells(d, every) + L.check_library(d, every))

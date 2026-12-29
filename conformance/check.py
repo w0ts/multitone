@@ -104,7 +104,7 @@ def main(argv: list[str]) -> int:
                     help="the +Drive images before and after a guest boot: check the boot rule")
     ap.add_argument("--declare", default="", metavar="RANGES",
                     help="with --boot-drive: sectors allowed to change, FIRST[-LAST],... (stock's own saves)")
-    ap.add_argument("--all", action="store_true", help="with --drive: list every valid cell too")
+    ap.add_argument("--all", action="store_true", help="with --drive: list every valid cell too, and check every sample's frames")
     a = ap.parse_args(argv)
     if a.firmware is None and a.drive is None and a.boot_drive is None:
         ap.error("give a firmware file, --drive IMAGE, --boot-drive BEFORE AFTER, or a mix")

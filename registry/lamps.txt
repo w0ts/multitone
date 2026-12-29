@@ -22,5 +22,6 @@
 0x2006 | terrain  | w0ts | terrain-dn2's TERRAIN (em), lampised by Wishes (AGPL-3.0)
 0x2007 | voyce    | w0ts | Voyce's singing voice (shhimhuntingrabbits, AGPL-3.0; voices VocalSet, CC BY 4.0), a genie of Wishes
 0x2008 | waverid  | w0ts | Waverider, dn2mk2's wavetable machine (De-Pattern, AGPL-3.0), a genie of Wishes
+0x2009 | loop     | w0ts | LOOP, an always-recording looper (Wishes' own; after the idea of Overtone's LOOP), a genie of Wishes
 0x200A | thru     | w0ts | THRU, another track's sound through this track's chain (Wishes' own; after the idea of Overtone's THRU), a genie of Wishes
 0x3F7F | widetest | w0ts | TEST ONLY, never published: the wide machine checks of Wishes' gate (the last number)

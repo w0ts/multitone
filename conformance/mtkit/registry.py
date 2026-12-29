@@ -1,4 +1,4 @@
-"""The registry (registry/firmwares.txt, registry/formats.txt, registry/lamps.txt): read, and checked for overlaps.
+"""The registry (registry/firmwares.txt, formats.txt, lamps.txt, foreign.txt): read, and checked for overlaps.
 
 Used by registry/check.py (every pull request) and by conformance/check.py --registry (a build against its own line).
 Standard library only. The rules are in the files' headers and in spec/data-rule.md.
@@ -81,10 +81,22 @@ class Lamp:
 
 
 @dataclass(frozen=True)
+class Foreign:
+    """a +Drive format of a firmware that has not joined (foreign.txt)"""
+    magic: str
+    firmware: str
+    drive: Range
+    headers: tuple[int, ...]
+    what: str
+    line: int
+
+
+@dataclass(frozen=True)
 class Registry:
     firmwares: tuple[Firmware, ...]
     formats: tuple[Format, ...]
     lamps: tuple[Lamp, ...] = ()
+    foreign: tuple[Foreign, ...] = ()
 
     def firmware(self, number: int) -> Firmware | None:
         return next((f for f in self.firmwares if f.number == number), None)
@@ -222,13 +234,31 @@ def parse_lamps(text: str, name: str = "lamps.txt") -> tuple[Lamp, ...]:
     return tuple(out)
 
 
+def parse_foreign(text: str, name: str = "foreign.txt") -> tuple[Foreign, ...]:
+    out = []
+    for n, f in _rows(text, 5, name):
+        where = f"{name}:{n}"
+        if not _ID.match(f[0]):
+            raise RegistryError(f"{where}: magic {f[0]!r} must be 4 upper-case letters or digits")
+        r = _ranges(f[2], where)
+        if len(r) != 1:
+            raise RegistryError(f"{where}: one +Drive range, not {len(r)}")
+        heads = tuple(_value(x, where) for x in f[3].split(","))
+        if r[0].lo.base or r[0].hi.base or any(h.base for h in heads):
+            raise RegistryError(f"{where}: sectors, not END or CEIL: that firmware does not work them out as we do")
+        out.append(Foreign(f[0], _ascii(f[1], "firmware", where, 32), r[0], tuple(h.offset for h in heads), f[4], n))
+    return tuple(out)
+
+
 def load(folder: pathlib.Path) -> Registry:
     fw = folder / "firmwares.txt"
     fm = folder / "formats.txt"
     lp = folder / "lamps.txt"
+    fr = folder / "foreign.txt"
     return Registry(parse_firmwares(fw.read_text(encoding="utf-8"), fw.name),
                     parse_formats(fm.read_text(encoding="utf-8"), fm.name) if fm.exists() else (),
-                    parse_lamps(lp.read_text(encoding="utf-8"), lp.name) if lp.exists() else ())
+                    parse_lamps(lp.read_text(encoding="utf-8"), lp.name) if lp.exists() else (),
+                    parse_foreign(fr.read_text(encoding="utf-8"), fr.name) if fr.exists() else ())
 
 
 def _lamp_faults(reg: Registry) -> list[str]:
@@ -244,6 +274,31 @@ def _lamp_faults(reg: Registry) -> list[str]:
             for x in reg.lamps if not LAMP_MIN <= x.number <= LAMP_MAX]
     out += [f"line {f.line} ({f.id}): number {f.number:#x} above {FIRMWARE_MAX:#x} (lamps take {LAMP_MIN:#x}..)"
             for f in reg.firmwares if f.number > FIRMWARE_MAX]
+    return out
+
+
+def _foreign_faults(reg: Registry) -> list[str]:
+    out = []
+    for i, f in enumerate(reg.foreign):
+        lo, hi = f.drive.lo.offset, f.drive.hi.offset
+        if lo > hi or not f.headers or not all(lo <= h <= hi for h in f.headers):
+            out.append(f"foreign line {f.line}: {f.magic}'s headers are not inside {lo:#x}..{hi:#x}")
+        if reg.format(f.magic):
+            out.append(f"foreign line {f.line}: {f.magic} is in formats.txt: a firmware that joined has no line here")
+        for g in reg.foreign[i + 1:]:
+            if g.magic == f.magic or _overlap((lo, hi), (g.drive.lo.offset, g.drive.hi.offset)):
+                out.append(f"foreign line {f.line}: {f.magic} {lo:#x}..{hi:#x} and line {g.line} ({g.magic}) overlap or share a magic")
+    return out
+
+
+def foreign_overlaps(reg: Registry, sectors: int) -> list[str]:
+    """not faults, nobody can be asked to move: the registered ranges each line of foreign.txt reaches into"""
+    out = []
+    for f in reg.foreign:
+        a = f.drive.lo.offset, min(f.drive.hi.offset, sectors - 1)
+        hit = [m.id for m in reg.firmwares if any(_overlap(a, r.at(sectors)) for r in m.drive)]
+        out.append(f"{f.magic} ({f.firmware}) {a[0]:#x}..{a[1]:#x} reaches into {', '.join(hit) or 'no registered range'} "
+                   f"on a {sectors:,}-sector device")
     return out
 
 
@@ -292,7 +347,7 @@ def _ram_faults(fw: tuple[Firmware, ...]) -> list[str]:
 
 def check(reg: Registry) -> list[str]:
     """every rule of the files' headers -> the faults, one line each (empty: the registry is good)"""
-    out = _lamp_faults(reg)
+    out = _lamp_faults(reg) + _foreign_faults(reg)
     fw, fm = reg.firmwares, reg.formats
     for key, label in ((lambda f: f.number, "number"), (lambda f: f.id, "id")):
         seen: dict = {}

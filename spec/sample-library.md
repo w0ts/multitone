@@ -2,7 +2,7 @@
 
 Status: **a description of the format as it is** (2026-12-29), so that a firmware or a tool can read it, and write it
 without breaking the others. The format is upstream's (De-Pattern, dn2mk2); Wishes added the parts marked W. Its owner
-alone changes its layout (`spec/data-rule.md` 1.2). Section 7 lists what is only proposed.
+alone changes its layout (`spec/data-rule.md` 1.2). Section 7 lists what is only proposed; section 9 what a writer keeps out of.
 
 A firmware that joins it can take the kit's code: `kit/csrc/mtlib/` (AGPL or MIT, at your choice).
 
@@ -114,9 +114,8 @@ Proposals, none decided; each needs the format's owner (De-Pattern) and the firm
 1. **Multi-samples and beats** (Digiwerk 0.7 has both): proposed in `spec/multi-samples.md`, in tables of their own. Each sound
    stays an ordinary entry here, so this format does not change.
 2. **More folders:** Digiwerk has 512, this has 224.
-3. **A library of another firmware on the same card.** Digiwerk 0.7 keeps its own (`DWS5` at sector 0x888000, its data up to
-   the card's end; samples of 0.6 at 0x7C0000..0x887FFF), inside this library's range. Neither looks for the other yet: past
-   the first sector of theirs, new samples overwrite each other. `check.py --drive` reports it.
+3. **One library with Digiwerk.** Its own lies inside this one's range. Members keep out of it (section 9); it does not look for
+   this one yet, so it can still write over samples placed there earlier, or put its first library where samples already lie.
 
 ## 8. The commands a host manages it with
 
@@ -145,10 +144,37 @@ u16 entry number, `f` a u8 folder; parent 0xFF is the top. The web manager's Sam
 | 82 | FOLDERS' names' ends | f | four times 7 letters |
 | 102 | PAGE | u8 0 samples or 1 folders, u16 from | u8 what, u16 next (0xFFFF none), u16 samples, then as many as fit: k, u32 frames, f, u8 format, u8 length, name; or f, parent, u8 length, name |
 | 103 | RENAME | u8 0 a sample or 1 a folder, u16 which, name | |
-| 107 | FREE | | u32 free sectors, u32 the longest run of them (the largest sample that fits); what is kept out is not free |
+| 107 | FREE | | u32 free sectors, u32 the longest run of them (the largest sample that fits); what is kept out (section 9) is not free |
 
 375 sectors are a second of int16 stereo or float mono at 48 kHz, two seconds of int16 mono. Wishes 2.2.0 does not answer 107
 (status 2): a host then adds up the free runs from READ's index itself.
 
 Which projects use a sample (104 USED IN): `kit/csrc/mtdata/usedin.h`, `mt_usedin_rx`. Multi-samples and beats (105, 106):
 `spec/multi-samples.md` 7. Raw blocks instead of WRITE: `spec/fast-transfer.md`.
+
+## 9. What a writer keeps out of
+
+A firmware that has not joined may keep a library of its own inside 0x700105..CEIL-1. `registry/foreign.txt` lists those known.
+Before a writer places anything new (a sample; the library's other parts lie below them all) it looks for each:
+
+| there | means | kept out, [first, end) |
+|---|---|---|
+| `DWS5` at 0x888000 or 0x888008, version 5, CRC-32 of bytes 0..507 at +508 right, +8 zero | Digiwerk 0.7 | 0x888000 .. 0x2E1A000 |
+| the same with +8 not zero | 0.7, which took 0.6's samples over where they lie | 0x7C0000 .. 0x2E1A000 |
+| `DWS5` with a wrong CRC or another version | a write cut short, or a later one | 0x7C0000 .. 0x2E1A000 |
+| `DWS4` at 0x7C0000 or 0x7C0030, no `DWS5` | Digiwerk 0.6 | 0x7C0000 .. 0x888000 |
+| one of the four sectors cannot be read | not known, so taken as there | as if it held its magic, damaged |
+
+(the end: the device's, when that is smaller.) Words big-endian.
+
+- **The whole range, not the sectors in use.** Digiwerk puts a new sample in the first free place of its own range and does not
+  look for this library, so a free place there today is not free tomorrow. The cost: beside a 0.7 library this one has
+  0x700105..0x887FFF, 822 MB; beside 0.6's samples 402 MB. Then "no room".
+- **Only new samples.** One already in such a range stays listed, is read and played, and may be renamed, moved to another folder
+  or deleted. Its frames are not moved.
+- **Look when it matters:** the kit looks at every `mt_lib_read`; Wishes only when the place found reaches past 0x7C0000, so a
+  smaller library costs nothing. Four sectors read, nothing written, nothing remembered on the +Drive.
+- **Erasing.** An erase of the shared samples (stage 1's ERASE SAMPLES) leaves the range and says so. ERASE ALL MOD DATA and
+  ERASE EVERYTHING erase it with the rest; their question says so.
+
+In C: `kit/csrc/mtlib/foreign.c`; in Python: `foreign()` in `conformance/mtkit/library.py` (`check.py --drive` reports it).

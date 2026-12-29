@@ -137,6 +137,39 @@ class Refusals(unittest.TestCase):
                             for f in self.faults(swap(FIRMWARES, "\n6        | DRST", "\n0x2000   | DRST"))))
 
 
+class NotJoined(unittest.TestCase):
+    """foreign.txt: +Drive ranges of firmwares that have not joined"""
+    GOOD = "ABCD | Some 1.0 | 0x7C0000..0x7C00FF | 0x7C0000, 0x7C0030 | a library\n"
+
+    def faults(self, text: str) -> list[str]:
+        reg = R.load(REG)
+        return R.check(R.Registry(reg.firmwares, reg.formats, reg.lamps, R.parse_foreign(text)))
+
+    def test_the_real_file_is_what_the_kit_looks_for(self):
+        from mtkit import library as L
+        rows = {f.magic: (f.drive.lo.offset, f.drive.hi.offset + 1, f.headers) for f in R.load(REG).foreign}
+        self.assertEqual(rows, {"DWS4": (L.OLD_AT, L.NEW_AT, (L.OLD_AT, L.OLD_AT + 48)),
+                                "DWS5": (L.NEW_AT, L.NEW_END, (L.NEW_AT, L.NEW_AT + 8))})
+
+    def test_a_good_line(self):
+        self.assertEqual(self.faults(self.GOOD), [])
+
+    def test_bad_lines(self):
+        for bad, word in ((self.GOOD.replace("0x7C0030", "0x7C0100"), "headers"), (self.GOOD.replace("ABCD", "DN2L"), "formats.txt"),
+                          (self.GOOD + self.GOOD.replace("ABCD", "ABCE"), "overlap")):
+            with self.subTest(word):
+                self.assertTrue(any(word in f for f in self.faults(bad)), self.faults(bad))
+        for bad in (self.GOOD.replace("0x7C00FF", "END"), self.GOOD.replace("ABCD", "abcd"), self.GOOD.replace(" | a library", "")):
+            with self.subTest(bad), self.assertRaises(R.RegistryError):
+                R.parse_foreign(bad)
+
+    def test_what_they_reach_into_is_said(self):
+        """Digiwerk 0.7's range runs to the +Drive's last sector: into the members' own ranges there"""
+        text = R.foreign_overlaps(R.load(REG), 48_340_992)
+        self.assertEqual(len(text), 2)
+        self.assertIn("DPAT, RIFT, OVTN, DRST", text[1])
+
+
 class Lamps(unittest.TestCase):
     """registry/lamps.txt: numbers 0x2000..0x3FFF, each number and lamp id once (spec/envelope.md 3.1)"""
 

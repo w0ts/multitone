@@ -1,6 +1,6 @@
 # The Multitone registry
 
-Two files, read by every Multitone firmware's build and by the conformance kit:
+Four files, read by every Multitone firmware's build and by the conformance kit:
 
 - `firmwares.txt`: one line per firmware: its number, a 4-letter id, its brand and name (its identity,
   `spec/identity.md`), the machine-type block it gives its own engines, its +Drive ranges, its RAM ranges, and the
@@ -9,6 +9,8 @@ Two files, read by every Multitone firmware's build and by the conformance kit:
 - `lamps.txt`: one line per published lamp: its number (0x2000..0x3F7F), its lamp id as in its header, its
   publisher. A lamp's machines are stored as wide types under that number (`spec/envelope.md` 3.1), in every
   firmware that loads it.
+- `foreign.txt`: +Drive ranges of firmwares that have not joined, read from their public source, so that members find
+  their data and leave it alone (`spec/sample-library.md` 9). Not a registration: it reserves nothing.
 
 The rules (in the files' headers, and in `spec/data-rule.md`): no number, id or machine type twice; no two lines'
 +Drive ranges overlap, on every device size; no firmware's RAM overlaps the kernel's or stock's; a format lies inside

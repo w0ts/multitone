@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check Multitone's registry: registry/firmwares.txt, registry/formats.txt and registry/lamps.txt.
+"""Check Multitone's registry: registry/firmwares.txt, formats.txt, lamps.txt and foreign.txt.
 
     python3 registry/check.py [FOLDER]          (default: this file's folder)
 
@@ -17,7 +17,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 
 def main(argv: list[str]) -> int:
     sys.path.insert(0, str(HERE.parent / "conformance"))         # the kit's package (mtkit)
-    from mtkit.registry import DEVICE_SIZES, RegistryError, ceiling, check, load
+    from mtkit.registry import DEVICE_SIZES, RegistryError, ceiling, check, foreign_overlaps, load
     folder = pathlib.Path(argv[0]) if argv else HERE
     try:
         reg = load(folder)
@@ -28,8 +28,12 @@ def main(argv: list[str]) -> int:
     for f in faults:
         print(f"FAIL  {f}")
     ceils = ", ".join(f"{s:,} sectors: {ceiling(s):#x}" for s in DEVICE_SIZES)
-    print(f"\n{len(reg.firmwares)} firmwares, {len(reg.formats)} formats, {len(reg.lamps)} lamps; "
+    print(f"\n{len(reg.firmwares)} firmwares, {len(reg.formats)} formats, {len(reg.lamps)} lamps, "
+          f"{len(reg.foreign)} formats of firmwares that have not joined; "
           f"library ceiling {ceils}")
+    for s in DEVICE_SIZES:
+        for text in foreign_overlaps(reg, s):
+            print(f"note  {text}")
     print(f"{len(faults)} fault(s)" if faults else "the registry is consistent")
     return 1 if faults else 0
 

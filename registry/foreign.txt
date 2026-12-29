@@ -1,0 +1,18 @@
+# +Drive ranges of firmwares that have NOT joined Multitone, known from their public source. Not a registration: these
+# firmwares do not read this registry, take no number, and may change without telling anyone. The list exists so that a
+# member finds their data and leaves it alone (spec/sample-library.md 9; kit/csrc/mtlib/foreign.c).
+#
+# One line per format:
+#   magic           4 upper-case letters or digits, as at the start of its header; not a magic of formats.txt
+#   firmware        whose it is, and the versions seen
+#   +Drive range    LO..HI, both included: everywhere it may write
+#   headers         the sectors that hold its magic when it is there
+#   what            a few words, and the source read
+#
+# registry/check.py checks the syntax, that no two lines overlap, that the headers lie inside the range, and prints which
+# registered ranges each overlaps: those members and that firmware can overwrite each other on one unit.
+# A firmware that joins gets a line in firmwares.txt and formats.txt, and its line here goes.
+#
+# magic | firmware     | +Drive range        | headers            | what
+DWS4    | Digiwerk 0.6 | 0x7C0000..0x887FFF  | 0x7C0000, 0x7C0030 | its sample library: the catalog twice, then the samples (store.c at 09c6a22: cat_read)
+DWS5    | Digiwerk 0.7 | 0x888000..0x2E19FFF | 0x888000, 0x888008 | its sample library: the superblock twice, the index, the samples to the end of a 48,340,992-sector +Drive (store.c at 09c6a22)

@@ -43,6 +43,10 @@ project is asked about (5).
 | **ERASE ALL MOD DATA** | every registered range of every firmware on this unit (stock's store excepted, Multitone's root and slots excepted) |
 | **REMOVE FIRMWARE <slot>** | one slot: its header first, then its sectors; the firmware's data stays |
 
+A firmware that has not joined (`registry/foreign.txt`) is no firmware of this registry, so no erase means it: an erase of
+the shared samples leaves its library and says so. ERASE ALL MOD DATA is the exception: it erases the
+registered ranges whole, that library inside them too, and its question must say so.
+
 Records shared in the cells hold sections of several firmwares; ERASE MOD DATA erases the cells only while no cell
 holds another firmware's section (otherwise it says so and leaves them to ERASE ALL MOD DATA).
 

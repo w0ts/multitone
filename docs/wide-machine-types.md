@@ -2,8 +2,8 @@
 
 Status: **the format is in Multitone 1.2.0** (2026-12-17): the spec (`spec/envelope.md` 3.1), the kit's library
 (`kit/csrc/mtdata/wtype.c`), the registry (`registry/lamps.txt`) and the conformance kit's checks
-(`conformance/mtkit/wide.py`). Stage 1 is unchanged: it neither reads nor writes wide types. Each firmware reads them
-when it adopts the format; Wishes adopts it in 2.0 (the User, 2026-12-17). No firmware writes them yet (section 4).
+(`conformance/mtkit/wide.py`). Wishes reads and writes them since 2.0.0 (its lamps). Stage 1 never
+writes one of its own; from 1.3.0 a wide sound loaded and saved again under 1.12 + Multitone keeps its link, so its WTYPE (`spec/envelope.md` 3.1).
 Designed 2026-12-17. Asked by the User after Overtone 2.0's PRISM
 needed a type and every number of 0..62 was assigned (complex-ping/overtone#25; PRISM took RIFT's spare 49 meanwhile).
 **Hard requirement (the User): backward compatible.** Every project, firmware and +Drive that exists today keeps
@@ -120,7 +120,8 @@ No hash or stand-in choice is needed: the older firmware's own load turns the by
 
 - Sounds in other places: the kit's sounds, the sound pool, sound locks in patterns, SysEx sound dumps, Overbridge,
   stock's preset index (it keeps byte 244 per preset [M: Wishes' `csrc/presets/engfilt.c`]).
-- Stage 1: whether its own saver (stock 1.12 inside Multitone) keeps sound links.
+- Stage 1's own saver (stock 1.12) zeroes a sound's link (measured in the emulator, 2026-12-29); since 1.3.0 stage 1 puts it back on a sound
+  that was not edited, for up to 255 different records at a time. An edited one becomes FM TONE. Plain 1.12 loses the link.
 - Cell room: a sound's record grows by WTYPE (2 B plus its tag and length: 6 B).
 
 ## 6. State and next

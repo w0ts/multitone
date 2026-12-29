@@ -14,6 +14,11 @@
  *       values still hash the same is saved with its stashed type. An edited sound (any value of 94..241 changed), a
  *       machine change (its values reset) or a pasted sound (another sound's values) is saved as stock saves it.
  *
+ *   (1.3.0) a wide type (0x80 up, spec/envelope.md 3.1) is only half of its machine: the other half, WTYPE, is in the sound's
+ *       record, which stock's round trip loses with the link (the seven words WL below, zeroed). The link is stashed with
+ *       the type, once for each record (LINKS of them, freed when no stash names them), and put back with it. No place left:
+ *       the byte alone, as 1.2 did (the machine shows as unknown, its values kept).
+ *
  * No question of its own (the User, 2026-12-04: "we had a perfectly okay notice before"). v1.0's B1 (every slot
  * write-protected, the power-off bank deferred, its own window "WISHES MACHINES / SAVING LOSES THEM") is gone: a
  * project Wishes stamped is asked about by the slot check before it loads (csrc/mtdata/slotchk112.c: "MADE WITH
@@ -84,6 +89,51 @@ static u32 o_addr[OTHERS] D_, o_hash[OTHERS] D_;
 static u8 o_type[OTHERS] D_;
 static u32 o_next D_ = 0;
 
+/* a wide sound's link: seven words of the stored sound, at 36, 44 .. 84 (csrc/wishes/wish.h WL_STORED) */
+#define LINKS   256u                                      /* place 0: none */
+#define WL(k)   (36u + 8u * (k))
+#define WL_HEAD 0x57u                                     /* 'W' */
+static u8 links[LINKS][14] D_;
+static u8 k_link[KIT_SOUNDS] D_;
+static u8 o_link[OTHERS] D_;
+static u8 named[LINKS / 8u] D_;
+u32 s1t_links D_ = 0;           /* saves given back their link */
+
+static u8 link_keep(const u8 *stored)
+{
+    u32 k, n, room = 0;
+    if (stored[TYPE_STORED] < 0x80u || stored[WL(0)] != WL_HEAD)
+        return 0;
+    for (k = 1; k < LINKS; k++) {
+        for (n = 0; n < 7u && links[k][2u * n] == stored[WL(n)] && links[k][2u * n + 1u] == stored[WL(n) + 1u]; n++)
+            ;
+        if (n == 7u)
+            return (u8)k;
+        if (!links[k][0] && !room)
+            room = k;
+    }
+    if (!room) {                                          /* those no stash names any more are free */
+        for (k = 0; k < LINKS / 8u; k++)
+            named[k] = 0;
+        for (k = 0; k < KIT_SOUNDS + OTHERS; k++) {
+            n = k < KIT_SOUNDS ? (k_type[k] ? k_link[k] : 0u) : o_type[k - KIT_SOUNDS] ? o_link[k - KIT_SOUNDS] : 0u;
+            named[n >> 3] |= (u8)(1u << (n & 7u));
+        }
+        for (k = LINKS - 1u; k; k--)
+            if (!(named[k >> 3] >> (k & 7u) & 1u)) {
+                links[k][0] = 0;
+                room = k;
+            }
+        if (!room)
+            return 0;
+    }
+    for (n = 0; n < 7u; n++) {
+        links[room][2u * n] = stored[WL(n)];
+        links[room][2u * n + 1u] = stored[WL(n) + 1u];
+    }
+    return (u8)room;
+}
+
 static u32 hash(const u8 *stored)
 {
     u32 h = 2166136261u;                                  /* FNV-1a */
@@ -130,6 +180,8 @@ void s1t_load(u32 live, const u8 *stored)
     }
     u32 h = hash(stored);
     if (k >= 0) {
+        k_type[k] = 0;                                    /* (what it named before is free for the look) */
+        k_link[k] = link_keep(stored);
         k_type[k] = (u8)type;
         k_hash[k] = h;
     } else {
@@ -137,6 +189,8 @@ void s1t_load(u32 live, const u8 *stored)
             k = (int)o_next;
             o_next = (o_next + 1u) % OTHERS;
         }
+        o_type[k] = 0;
+        o_link[k] = link_keep(stored);
         o_addr[k] = live;
         o_type[k] = (u8)type;
         o_hash[k] = h;
@@ -148,12 +202,14 @@ void s1t_load(u32 live, const u8 *stored)
 void s1t_save(u8 *stored, u32 live)
 {
     int k = kit_index(live);
-    u32 type, h;
+    u32 type, h, wl;
     if (k >= 0) {
+        wl = k_link[k];
         type = k_type[k];
         h = k_hash[k];
     } else if ((k = other_index(live)) >= 0) {
         type = o_type[k];
+        wl = o_link[k];
         h = o_hash[k];
     } else
         return;
@@ -165,6 +221,13 @@ void s1t_save(u8 *stored, u32 live)
     }
     stored[TYPE_STORED] = (u8)type;
     s1t_restored++;
+    if (wl) {
+        for (u32 n = 0; n < 7u; n++) {
+            stored[WL(n)] = links[wl][2u * n];
+            stored[WL(n) + 1u] = links[wl][2u * n + 1u];
+        }
+        s1t_links++;
+    }
 }
 
 static u32 mask(void)

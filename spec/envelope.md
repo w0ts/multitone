@@ -67,8 +67,10 @@ always; 255 is stock's own value and is read the same way. **Top bit 1** (0x80..
 - **Older readers:** stock's loader keeps a stored type only when `(type + 1) & 0xFF < 6`, so a wide byte loads as
   FM TONE with every other value kept (measured on 1.12, `kit/csrc/multitone/s1type.c`), on stock and on every
   firmware that only widens that bound (Wishes). Its save then writes 0: the flag is gone and the sound is an FM TONE
-  sound. Stage 1's type guard puts the byte back on an untouched save, and a member keeps WTYPE, so such a sound comes
-  back whole. Nothing that existed before has its meaning changed.
+  sound. Stage 1's type guard puts the byte back on an untouched save; **from stage 1 1.3.0 the sound's link too**, so its
+  record with WTYPE is found again and the sound comes back whole (emulator). Before, stock's saver had zeroed the link: the byte
+  came back and WTYPE did not, an unknown machine with its values kept. It holds 255 different records at a time; past them, as
+  before. Nothing that existed before has its meaning changed.
 
 Reference: `kit/csrc/mtdata/wtype.c` (`mt_wtype_read`, `mt_wtype_write`, `mt_wtype_clear`); in Python
 `conformance/mtkit/wide.py`, checked against the C by `conformance/tests/test_wide.py`.
@@ -91,6 +93,8 @@ written whole, once, and never rewritten while a link may name it.
 | 19 | 1 | the spelling: 2 = an envelope (link version 2); 0 or 1 = section 3 alone (version 1). Lets a reader with no link (an erase's look) tell them apart |
 | 20 | 488 | the record, then zeros |
 | 508 | 4 | check: `a = 1, b = 0; for each byte of 0..507: a += byte, b += a` (u32 wrap), then `(b << 16 ^ a) ^ 0x57495348` |
+
+A member's reference code: `kit/csrc/mtdata/cell.c` (`mt_cell_read`, `mt_cell_write`; host-tested, `conformance/tests/test_cell_c.py`).
 
 ## 5. The kernel's section (number 1): the project stamp
 

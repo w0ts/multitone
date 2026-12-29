@@ -24,6 +24,9 @@ and tested in the emulator gates: stamps, checks and questions in Wishes and sta
 |---|---|
 | `docs/design.md` | the full design study (multi-boot, the shared data rule, the kernel as a component) |
 | `spec/identity.md` | the firmware identity, the open list, and a proposed binary record (a proposal) |
+| `spec/sample-analysis.md` | each sample's stored waveform and transients |
+| `spec/multi-samples.md` | multi-samples and a sample's beats, shared by the firmwares (a proposal) |
+| `spec/projects.md` | managing projects from a host: stock's own file commands, and what a member does for them |
 | `registry/firmwares.txt` | the firmware registry: one line per firmware (proposal; first entries) |
 | `site/about.html` | the About page (shared w0ts style, teal accent) |
 | `site/manager.html` | the device manager page (firmwares, projects, presets, kits, backups, samples over USB) |

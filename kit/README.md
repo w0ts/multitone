@@ -15,7 +15,7 @@ works unchanged:
 |---|---|
 | `csrc/multitone/` | stage 1 (`stage1.c`, `kernel.c`, `s1*.c`, `s1*.S`, `nobs.c`, `depack.S`, ...), the early decision (`early/`), the shared headers (`s1.h`, `mt.h`, `guest.h`, `fgsites.h`, `hlrec.h`, `progress.h`, `ipbox.h`), the notice box (`msg.c`), the data question (`s1quest.c`), and the guest receiver (`guestrx.c`: 7D 03 and the healthy report) |
 | `csrc/mtdata/` | the shared data rule: boot records (`boot.c`, `boot112.*`), records and stamps (`record.c`, `stamp.c`), the slot check (`slotchk*.c`, `slotchk112.S`), the services (`services.c`, `services.h`, `svstub.c`, `svstub.S`), the sample sidecar (`sidecar.c`, `sidecar.h`), identities (`ids.c`), which projects use each library sample (`usedin.c`, `usedin.h`: what a firmware calls), a sample's identity (`lookup3_dt2.*`, Bob Jenkins' lookup3); the stored waveforms and transients (`peaks.c`, `peaks.h`; spec/sample-analysis.md) |
-| `csrc/mtlib/` | the shared sample library on the +Drive (`library.c`, `library.h`: read, filled, tidied, with ranges kept out for another firmware's data) and the commands a host manages it with (`librx.c`). New code from `spec/sample-library.md`; tested on a computer, not in a firmware yet. Wishes has its own (`csrc/sampler/lib.c`); multi-samples and a sample's beats, root and loop (`multi.c`, `multi.h`; spec/multi-samples.md, a proposal) |
+| `csrc/mtlib/` | the shared sample library on the +Drive (`library.c`, `library.h`: read, filled, tidied, with ranges kept out for another firmware's data) and the commands a host manages it with (`librx.c`). Multi-samples and a sample's beats, root key and loop (`multi.c`, `multi.h`) with their commands (`multirx.c`, `spec/multi-samples.md`): Wishes 2.2 answers them. The library is new code from `spec/sample-library.md`; tested on a computer, not in a firmware yet. Wishes has its own (`csrc/sampler/lib.c`); multi-samples and a sample's beats, root and loop (`multi.c`, `multi.h`; spec/multi-samples.md, a proposal) |
 | `csrc/mtusb/` | the fast USB transfer (`usbxfer.c`, `usbxfer.h`: a USB mode of our own, samples as raw blocks at 5 to 7 MB/s, both ways), the switch a host asks it with (`usbtmp.c`, command 87), and the USB hooks for a firmware without USB modes of its own (`usbhook.c`, `usbhook.S`) |
 | `csrc/devtest/` | Wishes' test channel (`devtest.c`, `whitelist.c`), the debug monitor (`monitor.c`), dumps, fault and profile records, USB configuration |
 | `csrc/sampler/mtguest.c` | a member's own healthy report (RIFT, Overtone), for a firmware without Wishes' `mt_healthy` |
@@ -39,6 +39,16 @@ sets the ones it needs on its compiler line (`-DNAME` or `-DNAME=VALUE`).
 | `DT_LABEL_RUNTIME` | `devtest/devtest.c` | BUILDINFO's label is `dt_build_label[16]`, set by the firmware at run time (DigiRust) |
 | `DT_STAGE1` | `devtest/devtest.c` | the label "mt-stage1" (stage 1's debug chunk) |
 | `MTG_SEC` | `sampler/mtguest.c` | the healthy report's sector at a fixed address instead of BSS (RIFT) |
+
+## Notes for other compilers
+
+Found while building the kit into a firmware with `m68k-elf-gcc` 16 (2026-12-29):
+
+- Its `uint32_t` is `unsigned long`; the kit's `u32` is `unsigned int`. Add `-D__UINT32_TYPE__="unsigned int"`.
+- `svstub.S` and the other `.S` files need the C preprocessor: compile them with `gcc -c`, not plain `as`.
+- gcc may turn a cleared struct into a call of `memset`, which stock does not offer: check the link for undefined names.
+
+Projects need no kit code: `spec/projects.md`.
 
 ## How a firmware references it
 

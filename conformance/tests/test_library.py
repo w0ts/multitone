@@ -71,6 +71,14 @@ class Library(unittest.TestCase):
         self.assertEqual([e.index for e in entries], [0])
         self.assertEqual(sorted(folders), [0, 1])
 
+    def test_a_damaged_header_is_a_fault(self):
+        for at in (L.LIB, L.EXT, L.FOLD_HI, L.FOLD_H2):
+            d = image({0: entry(L.DATA, 300)})
+            d.s[at] = b"\1" + d.s[at][1:]
+            self.assertIn(f"the header at {at:#x} is damaged", [r.text for r in L.check_library(d) if r.status == FAIL])
+            d.s[at] = b"\xff" * 512
+            self.assertNotIn(FAIL, [r.status for r in L.check_library(d)])
+
     def test_a_torn_entry_is_free(self):
         torn = bytearray(entry(L.DATA, 300))
         torn[30] ^= 1

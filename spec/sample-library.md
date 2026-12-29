@@ -39,8 +39,19 @@ Big-endian words, the rest of the sector zero:
 
 `K` is 0x5AA5C33C for `DN2L`, 0xA55AC33C for `DN2X`, 0x3CC35AA5 for both `DN2F`.
 
-- No valid superblock: there is no library. A reader shows none; a writer makes one (section 6).
-- No valid `DN2X` or `DN2F`: that part is empty. It is not an error, an older firmware made the library.
+A header sector is one of four things (2026-12-29; before, whatever was not right counted as never made, and one wrong bit
+let the next sample be written over up to 14,336 entries and their samples):
+
+| the sector | the superblock | `DN2X`, `DN2F` |
+|---|---|---|
+| **right** (magic, version, capacity, check) | the library | that part counts |
+| **never made:** all zeros, or all ones | no library: a reader shows none, a writer makes one (section 6) | that part is empty; not an error, an older firmware made the library |
+| **another version's:** magic and check right, version or capacity not | refuse: nothing is written | the same |
+| **damaged:** anything else | read the rest. A good entry in either half, or folder 0 `INCOMING`: the library, damaged. Neither: no library | read the part. `DN2X`: at least one good entry, each judged by its own check. `DN2F`: one of magic, capacity, check still right (a folder's record has no check). Else: never made |
+
+- A damaged header is written again, one sector, before the next new sample or folder, never at power-on.
+- A sector that cannot be read is **not known**: nothing new is stored, the host or the user gets the refusal, and it is read
+  again. Never take it for empty.
 - The superblock says 2,048 for ever. `DN2X`'s header says whether there are more.
 
 ## 3. An entry (64 bytes, **little-endian**)

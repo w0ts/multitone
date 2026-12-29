@@ -42,6 +42,7 @@ struct mt_lib {
     mt_u32 keep[MT_LIB_KEEPS][2], keeps;        /* sectors [lo, hi) never written: another firmware's; [0] as found */
     mt_u32 foreign;                             /* whose [0] is: MT_FOREIGN_* bits, 0 none */
     mt_u32 parts;                               /* bit 0 the entries past 2,047, 1 folders 64.., 2 folders 128.. */
+    mt_u32 torn;                                /* the same bits, 3 the superblock: a damaged header, written again before anything new */
     mt_u32 samples;
     mt_u32 taken[MT_LIB_CAP / 32u];
     mt_u8 parent[MT_LIB_FOLDERS], depth[MT_LIB_FOLDERS];

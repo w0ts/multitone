@@ -160,6 +160,83 @@ class C(unittest.TestCase):
         self.assertEqual(d.rx(20, bytes(4))[0], 1)
         self.assertEqual(d.read()[0], [])
 
+    HEADS = ((L.LIB, L.MAGIC, L.CAP_LO), (L.EXT, L.MAGIC_X, L.CAP), (L.FOLD_HI, L.MAGIC_F, 128), (L.FOLD_H2, L.MAGIC_F, 224))
+
+    def damaged(self, n=100, **put) -> tuple[MemDrive, bytes]:
+        """a library with sample 3000 right after sample 0, N folders; PUT: extra sectors -> it, sample 3000's frames"""
+        body = random.Random(5).randbytes(2048)
+        d = image({0: entry(L.DATA, 1024), 3000: entry(L.DATA + 4, 1024, body=body)},
+                  {f: folder(f"F{f}") for f in range(2, n)})
+        d.s.update({L.DATA + 4 + k: body[512 * k:512 * k + 512] for k in range(4)})
+        return d, body
+
+    def still_there(self, d, body, n):
+        entries, folders = d.read()
+        self.assertEqual([e.sector for e in entries if e.index == 3000], [L.DATA + 4])
+        self.assertEqual(d.d.bytes_at(L.DATA + 4, 2048), body)
+        self.assertEqual([folders[f].name for f in range(2, n)], [f"F{f}" for f in range(2, n)])
+
+    def fill(self, d) -> list[int]:
+        return [*(d.send(b"NEW %d" % k, bytes(1024)) for k in range(3)), d.rx(17, b"MADE")[0]]
+
+    def test_one_wrong_bit_in_a_header(self):
+        """read as it was before the damage, nothing written; the header right again before the first new thing"""
+        for at, magic, cap in self.HEADS:
+            for bit in (0, 9, 32, 75, 127):
+                for n in (100, 200):
+                    with self.subTest(at=hex(at), bit=bit, n=n):
+                        was, body = self.damaged(n)
+                        h = bytearray(L.header(magic, cap))
+                        h[bit // 8] ^= 1 << bit % 8
+                        was.s[at] = bytes(h)
+                        d = self.dn2(was)
+                        self.assertEqual(d.writes, 0)
+                        self.assertEqual(self.fill(d), [0] * 4)
+                        self.assertEqual((d.d.s[at], d.log[0]), (L.header(magic, cap), (at, 1)))
+                        self.still_there(d, body, n)
+                        self.sound(d)
+
+    def test_a_header_put_right_and_a_power_cut(self):
+        for at, magic, cap in self.HEADS:
+            was, body = self.damaged()
+            was.s[at] = bytes([was.s[at][0] ^ 1]) + was.s[at][1:]
+            d = self.dn2(was)
+            d.cut = 0
+            self.assertTrue(all(self.fill(d)))
+            d.cut = None
+            self.assertEqual(self.fill(d), [0] * 4)
+            self.still_there(d, body, 100)
+
+    def test_a_header_of_another_version(self):
+        """its check right, its version not ours: nothing is written"""
+        for at, magic, cap in self.HEADS:
+            was, _ = self.damaged()
+            w = list(struct.unpack(">4I", was.s[at][:16]))
+            w[1], w[3] = 2, w[3] ^ 3
+            was.s[at] = struct.pack(">4I", *w).ljust(512, b"\0")
+            d = self.dn2(was)
+            self.assertTrue(all(self.fill(d)))
+            self.assertEqual(d.writes, 0)
+
+    def test_a_part_that_cannot_be_read(self):
+        for at, *_ in self.HEADS:
+            for off in (0, 1):
+                d = self.dn2(self.damaged()[0], bad=(at + off,))
+                self.assertTrue(all(self.fill(d)))
+                self.assertEqual(d.writes, 0)
+
+    def test_blank_headers_and_no_library(self):
+        """zeros or ones: never made; something else over an index without a good entry: no library, a sample makes one"""
+        for blank in (bytes(512), b"\xff" * 512):
+            was, _ = self.damaged(64)
+            was.s.update({at: blank for at, *_ in self.HEADS[1:]})
+            d = self.dn2(was)
+            self.assertEqual((d.send(b"N", bytes(1024)), d.log), (0, [(L.DATA + 4, 2), (L.INDEX, 1)]))
+        d = self.dn2(MemDrive({L.LIB: random.Random(2).randbytes(512), L.INDEX: random.Random(3).randbytes(512)}))
+        self.assertEqual(struct.unpack("<I", d.rx(16)[1][:4])[0], 1)
+        self.assertEqual(d.send(b"FIRST", bytes(512)), 0)
+        self.sound(d)
+
     def test_power_cut_after_any_write(self):
         """the +Drive as it is after each write: never a fault, the new sample there whole or not at all"""
         for was in (None, image({0: entry(L.DATA, 256)}, ext=False, more=False)):

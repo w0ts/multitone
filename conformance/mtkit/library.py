@@ -95,6 +95,13 @@ def read_library(d) -> tuple[list[Entry], dict[int, Folder]] | None:
     return [e for e in found if e], folders
 
 
+def damaged(d) -> list[str]:
+    """the headers that are neither right nor never made (all zeros or all ones; spec 2). One not in the image: not one"""
+    heads = {LIB: (MAGIC, CAP_LO), EXT: (MAGIC_X, CAP), FOLD_HI: (MAGIC_F, 128), FOLD_H2: (MAGIC_F, N_FOLDERS)}
+    return [f"the header at {at:#x} is damaged" for at, h in heads.items()
+            if d.read(at) not in (None, header(*h), bytes(512), b"\xff" * 512)]
+
+
 def ceiling(device_sectors: int) -> int:
     return (device_sectors - 0x200000) & ~0x7FF
 
@@ -143,7 +150,7 @@ def check_library(d, frames: bool = False) -> list[Result]:
     if d.read(LIB) is None:
         return [Result(INFO, "library", f"sector {LIB:#x} is not in the image")]
     lib = read_library(d)
-    out = []
+    out = [Result(FAIL, "library", b) for b in damaged(d)]
     if lib is None:
         out.append(Result(INFO, "library", "none on this +Drive"))
         entries: list[Entry] = []

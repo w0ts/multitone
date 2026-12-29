@@ -14,7 +14,7 @@ works unchanged:
 | path | what |
 |---|---|
 | `csrc/multitone/` | stage 1 (`stage1.c`, `kernel.c`, `s1*.c`, `s1*.S`, `nobs.c`, `depack.S`, ...), the early decision (`early/`), the shared headers (`s1.h`, `mt.h`, `guest.h`, `fgsites.h`, `hlrec.h`, `progress.h`, `ipbox.h`), the notice box (`msg.c`), the data question (`s1quest.c`), and the guest receiver (`guestrx.c`: 7D 03 and the healthy report) |
-| `csrc/mtdata/` | the shared data rule: boot records (`boot.c`, `boot112.*`), records and stamps (`record.c`, `stamp.c`), the slot check (`slotchk*.c`, `slotchk112.S`), the services (`services.c`, `services.h`, `svstub.c`, `svstub.S`), the sample sidecar (`sidecar.c`, `sidecar.h`), identities (`ids.c`), a sample's identity (`lookup3_dt2.*`, Bob Jenkins' lookup3) |
+| `csrc/mtdata/` | the shared data rule: boot records (`boot.c`, `boot112.*`), records and stamps (`record.c`, `stamp.c`), the slot check (`slotchk*.c`, `slotchk112.S`), the services (`services.c`, `services.h`, `svstub.c`, `svstub.S`), the sample sidecar (`sidecar.c`, `sidecar.h`), identities (`ids.c`), which projects use each library sample (`usedin.c`, `usedin.h`: what a firmware calls), a sample's identity (`lookup3_dt2.*`, Bob Jenkins' lookup3) |
 | `csrc/devtest/` | Wishes' test channel (`devtest.c`, `whitelist.c`), the debug monitor (`monitor.c`), dumps, fault and profile records, USB configuration |
 | `csrc/sampler/mtguest.c` | a member's own healthy report (RIFT, Overtone), for a firmware without Wishes' `mt_healthy` |
 | `csrc/safemode/stock7.h`, `csrc/livectl/glyphw.h`, `csrc/waverider/cvfill.h`, `csrc/include/reply.h` | the four headers the files above include from outside their folders (stock 1.12 addresses, stock's grid font widths, `cv_fill`, the DSP's SPI reply) |

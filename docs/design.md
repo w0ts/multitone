@@ -1,4 +1,4 @@
-# MULTITONE: multi-boot and the shared data rule, a design study (not built)
+# MULTITONE: multi-boot and the shared data rule, the design study (built since)
 
 **Multitone** is the name of the protocol (the User, 2026-11-22): the shared kernel that boots a firmware kept on
 the +Drive, and the shared rule for each firmware's data.
@@ -8,7 +8,7 @@ can be taken out of Wishes and used elsewhere, plus a shared rule for each firmw
 firmware id, where each firmware stores its data, and how a project made with another firmware is recognised and
 shown to the user.
 
-This is a design study. Nothing here is built, no build was made, nothing ran on the farm or on the DN2. Every
+This is the study from before the code (2026-11-22). What exists today: `README.md`, Status. When it was written nothing was built. Every
 address is stock Digitone II OS 1.12 unless a row says otherwise. Grades as in `docs/drive-storage-research.md`:
 **[V]** measured (emulator, script or unit), **[D]** read from the code or docs, **[S]** proposed or guessed.
 

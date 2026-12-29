@@ -1,6 +1,7 @@
 # Lamps in any firmware: a host-neutral lamp ABI (design, stage 1)
 
-Status: **design for the User's go; nothing is built.** 2026-12-17. The User: a lamp must be loadable and usable by
+Status (2026-12-29): **the ABI is built in Wishes** (1.0 in 2.0.0, 1.1 in 2.1.0: imports by number, a lamp of the same major version fits); **no other
+firmware hosts lamps yet**, and the rest of this design (2026-12-17) is not built. The User: a lamp must be loadable and usable by
 another firmware than Wishes. The machine ids are settled (`docs/wide-machine-types.md` 2.1: a lamp's registry number
 : the genie's machine id). This document is about running a lamp's **code** in another firmware.
 

@@ -1,9 +1,10 @@
 # The sample sidecar: which samples a project uses
 
-Status: **draft, stage A (design), 2026-11-27; revised 2026-12-10 with the User's decisions (section 9).** The idea and
+Status: **written by Wishes and by stage 1 (its empty one), read by Wishes' USED IN and by the web manager.** Designed 2026-11-27, revised
+2026-12-10 with the User's decisions (section 9) and 2026-12-29 (PID and SAVES taken out, the tie measured). The idea and
 its frame are the User's decisions of 2026-11-27; the samples' identity is the Digitakt II's, the Multitone standard
 (`spec/sample-identity.md`, the User, 2026-12-10). The kit reads and builds the format (`conformance/mtkit/sidecar.py`,
-`check.py --drive`); no firmware writes it yet. Big-endian throughout, as `spec/identity.md` and `spec/envelope.md`.
+`check.py --drive`; in C `kit/csrc/mtdata/sidecar.c`, `ids.c`, `usedin.c`). Big-endian throughout, as `spec/identity.md` and `spec/envelope.md`.
 Evidence: **[R]** read in code or docs, **[E]** seen in the emulator, **[I]** inferred (not measured).
 
 ## 1. Why
@@ -59,20 +60,18 @@ The sidecar is trusted only while the slot holds the save it describes. As the s
   **now**. Anything that writes the slot without writing the sidecar (stock alone, a STOP boot, an upstream build,
   Transfer or DNX writing `/projects/N`, COPY/PASTE of a slot) changes the slot and so leaves the sidecar **stale**:
   read as unknown.
-- **Not known yet:** which bytes of the slot's first sector change on every save (a magic, a length word, a 16-byte
-  name and one more word [R: dn2-wishes `docs/research/storage/drive-storage-research.md`]). If two different saves can
-  leave that sector identical, a stale sidecar would pass. The slot stamps have the same weakness ("to measure" in
-  dn2-wishes' shared-data plan 5.3). Stage B measures it first (section 8, M1). The header also carries an optional
-  strong tie (the CRC-32 of the slot's whole payload) that a reader holding the bytes may check.
+- **What the tie does not see (measured 2026-12-29 [E]):** the first sector holds the project's name and header, no counter and
+  no sum of the rest. Setting a trig or changing a kit's value and saving again into the same slot left all 512 bytes the same (ten
+  saves). So a save by a firmware that is **not a member** over a member's save of the same project passes as current: the list is then
+  the older save's. Every member writes the sidecar with each save, so among members it is true. A reader therefore says "not in the list", and
+  never deletes anything because of it. The slot stamps (`spec/envelope.md` 6) have the same limit. The header has room for a strong tie
+  (+44, the CRC-32 of the whole payload); no firmware fills it: it would read 11 MB back at every save.
 
-### 3.2 The project's save counter and id
+### 3.2 No project id and no save counter
 
-- **PID**: the project's id from the kernel's section (`spec/envelope.md` 5, tag 0x0001), zeros when the writer has
-  none.
-- **SAVES**: 1 at the first sidecar of a PID; each later save of the same PID adds 1 (the writer takes the count from
-  the sidecar of the project it loaded, or from the place it writes when that holds the same PID; else 1). SAVE AS
-  into another slot keeps counting. A reader uses PID and SAVES only to tell two copies of a project apart; the tie
-  decides whether a sidecar is current.
+The draft had both (+24 PID, +32 SAVES). Taken out 2026-12-29: no reader needs them (the tie alone says whether a sidecar is current,
+and a project's id is in its settings record, `spec/envelope.md` 5), and no writer ever filled them truthfully: every sidecar written so far has
+PID 0 and SAVES 1. The bytes are **reserved**: a writer writes 8 zeros and the number 1, a reader ignores them.
 
 ## 4. The binary format
 
@@ -88,8 +87,8 @@ The sidecar is trusted only while the slot holds the save it describes. As the s
 | 16 | 2 | the writer's firmware number (`registry/firmwares.txt`; 0 stock) |
 | 18 | 2 | flags (4.2) |
 | 20 | 4 | the writer's version (`spec/identity.md` 3: major.minor.patch.build) |
-| 24 | 8 | PID (3.2), zeros when none |
-| 32 | 4 | SAVES (3.2) |
+| 24 | 8 | reserved, zeros (3.2) |
+| 32 | 4 | reserved, 1 (3.2) |
 | 36 | 2 | N, the entries' count, at most 768 |
 | 38 | 2 | E, an entry's size, 32 |
 | 40 | 1 | the place, n (0..128) |
@@ -280,9 +279,7 @@ against the slots):
 
 **Measure first (stage B, before code):**
 
-- **M1, the tie's strength** [to measure]: in the emulator, save one project twice unchanged, then once with one
-  change; compare the slot's first sector each time. If it does not change, the tie becomes the strong tie
-  (header + payload CRC) and its cost is measured.
+- **M1, the tie's strength**: measured 2026-12-29, weak (3.1). The strong tie is not used: its cost is a read of the whole slot.
 - **M2, the identity's pace on the ColdFire**: the C reference's instruction count over 1 MiB in the emulator (the
   DT2's own: 5.7 a byte [E]).
 
@@ -290,8 +287,8 @@ against the slots):
 every check of section 7 failing once, a write cut after each sector (never "current" with wrong bytes), MORE at 769
 samples, PENDING then complete.
 
-**Emulator, stage 1:** SAVE into slot 5 writes place 5 (N 0, flags 0, the tie of the slot's sector, PID and SAVES);
-STOP boot writes nothing; SAVE AS keeps counting; 7D 03 SIDECAR answers 0 / 1 / 2 / 3, and status 1 / 4 at its bounds.
+**Emulator, stage 1:** SAVE into slot 5 writes place 5 (N 0, flags 0, the tie of the slot's sector);
+STOP boot writes nothing; 7D 03 SIDECAR answers 0 / 1 / 2 / 3, and status 1 / 4 at its bounds.
 
 **Emulator, Wishes:** a library import computes the identity (equal to the Python's of the same frames); a pool of
 int16 samples, one float32 slot and one recording: SAVE lists them with their identities; LOAD of another project then

@@ -15,7 +15,7 @@ shown to the user.
 
 Stage 1, "1.12 + Multitone", chains the picked firmware on the DN2 (always through the reset: the route without it is withdrawn, 2026-11-27, `spec/boot-rule.md`), falls back after two
 failed boots, and STOP held gives plain 1.12 + Multitone (2026-11-25, 2026-11-26). The shared data rule is built
-and tested in the emulator gates: stamps, checks and questions in Wishes and stage 1, the erases in Wishes.
+and tested in the emulator gates: stamps, checks and questions in Wishes and stage 1, the erases in both (stage 1 runs them at power-on).
 `site/protocol.html` marks each rule. The design study: [docs/design.md](docs/design.md) (2026-11-22).
 
 ## What is in this repository
@@ -23,11 +23,14 @@ and tested in the emulator gates: stamps, checks and questions in Wishes and sta
 | path | what |
 |---|---|
 | `docs/design.md` | the full design study (multi-boot, the shared data rule, the kernel as a component) |
-| `spec/identity.md` | the firmware identity, the open list, and a proposed binary record (a proposal) |
+| `spec/identity.md` | the firmware identity, the open list, and their binary record |
+| `spec/envelope.md`, `spec/data-rule.md`, `spec/boot-rule.md` | the shared records and stamps, who may write where, how a firmware is booted |
+| `spec/sample-library.md` | the shared sample library, its entry formats, what a writer keeps out of |
+| `spec/sample-sidecar.md`, `spec/sample-identity.md` | which samples a project uses, and how a sample is named |
 | `spec/sample-analysis.md` | each sample's stored waveform and transients |
-| `spec/multi-samples.md` | multi-samples and a sample's beats, shared by the firmwares (a proposal) |
+| `spec/multi-samples.md` | a multi-sample in one library entry: Digiwerk's format, described (a proposal) |
 | `spec/projects.md` | managing projects from a host: stock's own file commands, and what a member does for them |
-| `registry/firmwares.txt` | the firmware registry: one line per firmware (proposal; first entries) |
+| `registry/firmwares.txt` | the firmware registry: one line per firmware; `formats.txt` the +Drive formats, `foreign.txt` firmwares that have not joined |
 | `site/about.html` | the About page (shared w0ts style, teal accent) |
 | `site/manager.html` | the device manager page (firmwares, projects, presets, kits, backups, samples over USB) |
 | `site/installer.html` | the Installer: Multitone built from the user's own stock 1.12, checked, flashed (`multitone-install.js`, `install-worker.js`) |
@@ -51,13 +54,13 @@ The site: `site.json`, laid out by the shared w0ts site builder ([w0ts.github.io
 `DN2_OS112` for the container tests). The kit: `python3 -m unittest discover -s conformance/tests` (standard library
 only; `DN2_OS112` and `MT_GUEST_SYX` for its file tests).
 
-## How a firmware adopts it (later)
+## How a firmware adopts it
 
-Planned, not built yet:
+Wishes, RIFT, Overtone and DigiRust did (`kit/README.md` has the steps in full):
 
 1. Add this repository as a git submodule (`w0ts/multitone`); Wishes first.
 2. Run the build glue that places the kernel as the first code chunk of the firmware and fills its descriptor
-   (number, 4-letter id, name, version, ranges, machine-type block, open list).
+   (number, 4-letter id, name, version, ranges, machine-type block, open list). A guest from the +Drive needs only the descriptor and the receiver.
 3. Take a registry line (number, machine-type block, +Drive and RAM ranges) by pull request.
 4. Build against the per-stock-version address table (1.12 first); on a stock version without a table the kernel
    switches itself off and the firmware boots normally.

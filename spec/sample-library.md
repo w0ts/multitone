@@ -111,9 +111,8 @@ A power cut at any point must leave the library whole.
 
 Proposals, none decided; each needs the format's owner (De-Pattern) and the firmwares that use it.
 
-1. **Multi-samples** (Digiwerk 0.7 has them): several zones under one name. An entry of a new format whose run holds a
-   zone table, then the frames. Today's firmwares would play such an entry as noise: they take an unknown format for a
-   sample, except 0x4C. So this needs a release of each first.
+1. **Multi-samples and beats** (Digiwerk 0.7 has both): proposed in `spec/multi-samples.md`, in tables of their own. Each sound
+   stays an ordinary entry here, so this format does not change.
 2. **More folders:** Digiwerk has 512, this has 224.
 3. **A library of another firmware on the same card.** Digiwerk 0.7 keeps its own (`DWS5` at sector 0x888000, its data up to
    the card's end; samples of 0.6 at 0x7C0000..0x887FFF), inside this library's range. Neither looks for the other yet: past

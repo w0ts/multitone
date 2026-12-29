@@ -150,7 +150,7 @@ tr.folder td, tr.up td { cursor: pointer; } tr.up td { color: var(--dim); }
 const DN2 = (() => {
   const C = {
     POOL_MAGIC: 0x31504D53, POOL_SLOTS: 128, USER_SLOTS: 122, ENTRY_WORDS: 4,
-    NAMES_OFFSET: 8 + 128 * 16, NAME_BYTES: 8, DATA_OFFSET: 0x1000, FMT_I16: 1, FMT_ST: 2,
+    NAMES_OFFSET: 8 + 128 * 16, NAME_BYTES: 8, DATA_OFFSET: 0x1000, FMT_I16: 1, FMT_ST: 2, FMT_MULTI: 0x4D, FMT_PRIVATE: 0x50,
     MAX_SLICES: 64, REC_OFFSET: 96 << 20, REC_END: 128 << 20, POOL_BYTES: 400 << 20,
     DSP_RATE: 48000, POOL_DDR: 0x84000000,
     HEADER: [0xF0, 0x00, 0x20, 0x3C, 0x7D, 0x01],
@@ -318,7 +318,9 @@ const DN2 = (() => {
     if (mode === "onsets") return slicesFrom(onsets(w.frames, w.rate), n);
     return w.cues.length ? slicesFrom(w.cues, n) : [];
   }
-  const frameBytes = fmt => fmt === 0 || fmt === C.FMT_ST ? 4 : 2;     /* of a sample's format (unknown: mono) */
+  /* of a sample's format; of a multi-sample (0x4D) and a firmware's own tables (0x50) the length is in bytes (unknown: mono) */
+  const frameBytes = fmt => fmt === 0 || fmt === C.FMT_ST ? 4 : fmt === C.FMT_MULTI || fmt === C.FMT_PRIVATE ? 1 : 2;
+  const entryBytes = e => e.bytes ?? frameBytes(e.fmt) * e.frames;     /* a library row's (libTheirs) */
   const fmtOf = it => it.L && it.R ? C.FMT_ST : C.FMT_I16;             /* what an item is sent as */
   function itemBytes(frames, nslices, fmt = C.FMT_I16) {      /* a sample's frames and slice table, padded */
     let b = frames * frameBytes(fmt);
@@ -519,6 +521,47 @@ const DN2 = (() => {
     }
     return rows;
   }
+  /* 2026-12-29: Digiwerk 0.7.1 keeps its own tables in the library as one entry (spec/sample-library.md 9): not a sample, never
+   * offered here (deleted or moved, all of Digiwerk's samples are lost to it). Known by its size and by what its first sectors
+   * hold, never by its name; one that cannot be read counts as that. Wishes 2.2.0 and the kit do not list it. ROWS -> {rows: the
+   * samples, theirs: those entries}. Format 0x50 is the same by its number: a firmware's own, whatever it holds. What is no single sample gets OTHER, what the list calls it: a format not known here, or
+   * a multi-sample in one piece (spec/multi-samples.md; asked for what lies in Digiwerk's folder for them, by its first bytes).
+   * It can be deleted, nothing else (UNKNOWN: a format without a name here, the question before says so): the DN2 refuses the
+   * rest too, from Wishes 2.2.0. BYTES: what it takes, where the frames do not say it */
+  async function libTheirs(call, rows, folders = []) {
+    const theirs = [];
+    for (const e of rows) {
+      if (e.fmt === C.FMT_PRIVATE) { theirs.push(e); continue; }
+      if (e.fmt === C.FMT_MULTI) e.other = "MULTI";
+      else if (e.fmt > C.FMT_ST) {
+        e.other = "format " + e.fmt;
+        e.unknown = true;
+        const b = await call(15, [e.k & 255, e.k >> 8]).catch(() => []);
+        if (b.length >= 26) e.bytes = ((b[22] | b[23] << 8 | b[24] << 16 | b[25] << 24) >>> 0) * 512;
+      }
+      else if (e.fmt === C.FMT_I16 && folders[e.folder] === "DIGIWERK MULTI") {
+        try {
+          const b = await call(15, [e.k & 255, e.k >> 8]), r = await call(11, [...b.subarray(2, 6), 0]);
+          if (r.length < 9 || String.fromCharCode(...r.subarray(5, 9)) === "DWM1") e.other = "MULTI";
+        } catch (_) { e.other = "MULTI"; }
+      }
+      if (e.other || Math.ceil(frameBytes(e.fmt) * e.frames / 512) !== 0x5000) continue;
+      try {
+        const b = await call(15, [e.k & 255, e.k >> 8]), at = (b[2] | b[3] << 8 | b[4] << 16 | b[5] << 24) >>> 0;
+        for (const s of [at, at + 8]) {
+          const r = await call(11, [...le32(s), 0]);
+          if (r.length < 9 || String.fromCharCode(...r.subarray(5, 9)) === "DWS5") { theirs.push(e); break; }
+        }
+      } catch (_) { theirs.push(e); }
+    }
+    return { rows: theirs.length ? rows.filter((e) => !theirs.includes(e)) : rows, theirs };
+  }
+  /* 2026-12-29: FREE (107): the bytes the DN2's own search still finds a place for, or null (a firmware without it, or the
+   * library not known): the caller then subtracts what the samples take, which leaves out what other firmwares keep there */
+  async function libFree(call) {
+    const p = await call(107, [], 5000, 1).catch((e) => { if (e.status) return null; throw e; });
+    return p && p.length >= 8 ? ((p[0] | p[1] << 8 | p[2] << 16 | p[3] << 24) >>> 0) * 512 : null;
+  }
   /* v0.40: a dropped folder's path as the instrument's folders (dnfw.sampler.libtree.levels,
    * upper-cased as every name sent): '/' between levels, the spaces next to a '/' and empty
    * levels dropped, each cut to its record (31 at the top, 30 inside), LIMIT levels at most */
@@ -539,7 +582,7 @@ const DN2 = (() => {
     2: ["RAM check FAILED: only the first 128 MB load", "bad"],
     3: ["RAM check not answered: only the first 128 MB load", "warn"] };
   function ramCheck(v) { return RAM_CHECK[v] || [v == null ? "" : `RAM check: ${v}`, ""]; }
-  return { C, BLOCK, ramCheck, mixed, frameBytes, fmtOf, takesStereo, readAiff, libSample, le32, libBegin, adler, libList, libPages, folderLevels, libTree, metaBytes, metaAt, putMetaPtr, attachMeta, short, pack7, unpack7, request, parse, be32, rd32, readWav, onsets, slicesFrom, slicing, itemBytes, itemData, putEntry, poolBytes, addPlan, payloadBytes, stem };
+  return { C, BLOCK, ramCheck, mixed, frameBytes, entryBytes, fmtOf, takesStereo, readAiff, libSample, le32, libBegin, adler, libList, libPages, libTheirs, libFree, folderLevels, libTree, metaBytes, metaAt, putMetaPtr, attachMeta, short, pack7, unpack7, request, parse, be32, rd32, readWav, onsets, slicesFrom, slicing, itemBytes, itemData, putEntry, poolBytes, addPlan, payloadBytes, stem };
 })();
 if (typeof module !== "undefined") module.exports = DN2;
 </script>
@@ -712,9 +755,13 @@ if (typeof module !== "undefined") module.exports = DN2;
     }
     dev.slots = slots;
   }
-  /* the +Drive's SECTORS, the library's FIRST data sector, its ROWS (whole sectors each) -> its room and what is used */
-  const libRoom = (sectors, first, rows) => ({ room: sectors > first ? (sectors - first) * 512 : null,
-    used: rows.reduce((a, e) => a + Math.ceil(DN2.frameBytes(e.fmt) * e.frames / 512) * 512, 0) });
+  /* the +Drive's SECTORS, the library's FIRST data sector, its ROWS (whole sectors each) -> its samples, its room and what is
+   * used (what the DN2 has no place in: by FREE, else what the entries take) */
+  async function libRoom(ask, sectors, first, all, folders) {
+    const room = sectors > first ? (sectors - first) * 512 : null, free = await DN2.libFree(ask);
+    return { rows: (await DN2.libTheirs(ask, all, folders)).rows, room,
+      used: room != null && free != null ? Math.max(0, room - free) : all.reduce((a, e) => a + Math.ceil(DN2.entryBytes(e) / 512) * 512, 0) };
+  }
   /* v0.31: the +Drive library's folders and entries (link 5 and later) */
   async function readLib() {
     dev.lib = null;
@@ -730,7 +777,7 @@ if (typeof module !== "undefined") module.exports = DN2;
       const parents = Array(nf).fill(-1);
       for (let f = 0; f < nf; f++) folders.push("");
       for (const e of await DN2.libPages(ask, 1) || []) { folders[e.f] = e.name; parents[e.f] = e.parent; }
-      dev.lib = { rows: long.filter(e => e.frames), folders, parents, nf, cap, ...libRoom(iw(12) >>> 0, iw(16) >>> 0, long) };
+      dev.lib = { folders, parents, nf, cap, ...await libRoom(ask, iw(12) >>> 0, iw(16) >>> 0, long.filter(e => e.frames), folders) };
       return;
     }
     for (let f0 = 0; f0 < nf; f0 += 4) {
@@ -745,7 +792,7 @@ if (typeof module !== "undefined") module.exports = DN2;
       r.rows.forEach(e => { if (e.frames) rows.push(e); });
     }
     /* INFO: state, capacity, count, the +Drive's sectors, the library's first data sector: its room */
-    const { room, used } = libRoom(iw(12) >>> 0, iw(16) >>> 0, rows);
+    const own = await libRoom(ask, iw(12) >>> 0, iw(16) >>> 0, rows, folders);
     /* v0.40 (link 7): each folder's parent; before, every folder is at the top */
     let parents = folders.map(() => -1);
     if (dev.proto >= 7)                          /* v0.43: 64 a reply, from the folder asked for */
@@ -753,7 +800,7 @@ if (typeof module !== "undefined") module.exports = DN2;
         all.push(...DN2.libTree((await call(C.LIB.TREE, f0 ? [f0] : [])).payload).parents);
         parents = all.slice(0, nf);
       }
-    dev.lib = { rows, folders, room, used, parents, nf, cap };
+    dev.lib = { ...own, folders, parents, nf, cap };
   }
 
   /* -- files -- */
@@ -1011,7 +1058,7 @@ if (typeof module !== "undefined") module.exports = DN2;
       .filter(f => libParent(f) === (libAt == null ? -1 : libAt))
       .sort((a, b) => a < 2 || b < 2 ? a - b : libFolder(a).localeCompare(libFolder(b), undefined, { numeric: true }));
     fs.forEach(f => {
-      const held = lr.rows.filter(e => libUnder(e.folder, f)), n = held.length, bytes = held.reduce((a, e) => a + DN2.frameBytes(e.fmt) * e.frames, 0);
+      const held = lr.rows.filter(e => libUnder(e.folder, f)), n = held.length, bytes = held.reduce((a, e) => a + DN2.entryBytes(e), 0);
       const subs = lr.folders.filter((nm, g) => nm && g !== f && libUnder(g, f)).length;
       const what = [n ? n + " sample" + (n > 1 ? "s" : "") : "", subs ? subs + " folder" + (subs > 1 ? "s" : "") : ""].filter(Boolean).join(", ") || "empty";
       const tr = add(`<td class="ck">${n || (f >= 2 && dev.proto >= 6) ? `<input type="checkbox" aria-label="Select the folder">` : ""}</td><td><span class="ico">▸</span>${esc(libFolder(f))} <span class="note">${what}</span></td><td class="num">${n ? fmtSize(bytes) : ""}</td><td></td>`, "folder", () => openFolder(f));
@@ -1027,7 +1074,7 @@ if (typeof module !== "undefined") module.exports = DN2;
       const rows = lr.rows.filter(e => e.folder === libAt).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
       const seen = new Map(); rows.forEach(e => seen.set(e.name, (seen.get(e.name) || 0) + 1));
       rows.forEach(e => {
-        const tr = add(`<td class="ck"><input type="checkbox" aria-label="Select"></td><td class="slot" title="entry ${e.k}">${esc(e.name)}${seen.get(e.name) > 1 ? ` <span class="note">#${e.k}</span>` : ""}${e.fmt === C.FMT_ST ? ST : ""}</td><td class="num">${fmtSize(DN2.frameBytes(e.fmt) * e.frames)}</td><td><button class="x" title="Delete from the +Drive">✕</button></td>`);
+        const tr = add(`<td class="ck"><input type="checkbox" aria-label="Select"></td><td class="slot" title="entry ${e.k}">${esc(e.name)}${seen.get(e.name) > 1 ? ` <span class="note">#${e.k}</span>` : ""}${e.fmt === C.FMT_ST ? ST : ""}${e.other ? ` <span class="note" title="Not a single sample: listed and deleted, not played">${esc(e.other)}</span>` : ""}</td><td class="num">${fmtSize(DN2.frameBytes(e.fmt) * e.frames)}</td><td><button class="x" title="Delete from the +Drive">✕</button></td>`);
         tick(e.k, tr); keys.push(e.k);
         tr.querySelector(".x").onclick = () => libDelete([e.k]);
       });
@@ -1075,7 +1122,8 @@ if (typeof module !== "undefined") module.exports = DN2;
       .sort((a, b) => libChain(b).length - libChain(a).length);
     const what = rows.length === 1 && !folders.length ? rows[0].name
       : [rows.length ? `${rows.length} sample${rows.length > 1 ? "s" : ""}` : "", folders.length ? `${folders.length} folder${folders.length > 1 ? "s" : ""}` : ""].filter(Boolean).join(" and ");
-    if (!confirm(`Delete ${what} from the +Drive library? This cannot be undone. Project slots already loaded from ${rows.length === 1 ? "it" : "them"} keep their copies.`)) return;
+    const odd = rows.filter(e => e.unknown).length;
+    if (!confirm(`Delete ${what} from the +Drive library? ${odd ? `${odd} of them ${odd > 1 ? "are" : "is"} of a kind not known here, another firmware's: only that firmware can say what is lost. ` : ""}This cannot be undone. Project slots already loaded from ${rows.length === 1 ? "it" : "them"} keep their copies.`)) return;
     busy = true; refresh();
     let gone = 0;
     try {

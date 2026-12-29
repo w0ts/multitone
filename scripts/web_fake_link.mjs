@@ -66,6 +66,9 @@ export const LINK = `(stereo) => {
       return [0, [0, next & 255, next >> 8, ...set(u.known), ...now.flatMap(([k, l]) => (l ? [k & 255, k >> 8, ...set(l)] : [k & 255, k >> 8 | 0x80]))]];
     }
     if (cmd === 31) return [0, [0, ...Array.from({ length: 64 }, (_, f) => (d.parents || [])[f] ?? 255)]];
+    if (cmd === 107 && d.free != null) return d.free < 0 ? [3, []] : [0, [...le(d.free), ...le(d.free)]];
+    if (cmd === 15 && d.at) { const k = p[0] | p[1] << 8; return d.entries[k] ? [0, [p[0], p[1], ...le(d.at[k] || 0), ...Array(16).fill(0), ...le(d.sectors?.[k] || 0), ...Array(40).fill(0)]] : [1, []]; }
+    if (cmd === 11 && d.at) { const s = rd(p, 0); return s === d.badAt ? [1, []] : [0, [...p.slice(0, 5), ...txt(d.disk?.[s] || "", 128)]]; }
     if (cmd === 102 && d.long) {                            // PAGE, D.long: the bytes a reply may have (lib.c lib_page)
       const op = p[0], of = op ? d.folders : d.entries, o = [];
       let k = p[1] | p[2] << 8;

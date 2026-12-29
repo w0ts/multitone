@@ -702,7 +702,7 @@
       "0 | STOK | Elektron   | DN2       | 0..4   | 0x000000..0x4D7FFF                     | 0x40000000..0x466B84D0 | MTRO, MTSL, MTWS, DN2W, MTSP",
       "1 | MBK1 | w0ts       | Multitone | -      | 0x4D8000..0x5D7FFF, 0x5D8000..0x5EE7FF | 0x47800000..0x47F10000 | -",
       "2 | DPAT | De-Pattern | dn2mk2    | 5..30  | 0x600000..0x6FFFFF, 0x700000..CEIL-1   | -                      | -",
-      "3 | WISH | w0ts       | Wishes    | 50..62 | 0x5EE800..0x5FFFFF                     | 0x4670C000..0x47800000 | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2P, DN2B, DN2X, DN2S, DN2F, DN2L, MTSP, MTMS, MTSX",
+      "3 | WISH | w0ts       | Wishes    | 50..62 | 0x5EE800..0x5FFFFF                     | 0x4670C000..0x47800000 | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2P, DN2B, DN2X, DN2S, DN2F, DN2L, MTSP",
       "4 | RIFT | w0ts       | RIFT      | 35..48 | END-0x7FF..END                         | 0x4670C000..0x47800000 | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2X, DN2S, DN2F, DN2L",
       "5 | OVTN | w0ts       | Overtone  | 31..34, 49 | END-0x17FF..END-0x1000                 | 0x46800000..0x46920000 | MTRO, MTSL, MTWS, DN2W",
       "6 | DRST | w0ts       | DigiRust  | -      | END-0xFFF..END-0x800                   | 0x46740000..0x46800000 | MTRO, MTSL, MTWS, DN2W",
@@ -719,7 +719,6 @@
       "DRSS | 6 | END-0xFFF..END-0xFFF",                                   // format line 25 (DigiRust's settings, 2026-12-12)
       "OVSS | 5 | END-0x17FF..END-0x17FF",                                 // format line 26 (Overtone's settings, 2026-12-12)
       "DN2Y | 3 | 0x5F0000..0x5FC000",                                     // format line 27 (Wishes' stored sample analysis, 2026-12-25)
-      "MTMS | 1 | 0x4DA141..0x4DB940", "MTSX | 1 | 0x4DB942..0x4DBD41",   // format lines 28, 29 (multi-samples, a sample's musical data, 2026-12-29)
     ],
   };
   /** a sector value of the registry: hex, or END / CEIL with an optional +/- offset -> {base, off} (conformance/mtkit/registry.py _value) */
@@ -1345,7 +1344,7 @@
       return readInfo(o.TRIES);
     }
     /** RESTART (command 10, as Wishes' scripts/mt_cli.py restart): the running firmware restarts the DN2 200 ms after
-     *  its answer. Never throws: -> {ok, status, why}; not ok (no answer, refused: REMOTE CONTROL OFF or an install open,
+     *  its answer (Wishes from 2.2.0 writes the working project first, about 13 MB: a second or two more, not measured on a DN2). Never throws: -> {ok, status, why}; not ok (no answer, refused: REMOTE CONTROL OFF or an install open,
      *  a firmware without RESTART, no +Drive or an erase under way): the user switches the DN2 off and on */
     async function restart() {
       aborted = false;

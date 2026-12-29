@@ -157,6 +157,17 @@ try {
   d.entries.get(3)[16] ^= 1;
   check("full backup: a library sample whose check differs stops it", await S.allSamples(d.link).then(() => false, (x) => /do not match/.test(x.message)));
 
+  // 2.2.0: no sum yet, a multi-sample, an unknown kind, a firmware's own tables by number and by what lies there
+  const put = (k, at, bytes, fmt, sum, secs) => { const b = new Uint8Array(64), v = new DataView(b.buffer); v.setUint32(0, at, true); v.setUint32(4, fmt === 1 ? bytes.length / 2 : bytes.length, true);
+    v.setFloat32(8, 1, true); b[12] = fmt; v.setUint32(16, sum, true); v.setUint32(20, secs ?? Math.ceil(bytes.length / 512), true); d.entries.set(k, b); d.place(at, bytes); return { k, frames: 1, name: `E${k}` }; };
+  const dws = new Uint8Array(512); dws.set([0x44, 0x57, 0x53, 0x35]);
+  const multi = rand(1500, 11); multi.set([0x44, 0x57, 0x4D, 0x31]);
+  d.link.dev.lib = { rows: [put(4, 0x901000, lib, 1, 0), put(5, 0x902000, multi, 1, S.adler32(multi)), put(6, 0x903000, multi, 0x4D, S.adler32(multi)), put(7, 0x904000, lib, 9, 5),
+    put(8, 0x905000, lib, 0x50, 1), put(9, 0x906000, dws, 1, 1, 0x5000)] };
+  const mix = await S.allSamples(d.link).catch((x) => ({ files: [], missing: x.message })), lb = mix.files.filter((f) => f.path.startsWith("wishes/library/"));
+  check("full backup: a sample without a sum is in and named, a multi-sample and an unknown kind as they lie, a firmware's own tables left out and said",
+    lb.map((f) => f.path.slice(15)).join() === "00004 E4.wav,00005 E5.dwm1,00006 E6.dwm1,00007 E7.format9" && same(lb[2].bytes, multi) && /1 library sample.*without a check.*E4/.test(mix.missing) && /own tables/.test(mix.missing), `${lb.map((f) => f.path)} ${mix.missing}`);
+
   // PUT: in order, CRC, the length rule
   d = fakeDN2();
   const r = await S.restoreProjectSamples(d.link, 3, [{ path: "wishes/list.bin", bytes: list }]);

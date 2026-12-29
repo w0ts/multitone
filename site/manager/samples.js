@@ -26,8 +26,8 @@ const LIB_DEPTH = 6;
 const pad = (d) => `calc(${d} * 1.3em + var(--sp-2))`;
 
 /** bytes a frame of a library entry's format (lib.c: 1 int16 mono, 2 int16 stereo, 0 float) */
-const frameBytes = (fmt) => (fmt === 0 || fmt === 2 ? 4 : 2);
-const sizeOf = (e) => frameBytes(e.fmt) * e.frames;
+const frameBytes = (fmt) => (fmt === 0 || fmt === 2 ? 4 : fmt === 0x4D || fmt === 0x50 ? 1 : 2);   // (0x4D a multi-sample, 0x50 a firmware's own tables: bytes)
+const sizeOf = (e) => e.bytes ?? frameBytes(e.fmt) * e.frames;
 const cstr = (p, at, max) => { let s = ""; for (let c = 0; c < max; c++) { const b = p[at + c]; if (!b) break; s += String.fromCharCode(b); } return s; };
 
 /** which projects use each library sample, as the DN2 keeps it (USED: Wishes' usedin.c) -> {used: Map(k -> [slots from 0]),
@@ -65,8 +65,13 @@ export async function readLibrary(link, progress = () => {}) {
   const nf = ip.length >= 24 && iw(20) > 64 && iw(20) <= 255 ? iw(20) : 64;          // v0.43: 128 folders
   const cap = ip.length >= 8 && iw(4) >= 2048 && iw(4) <= 65536 ? iw(4) : 2048;       // v0.45: 16,384 samples
   const sectors = iw(12), first = iw(16);
-  const whole = (rows, folders, parents) => ({ rows, folders, parents, cap, nf, room: sectors > first ? (sectors - first) * 512 : null,
-    used: rows.reduce((a, e) => a + Math.ceil(sizeOf(e) / 512) * 512, 0) });
+  // the samples without another firmware's own tables; what is free as the DN2's own search says it (FREE), else what the entries take
+  const whole = async (all, folders, parents) => {
+    const room = sectors > first ? (sectors - first) * 512 : null, free = await dn2()?.libFree?.(call) ?? null;
+    const { rows } = await dn2()?.libTheirs?.(call, all, folders) ?? { rows: all };
+    return { rows, folders, parents, cap, nf, room,
+      used: room != null && free != null ? Math.max(0, room - free) : all.reduce((a, e) => a + Math.ceil(sizeOf(e) / 512) * 512, 0) };
+  };
   const long = await dn2()?.libPages?.(call, 0, progress);                              // 2026-12-25: long pages, a tenth of the questions
   if (long) {
     const folders = Array(nf).fill(""), parents = Array(nf).fill(-1);
@@ -216,11 +221,11 @@ export function mountSamples(panel, ctx) {
     const picked = ids.filter((x) => typeof x === "string").map((x) => +x.slice(1)).filter((f) => f >= 2);
     // what is inside a picked folder goes with it
     const folders = picked.filter((f) => !picked.some((g) => g !== f && under(f, g)) && parentOf(f) !== to);
-    const rows = lib.rows.filter((e) => ids.includes(e.k) && e.folder !== to && !picked.some((f) => under(e.folder, f)));
+    const all = lib.rows.filter((e) => ids.includes(e.k) && e.folder !== to && !picked.some((f) => under(e.folder, f))), rows = all.filter((e) => !e.other);
     const why = to < 0 && rows.length ? "A sample is always in a folder: pick one." : folders.some((f) => under(to, f)) ? "A folder cannot go into itself."
       : folders.map((f) => folderIn(to, libName(f)) >= 0 && `${libName(f)} is there already.`).find(Boolean) || "";
     if (why) { st.set(why, "warn"); return; }
-    if (!rows.length && !folders.length) return;
+    if (!rows.length && !folders.length) { if (all.length) st.set("Only single samples can be moved.", "warn"); return; }
     const n = rows.length + folders.length, where = to < 0 ? "the top" : pathOf(to), failed = [];
     await change(`Moving ${n} to ${where}`, async () => {
       for (const f of folders) await ctx.link().call(LIB.MOVE_FOLDER, [f, to < 0 ? 0xFF : to], 10000).catch((e) => { failed.push(libName(f)); if (!e.status) throw e; });
@@ -282,11 +287,12 @@ export function mountSamples(panel, ctx) {
     // a sample's row: its tick, a click selects it (the same selection as everywhere: the User, 2026-11-27)
     const sampleRow = (e, f, depth) => {
       ids.push(e.k);
-      return el("tr", { ...dragging(e.k), "data-slot": `f${f}`, class: dsel.chosen.has(e.k) ? "sel" : null, onclick: (ev) => dsel.rowClick(ev, e.k) },
+      return el("tr", { ...(e.other ? {} : dragging(e.k)), "data-slot": `f${f}`, class: dsel.chosen.has(e.k) ? "sel" : null, onclick: (ev) => dsel.rowClick(ev, e.k) },
         el("td", {}, dsel.box(e.k)),
         el("td", { style: `padding-left:${pad(depth)}`, title: `entry ${e.k}` }, e.name, e.fmt === 2 && el("span", { class: "tag", title: "stereo", style: "margin-left:6px" }, "ST"),
+          e.other && el("span", { class: "tag", "data-other": e.k, title: "Not a single sample: listed and deleted, not played, moved or renamed", style: "margin-left:6px" }, e.other),
           uses?.used.has(e.k) && el("span", { class: "note", "data-uses": e.k, title: `Used in ${inProjects(uses.used.get(e.k))}` }, ` in ${inProjects(uses.used.get(e.k), 3)}`)),
-        el("td", { class: "num note" }, bytesText(sizeOf(e))), pencil(0, e.k, e.name, LONG_MAX));
+        el("td", { class: "num note" }, bytesText(sizeOf(e))), e.other ? el("td", { class: "acts" }) : pencil(0, e.k, e.name, LONG_MAX));
     };
     const samplesIn = (f) => lib.rows.filter((e) => e.folder === f).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
     const walk = (p, depth) => {
@@ -336,7 +342,8 @@ export function mountSamples(panel, ctx) {
     if (!rows.length && !folders.length) return;
     const what = [rows.length ? `${rows.length} sample${rows.length > 1 ? "s" : ""}` : "", folders.length ? `${folders.length} folder${folders.length > 1 ? "s" : ""}` : ""].filter(Boolean).join(" and ");
     const busy = uses ? rows.filter((e) => uses.used.has(e.k)) : [], where = [...new Set(busy.flatMap((e) => uses.used.get(e.k)))].sort((a, b) => a - b);
-    if (!(await ask([`Delete ${what} from the +Drive library?`, busy.length && `${busy.length} of the samples ${busy.length > 1 ? "are" : "is"} used in ${inProjects(where, 12)}.`, "This cannot be undone. Project slots already loaded from them keep their copies."].filter(Boolean)))) return;
+    const odd = rows.filter((e) => e.unknown).length;
+    if (!(await ask([`Delete ${what} from the +Drive library?`, busy.length && `${busy.length} of the samples ${busy.length > 1 ? "are" : "is"} used in ${inProjects(where, 12)}.`, odd && `${odd} of them ${odd > 1 ? "are" : "is"} of a kind not known here, another firmware's: only that firmware can say what is lost.`, "This cannot be undone. Project slots already loaded from them keep their copies."].filter(Boolean)))) return;
     let gone = 0;
     await linkTransfer(link, () => ctx.job(`Deleting ${what} from the +Drive`, async () => {
       for (const e of rows) { st.set(`Deleting ${gone + 1} of ${rows.length}: ${e.name}`); await link.call(LIB.DELETE, [e.k & 255, e.k >> 8], 10000); gone++; }

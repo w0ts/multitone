@@ -38,6 +38,27 @@ async function library() {
   check("empty places left out, the numbers kept", gaps.rows.length === 257 && gaps.rows.every((e) => e.k % 7 !== 3 && e.name === `SAMPLE ${e.k}` && e.frames === 100 + e.k));
   const none = fake(1988); none.entries.length = 0;
   check("an empty library", (await read(none)).rows.length === 0);
+  // Digiwerk 0.7.1's own tables: an entry of 0x5000 sectors, its superblock at the first or at +8
+  const T = 0x5000 * 256, tab = (more) => Object.assign(fake(1988), { at: { 7: 0x888000, 9: 0x900000 } }, more);
+  const rows = async (d) => { d.entries[7] = { frames: T, fmt: 1, folder: 2, name: "SOME NAME" }; d.entries[9] = { frames: T, fmt: 1, folder: 2, name: "A LONG ONE" };
+    const l = await read(d); return [l.rows.some((e) => e.k === 7), l.rows.some((e) => e.k === 9), l.rows.length, l.used]; };
+  const t1 = await rows(tab({ disk: { 0x888000: "DWS5" } })), t2 = await rows(tab({ disk: { 0x888008: "DWS5" } })), t3 = await rows(tab({ badAt: 0x888000 })), t4 = await rows(tab({ at: null }));
+  check("Digiwerk's own tables are no sample, a sample of that very size is one", String(t1.slice(0, 3)) === "false,true,299" && String(t2) === String(t1), t1);
+  check("their sectors still count as used", t1[3] > 2 * 0x5000 * 512, t1[3]);
+  check("one that cannot be read, or on a firmware that cannot say: not offered", String(t3.slice(0, 2)) === "false,true" && String(t4.slice(0, 2)) === "false,false", `${t3} ${t4}`);
+  // what is no single sample: a format not known, or a multi-sample in one piece (looked for in Digiwerk's folder for them)
+  const odd = fake(1988); odd.folders.push("DIGIWERK MULTI"); odd.at = { 5: 0x8C0000, 6: 0x8D0000 }; odd.disk = { 0x8C0000: "DWM1" };
+  odd.entries[4] = { frames: 9, fmt: 5, folder: 2, name: "NEW KIND" }; odd.entries[5] = { frames: 900, fmt: 1, folder: 3, name: "PIANO" }; odd.entries[6] = { frames: 900, fmt: 1, folder: 3, name: "MOVED HERE" };
+  const o = await read(odd), other = (l, k) => l.rows.find((e) => e.k === k)?.other;
+  check("no single sample: listed with its size, and said so", o.rows.length === 300 && other(o, 4) === "format 5" && other(o, 5) === "MULTI" && !other(o, 6) && !other(o, 7), `${other(o, 4)} ${other(o, 5)} ${other(o, 6)}`);
+  // a multi-sample by its number (0x4D, its length in bytes), an unknown kind (its size from the entry), a firmware's own (0x50)
+  const num = fake(1988); num.at = { 4: 0x8C0000 }; num.sectors = { 4: 40 };
+  num.entries[4] = { frames: 9, fmt: 5, folder: 2, name: "NEW KIND" }; num.entries[5] = { frames: 5000, fmt: 0x4D, folder: 2, name: "PIANO" }; num.entries[6] = { frames: 5000, fmt: 0x50, folder: 2, name: "PRIVATE" };
+  const m = await read(num), row = (k) => m.rows.find((e) => e.k === k);
+  check("a firmware's own tables are not listed; a multi-sample and an unknown kind are, with their sizes", !row(6) && row(5)?.other === "MULTI" && !row(5).unknown && row(4)?.unknown && row(4).bytes === 40 * 512, JSON.stringify([row(4), row(5), row(6)]));
+  const f = fake(1988); f.free = 1000;
+  const l = await read(f), g = fake(1988); g.free = -1;
+  check("what is free: the DN2's own answer, else the entries' sum", l.room - l.used === 1000 * 512 && (await read(g)).used === b.used && f.asked.includes(107), `${l.room} ${l.used}`);
   const inside = fake(1988); inside.folders.push("KICKS"); inside.parents = [255, 255, 255, 2];
   const t = await read(inside);
   check("a folder inside another", t.folders[3] === "KICKS" && t.parents[3] === 2 && t.parents[2] === -1);

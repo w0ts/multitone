@@ -20,6 +20,9 @@ const META_MAGIC = 0x54454D53, META_SLOTS_AT = 12 + 64 * 32, META_SLOT_BYTES = 4
 const L_META_AT = 10, META_ROOM = 0x2000, FMT_I16 = 1, FMT_ST = 2;
 /** bytes a frame of a sample's format (0 float32, 1 int16, 2 int16 left and right) */
 const frameBytes = (fmt) => (fmt === FMT_I16 ? 2 : 4);
+/** library entries that are no single sample (spec/sample-library.md 4): a multi-sample in one piece, a firmware's own tables;
+ *  their length is in bytes */
+const FMT_MULTI = 0x4D, FMT_PRIVATE = 0x50, TABLES = 0x5000;
 const LIST_SECTORS = [10, 26, 218];
 const POOL_KEYS = ["project", "flags", "listFlags", "copy", "sector", "sectors", "seq", "generation", "owner",
   "bankSector", "bankSectors", "imageSector", "imageSectors", "poolDdr", "dataOffset"];
@@ -90,7 +93,7 @@ async function readWhole(link, sector, n) {
   return r.subarray(5);
 }
 // Fast reads (2026-12-28, the User: fast mode for the big things, samples read back). While withFastReads runs, a read of
-// FAST_SECTORS or more goes as USB blocks (fastlink.js read; a send this way is 40 times MIDI's speed, a read not measured yet); a drop (the cable, the computer's
+// FAST_SECTORS or more goes as USB blocks (fastlink.js read; a send this way is 40 times MIDI's speed; a read has no measured speed on a DN2 yet); a drop (the cable, the computer's
 // sleep, the DN2 out of the mode, a stuck pipe) is connected again with REOPEN, the same read first; after three drops in a
 // row without a read done, ASK says so: yes tries again, no reads the rest by MIDI. The caller opened FAST outside any job
 // that holds the engine (the DN2 refuses the switch then); readfast.js does it all.
@@ -230,12 +233,20 @@ export async function projectSamples(link, slot, say = () => {}) {
   return { files: await listAndSamples(link, info, "wishes/", say), missing: "" };
 }
 
+const ascii = (b, at) => String.fromCharCode(...b.subarray(at, at + 4));
+/** the tables Digiwerk keeps in the library as one entry (its superblock at the first sector, again 8 later); not read: yes */
+async function tablesAt(link, start) {
+  try { return ascii(await readSector(link, start), 0) === "DWS5" || ascii(await readSector(link, start + 8), 0) === "DWS5"; } catch { return true; }
+}
+
 /** Every project's own list and its samples, and the library's samples (as the page read the library), for a full
- *  backup: {files, missing} */
+ *  backup: {files, missing}. A library entry without a sum is read back unchecked and named in MISSING; another firmware's own
+ *  tables are left out; a multi-sample goes in as it lies (.dwm1) */
 export async function allSamples(link, say = () => {}, progress = () => {}, stopped = () => false) {
   const missing = readbackMissing(link);
   if (missing) return { files: [], missing };
-  const files = [], notes = [], seen = new Set();
+  const files = [], notes = [], seen = new Set(), unsummed = [];
+  let theirs = 0;
   // counted (the User, 2026-11-28: the bar stood at 100 % through this phase): the 128 projects, then the library's samples
   const libRows = link.dev?.lib?.rows || [];
   const total = 128 + libRows.length;
@@ -254,12 +265,17 @@ export async function allSamples(link, say = () => {}, progress = () => {}, stop
     const r = await call(link, LIB_ENTRY, [e.k & 255, e.k >> 8]);
     if (r.length !== 66) throw new Error(`ENTRY ${e.k}: a reply of ${r.length} bytes`);
     const x = r.subarray(2), start = le32(x, 0), frames = le32(x, 4), fmt = x[12], sum = le32(x, 16);
-    const n = frames * frameBytes(fmt);
+    const known = fmt <= FMT_ST, n = known ? frames * frameBytes(fmt) : fmt === FMT_MULTI ? frames : le32(x, 20) * 512;
+    if (fmt === FMT_PRIVATE || (le32(x, 20) === TABLES && await tablesAt(link, start))) { theirs++; continue; }
     say(`Samples, +Drive library: ${e.name} (${i + 1} of ${rows.length})`);
     const data = (await readSectors(link, start, Math.ceil(n / 512))).slice(0, n);
-    if (adler32(data) !== sum) throw new Error(`library sample ${e.k}: the frames read back do not match its check`);
-    files.push({ path: `wishes/library/${String(e.k).padStart(5, "0")} ${safeName(e.name)}.wav`, bytes: wavBytes(data, fmt, f32(x, 8)) });
+    if (!sum) unsummed.push(e.name);                          // 0: not computed yet (Digiwerk enters a sample first)
+    else if ((known || fmt === FMT_MULTI) && adler32(data) !== sum) throw new Error(`library sample ${e.k}: the frames read back do not match its check`);
+    const multi = fmt === FMT_MULTI || (fmt === FMT_I16 && ascii(data, 0) === "DWM1"), path = `wishes/library/${String(e.k).padStart(5, "0")} ${safeName(e.name)}`;
+    files.push(multi || !known ? { path: `${path}.${multi ? "dwm1" : `format${fmt}`}`, bytes: data } : { path: `${path}.wav`, bytes: wavBytes(data, fmt, f32(x, 8)) });
   }
+  if (theirs) notes.push("another firmware's own tables are not backed up: only that firmware can");
+  if (unsummed.length) notes.push(`${unsummed.length} library sample(s) backed up without a check, their firmware has not computed one yet: ${unsummed.slice(0, 5).join(", ")}${unsummed.length > 5 ? ", ..." : ""}`);
   return { files, missing: notes.join("; ") };
 }
 

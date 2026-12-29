@@ -181,15 +181,27 @@ export async function downloadObject(device, kind, bank, index) {
 }
 
 /** `slot` is the bank listing's entry for the target (a LibraryEntry); the write needs it as a storage Entry. */
-/** CONFIRM (optional): a batch that asked once already passes its own (it writes into empty slots only) */
-export function uploadObject(device, kind, bank, index, bytes, name, slot, onStatus, confirm = confirmWrite) {
+/** CONFIRM (optional): a batch that asked once already passes its own (it writes into empty slots only).
+ *  The DN2 packs an item again when it stores it and puts its own OS's format version into the header, so a preset of an earlier OS
+ *  or a kit packed elsewhere never reads back byte for byte (stock 1.12 in the emulator, 2026-12-30): then the unpacked contents decide */
+export async function uploadObject(device, kind, bank, index, bytes, name, slot, onStatus, confirm = confirmWrite) {
   const target = { ...slot, kind: "file" };
-  return safeWriteFile({
+  const r = await safeWriteFile({
     gate: requireWriteEnabled, transport: device.api, path: slotPath(kind, bank, index), name, bytes, target,
     confirm: target?.occupied ? confirmWrite : confirm, overwrite: !!target?.occupied,
     onBackup: (b) => backupHook({ name: `before-${kind}-${bank}${index}.bin`, bytes: b.bytes }),
     msgId: reserveMessageIds(IDS_FOR.oneObject), verifyMsgId: reserveMessageIds(IDS_FOR.oneObject), onStatus,
   });
+  if (r.committed && r.verified === false && sameContent(bytes, await downloadObject(device, kind, bank, index)))
+    return { ...r, verified: true, mismatches: [] };
+  return r;
+}
+/** two stored items unpack to the same bytes; one that does not unpack is not the same */
+export function sameContent(a, b) {
+  try {
+    const x = decodeProjectImage(a).image, y = decodeProjectImage(b).image;
+    return x.length === y.length && x.every((v, i) => v === y[i]);
+  } catch (_) { return false; }
 }
 
 /** a preset's machine byte (+244) and tag bitfield (+8, big-endian) from its decoded sound object */

@@ -525,9 +525,12 @@ const DN2 = (() => {
    * offered here (deleted or moved, all of Digiwerk's samples are lost to it). Known by its size and by what its first sectors
    * hold, never by its name; one that cannot be read counts as that. Wishes 2.2.0 and the kit do not list it. ROWS -> {rows: the
    * samples, theirs: those entries}. Format 0x50 is the same by its number: a firmware's own, whatever it holds. What is no single sample gets OTHER, what the list calls it: a format not known here, or
-   * a multi-sample in one piece (spec/multi-samples.md; asked for what lies in Digiwerk's folder for them, by its first bytes).
+   * a multi-sample in one piece (spec/multi-samples.md), by its first bytes, as the DN2 knows it: a moved or renamed one too. That is
+   * two short requests a sample, so they are asked only where Digiwerk has been (its tables, or a folder of its), and once for each
+   * sample while the page is open (MULTI_SEEN).
    * It can be deleted, nothing else (UNKNOWN: a format without a name here, the question before says so): the DN2 refuses the
    * rest too, from Wishes 2.2.0. BYTES: what it takes, where the frames do not say it */
+  const MULTI_SEEN = new Map();
   async function libTheirs(call, rows, folders = []) {
     const theirs = [];
     for (const e of rows) {
@@ -539,12 +542,6 @@ const DN2 = (() => {
         const b = await call(15, [e.k & 255, e.k >> 8]).catch(() => []);
         if (b.length >= 26) e.bytes = ((b[22] | b[23] << 8 | b[24] << 16 | b[25] << 24) >>> 0) * 512;
       }
-      else if (e.fmt === C.FMT_I16 && folders[e.folder] === "DIGIWERK MULTI") {
-        try {
-          const b = await call(15, [e.k & 255, e.k >> 8]), r = await call(11, [...b.subarray(2, 6), 0]);
-          if (r.length < 9 || String.fromCharCode(...r.subarray(5, 9)) === "DWM1") e.other = "MULTI";
-        } catch (_) { e.other = "MULTI"; }
-      }
       if (e.other || Math.ceil(frameBytes(e.fmt) * e.frames / 512) !== 0x5000) continue;
       try {
         const b = await call(15, [e.k & 255, e.k >> 8]), at = (b[2] | b[3] << 8 | b[4] << 16 | b[5] << 24) >>> 0;
@@ -553,6 +550,23 @@ const DN2 = (() => {
           if (r.length < 9 || String.fromCharCode(...r.subarray(5, 9)) === "DWS5") { theirs.push(e); break; }
         }
       } catch (_) { theirs.push(e); }
+    }
+    if (theirs.length || folders.some((f) => /^DIGIWERK/.test(f || ""))) {
+      for (const e of rows) {      /* (its map is a sector at least, its sounds come behind it) */
+        if (e.fmt !== C.FMT_I16 || e.frames <= 256 || theirs.includes(e)) continue;
+        const id = [e.k, e.frames, e.folder, e.name].join("/");
+        if (!MULTI_SEEN.has(id)) {
+          try {
+            const b = await call(15, [e.k & 255, e.k >> 8]), r = await call(11, [...b.subarray(2, 6), 0]);
+            if (r.length < 9) throw new Error("no sector");
+            MULTI_SEEN.set(id, String.fromCharCode(...r.subarray(5, 9)) === "DWM1");
+          } catch (_) {            /* not read: taken for one only where they are made; asked again next time */
+            if (folders[e.folder] === "DIGIWERK MULTI") e.other = "MULTI";
+            continue;
+          }
+        }
+        if (MULTI_SEEN.get(id)) e.other = "MULTI";
+      }
     }
     return { rows: theirs.length ? rows.filter((e) => !theirs.includes(e)) : rows, theirs };
   }

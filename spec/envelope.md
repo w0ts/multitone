@@ -69,8 +69,13 @@ always; 255 is stock's own value and is read the same way. **Top bit 1** (0x80..
   firmware that only widens that bound (Wishes). Its save then writes 0: the flag is gone and the sound is an FM TONE
   sound. Stage 1's type guard puts the byte back on an untouched save; **from stage 1 1.3.0 the sound's link too**, so its
   record with WTYPE is found again and the sound comes back whole (emulator). Before, stock's saver had zeroed the link: the byte
-  came back and WTYPE did not, an unknown machine with its values kept. It holds 255 different records at a time; past them, as
-  before. Nothing that existed before has its meaning changed.
+  came back and WTYPE did not, an unknown machine with its values kept. Nothing that existed before has its meaning changed.
+  **Two limits, both silent (the DN2 shows nothing):**
+  - The guard holds 255 different links at a time, for the sounds loaded in plain 1.12. A sound of a wide machine past them gets only
+    its type byte back when it is saved: in the firmware that made it, its machine is an unknown one ("?") with its values kept. That
+    takes more than 255 different sounds on such machines loaded at once. (Machines below 0x80 need no link.)
+  - It knows a sound by its place and its values. If an FM TONE sound is pasted in plain 1.12 over a guarded sound, and every one of its
+    values is that sound's, it is saved as that sound's machine. One value different, and it stays FM TONE.
 
 Reference: `kit/csrc/mtdata/wtype.c` (`mt_wtype_read`, `mt_wtype_write`, `mt_wtype_clear`); in Python
 `conformance/mtkit/wide.py`, checked against the C by `conformance/tests/test_wide.py`.

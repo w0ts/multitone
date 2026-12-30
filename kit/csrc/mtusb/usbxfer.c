@@ -349,14 +349,19 @@ void xf_main(void)
 
 /* -- the mode ------------------------------------------------------------------------------------------------------------ */
 
-/* EP2 emptied, both ways. Interrupts off */
+/* EP2 emptied, both ways. Interrupts off, so the wait is bounded (2026-12-30): the controller ends a flush within a packet's
+ * time (microseconds); one that has not after 1 ms never will, and waiting on would stop the whole DN2. By polls too, for a
+ * counter that stands still */
+#define FLUSH_TICKS 132000u                                 /* 1 ms of TICKS */
+#define FLUSH_POLLS 50000u
 static void flush_pipe(u32 bit, u32 pipe)
 {
+    u32 t0 = TICKS, n = 0;
     do {
         ENDPTFLUSH = bit;
-        while (ENDPTFLUSH & bit)
+        while ((ENDPTFLUSH & bit) && ++n < FLUSH_POLLS && TICKS - t0 < FLUSH_TICKS)
             ;
-    } while (ENDPTSTAT & bit);
+    } while ((ENDPTSTAT & bit) && ++n < FLUSH_POLLS && TICKS - t0 < FLUSH_TICKS);
     RETIRE(pipe);
 }
 

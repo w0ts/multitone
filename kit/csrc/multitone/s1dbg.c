@@ -28,6 +28,7 @@
  * are the header recorder's sector (s1dbg_hlog below, head version 2), for the kernel's receiver, and (2026-12-10) a
  * saved slot's empty sidecar, one sector (s1sp.c). */
 #include "../devtest/devtest.h"
+#include "guest.h"
 
 #define S1DBG_MAGIC 0x4D544442u                   /* 'MTDB' (s1rx.c checks it before any call) */
 #define S1DBG_VERSION 6u                  /* 6 (1.3.0): store, RESTART's (wstore.c); 5 (1.3.0): stop, STOP held with an erase scheduled; 4 (1.3.0): theirs, ERASE SAMPLES' look; 2 (2026-11-30): hlog, the header recorder; 3 (2026-12-05, 1.0.1): screen,
@@ -47,6 +48,15 @@ void s1ip_poll(void *screen);
 void s1ip_screen(void *screen, void *canvas);
 u32 s1_theirs(u32 sectors, u8 *buf, u32 *range);  /* s1theirs.c */
 int mt_ws_store(u8 *b);                           /* wstore.c */
+/* RESTART's store, then USB left (1.3.1; guest.h mt_usb_detach): a store that succeeds is always followed by the reset
+ * (guestrx.c mt_rx_poll), one that is refused keeps USB */
+static int s1_store(u8 *b)
+{
+    int st = mt_ws_store(b);
+    if (!st)
+        mt_usb_detach();
+    return st;
+}
 const char *s1_stop(u8 *b);                       /* s1stop.c */
 extern u32 dt_rx(u32 cmd, const u8 *rq, u32 n, u8 *rp, u32 r, u8 *st);
 
@@ -61,7 +71,7 @@ struct s1dbg_head {
     int (*store)(u8 *);
 };
 const struct s1dbg_head s1dbg_head __attribute__((section(".text.entry"), used)) = {
-    S1DBG_MAGIC, S1DBG_VERSION, s1dbg_rx, s1dbg_poll, s1dbg_hlog, s1ip_screen, s1_theirs, s1_stop, mt_ws_store};
+    S1DBG_MAGIC, S1DBG_VERSION, s1dbg_rx, s1dbg_poll, s1dbg_hlog, s1ip_screen, s1_theirs, s1_stop, s1_store};
 
 /* the header recorder for stage 1's receiver (hlrec.h; the User, 2026-11-30): the kernel's 64 KiB has no room for it.
  * Called from the kernel's hl_log (s1rx.c) in the MIDI task, before a slot header is cleared or written; its own

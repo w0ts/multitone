@@ -34,7 +34,7 @@ extern u32 xf_on;                                           /* the mode is on */
 extern u32 xf_entry[10];                                    /* stock's mode table entry while it is */
 void xf_ready(void);
 void xf_poll(void);
-int xf_busy(void);                                          /* a transfer runs: the library is not to be written */
+int xf_busy(void);                                          /* a transfer runs, or EP2 is stuck: the library is not to be written */
 int xf_request(void);
 u32 xf_status(u8 *b);
 u32 xf_rx(const u8 *rq, u32 n, u8 *rp, u32 r, u8 *st);      /* command 101 */

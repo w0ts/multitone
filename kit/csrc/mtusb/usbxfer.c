@@ -78,6 +78,10 @@ enum { B_FREE = 0, B_FILLING = 1, B_FULL = 2 };
 
 u32 xf_on D = 0;                                            /* the mode is on (usbtmp.c sets it) */
 volatile u32 xf_state D = 0, xf_err D = 0;
+/* 1: a flush did not end, so the controller may still hold EP2's descriptors and write into our buffers (2026-12-30). Until
+ * the host enumerates the DN2 again EP2 is off, its descriptors stay out of the pool, no transfer starts and the library is
+ * not written (xf_busy) */
+static volatile u32 xf_dead D = 0;
 static volatile u32 b_state[2] D = {0, 0};
 static u32 b_len[2] D = {0, 0}, b_at[2] D = {0, 0}, b_s1[2] D = {0, 0}, b_s2[2] D = {0, 0};
 static u32 fill D = 0, take D = 0;                          /* the buffer filled next, written next */
@@ -354,7 +358,7 @@ void xf_main(void)
  * counter that stands still */
 #define FLUSH_TICKS 132000u                                 /* 1 ms of TICKS */
 #define FLUSH_POLLS 50000u
-static void flush_pipe(u32 bit, u32 pipe)
+static void flush_pipe(u32 bit, u32 pipe)                  /* (retired only when the controller has let go: xf_dead) */
 {
     u32 t0 = TICKS, n = 0;
     do {
@@ -362,11 +366,17 @@ static void flush_pipe(u32 bit, u32 pipe)
         while ((ENDPTFLUSH & bit) && ++n < FLUSH_POLLS && TICKS - t0 < FLUSH_TICKS)
             ;
     } while ((ENDPTSTAT & bit) && ++n < FLUSH_POLLS && TICKS - t0 < FLUSH_TICKS);
-    RETIRE(pipe);
+    if ((ENDPTFLUSH | ENDPTSTAT) & bit) {
+        xf_dead = 1;
+        ENDPTCTRL2 = 0;
+    } else
+        RETIRE(pipe);
 }
 
 static void flush_ep2(void)
 {
+    if (xf_dead)
+        return;
     flush_pipe(EP2_OUT_BIT, PIPE_OUT);
     flush_pipe(EP2_IN_BIT, PIPE_IN);
 }
@@ -390,6 +400,13 @@ static void xf_setup(u32 config)
         MT_XF_DROP();
     }
     MIDI_SETUP(config);
+    /* a bus reset ends every transfer and rebuilds stock's pool. (A second SET_CONFIGURATION without one, once the controller
+     * did let go: the descriptors kept back, 10 of 32 at most, return with the next bus reset) */
+    xf_dead = ((ENDPTFLUSH | ENDPTSTAT) & (EP2_OUT_BIT | EP2_IN_BIT)) != 0;
+    if (xf_dead) {
+        ENDPTCTRL2 = 0;
+        return;
+    }
     for (u32 q = 4; q <= 5u; q++) {                         /* EP2 OUT, EP2 IN: 512 bytes, no zero-length packet */
         volatile u32 *h = DQH(q);
         h[0] = 0x22000000u;
@@ -522,7 +539,7 @@ int xf_request(void)
 /* -- command 101 (the firmware's receiver, the MIDI task): op 0 STATUS, 1 START flags (bit 0: received and dropped), 2 STOP,
  *    3 READ u32 sector, u32 count (2026-12-28: COUNT sectors from SECTOR on EP2 IN; READ 11's bounds) -------------------- */
 
-int xf_busy(void) { return xf_state == X_RUN || writing; }
+int xf_busy(void) { return xf_state == X_RUN || writing || (xf_on && xf_dead); }
 
 /* usbtmp.c ut_poll, once a UI pass: a send that took nothing for 10 s lost its host without an unplug (a closed or reloaded
  * page, a crashed browser). It ends as STOP ends it, so its BEGIN does not hold the library, the lease's switch back or the
@@ -537,13 +554,14 @@ void xf_poll(void)
         xf_state = X_ERROR;
         MT_XF_DROP();
         flush_ep2();
-        ENDPTCTRL2 |= rd ? STALL_IN : STALL_OUT;            /* stalled, as after an error: a late transfer fails at once */
+        if (!xf_dead)
+            ENDPTCTRL2 |= rd ? STALL_IN : STALL_OUT;        /* stalled, as after an error: a late transfer fails at once */
     }
     irq_back(sr);
 }
 
-/* a send (READING 0) or a read back begun: both pipes empty, nothing of an earlier one left */
-static void begin_run(u32 bytes, u32 reading, u32 first, u32 dry_run)
+/* a send (READING 0) or a read back begun: both pipes empty, nothing of an earlier one left -> 1; 0: EP2 does not let go */
+static int begin_run(u32 bytes, u32 reading, u32 first, u32 dry_run)
 {
     if (!t_made) {
         t_made = 1;
@@ -555,6 +573,10 @@ static void begin_run(u32 bytes, u32 reading, u32 first, u32 dry_run)
     cache_push(HDRBUF, 128u);
     u32 sr = irq_off();
     flush_ep2();
+    if (xf_dead) {
+        irq_back(sr);
+        return 0;
+    }
     b_state[0] = b_state[1] = B_FREE;
     fill = take = asked = got = seq = done = wr_ticks = wr_worst = 0;
     total = bytes;
@@ -567,6 +589,7 @@ static void begin_run(u32 bytes, u32 reading, u32 first, u32 dry_run)
     if (!rd)
         next_header();
     irq_back(sr);
+    return 1;
 }
 
 NOJT u32 xf_rx(const u8 *rq, u32 n, u8 *rp, u32 r, u8 *st)
@@ -577,15 +600,20 @@ NOJT u32 xf_rx(const u8 *rq, u32 n, u8 *rp, u32 r, u8 *st)
             *st = 4;
             return r + xf_status(rp + r);
         }
-        begin_run(bytes, 0u, 0u, rq[4] & 1u);
+        if (!begin_run(bytes, 0u, 0u, rq[4] & 1u)) {
+            MT_XF_DROP();
+            *st = 4;
+        }
     } else if (op == 3u && n == 12u) {
         u32 sector = le32(rq + 4), count = le32(rq + 8), why = !xf_on || xf_busy() ? 4u : (u32)MT_XF_MAY(sector, count);
         if (why || count > 0x7FFFFFu) {                     /* (a count's bytes in a u32) */
             *st = (u8)(why ? why : 1u);
             return r + xf_status(rp + r);
         }
-        begin_run(512u * count, 1u, sector, 0u);
-        EV_SIGNAL(event);                                   /* our task reads the first two blocks */
+        if (begin_run(512u * count, 1u, sector, 0u))
+            EV_SIGNAL(event);                               /* our task reads the first two blocks */
+        else
+            *st = 4;
     } else if (op == 2u && n == 4u) {
         u32 sr = irq_off();
         end_all();

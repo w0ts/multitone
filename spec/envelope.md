@@ -72,10 +72,12 @@ always; 255 is stock's own value and is read the same way. **Top bit 1** (0x80..
   came back and WTYPE did not, an unknown machine with its values kept. Nothing that existed before has its meaning changed.
   The guard has a place for every sound a project holds (129 kits of 16, the pool's 128), so all of them come back, however many are
   on such machines. It keeps this in RAM alone: nothing of it is on the +Drive, and a saved sound is the bytes its own firmware wrote.
-  **One limit, silent (the DN2 shows nothing):** it knows a sound by its place and its values, not by its machine, which 1.12 does not
-  have. Two sounds with exactly the same values on different machines, one pasted over the other or the two swapped in plain 1.12, are
-  saved with the machine of the place, not the one that was moved there; so is an FM TONE sound with a guarded sound's values pasted
-  over it. One value different: the pasted sound is saved as FM TONE.
+  **A sound copied in 1.12 takes its machine along** (2026-12-30; emulator): copy, paste, the track swap, a kit or a pattern copied, a
+  preset or a track loaded again, and the UNDO of each. 1.12 moves live sounds whole, and the guard follows each of those copies; a sound
+  cleared, or one without a machine of ours put in its place, is FM TONE, whatever its values.
+  **What stays, silent (the DN2 shows nothing):** a sound with any value changed in 1.12 is saved as FM TONE. Copies outside the project
+  (clipboards, UNDO) have 64 places, the oldest given up: a kit takes 16. A sound pasted from one that was given up is FM TONE, never on
+  another sound's machine.
 
 Reference: `kit/csrc/mtdata/wtype.c` (`mt_wtype_read`, `mt_wtype_write`, `mt_wtype_clear`); in Python
 `conformance/mtkit/wide.py`, checked against the C by `conformance/tests/test_wide.py`.

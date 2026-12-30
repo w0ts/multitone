@@ -12,7 +12,12 @@
  *       242/243 it does not); a load of any other sound clears its stash. At every save (S1T_SAVE_SITE, the saver's copy
  *       of the type, live 222 -> stored 244), a sound whose live type is still 0, whose stored type is 0 and whose
  *       values still hash the same is saved with its stashed type. An edited sound (any value of 94..241 changed), a
- *       machine change (its values reset) or a pasted sound (another sound's values) is saved as stock saves it.
+ *       machine change (its values reset) is saved as stock saves it.
+ *   (2026-12-30) A sound copied in 1.12 keeps its machine: stock moves live sounds whole, with its memcpy (0x40134770) and a
+ *       sound's or a kit's length, at the call sites COPIES. Their address of the memcpy becomes s1t_copy_stub's (s1type.S),
+ *       which has s1stash.c note where the machine goes and then enters stock's memcpy. The memcpy itself is not touched, nor
+ *       any other caller of it (the audio interrupt, Overbridge). A sound cleared (INIT_SITE, stock's initialiser) has
+ *       none, whatever its values: a new project's first kit is cleared, then copied over the other 128.
  *
  *   (1.3.0) a wide type (0x80 up, spec/envelope.md 3.1) is only half of its machine: the other half, WTYPE, is in the sound's
  *       record, which stock's round trip loses with the link (the seven words WL below, zeroed). The link is stashed with
@@ -31,12 +36,13 @@
  * The kernel's LOAD / NEW question (boot112.c via s1quest.c) is kept the top view here (keep_top, 6a0ab218: the
  * kernel has no room left): a view pushed over it gets it closed and asked again on a quiet page.
  *
- * STOP held at power-on stays stock byte for byte: the two sites are written only from mt1_member_late (a member boot:
+ * STOP held at power-on stays stock byte for byte: the sites are written only from mt1_member_late (a member boot:
  * s1dbg_poll with a 0 screen), into the RAM copy of MAIN OS (0x40000400.., code in the DDR, writable: ACR0 0x4007E020 has
  * no write protect), through the DDR's uncached alias (+0x08000000: the write reaches the DDR whatever the copyback data
  * cache holds), interrupts masked, the jump's address first and its opcode last; then CACR = stock's own value
  * (0xA50CE100, its start-up's one write, 0x4000055a) less DCINVA: the instruction and branch caches invalidated, the
- * data cache left as it is. A site whose bytes are not stock's is left alone (nothing patched, s1t_state 3). */
+ * data cache left as it is. Every site's bytes are looked at before the first is written: one that is
+ * not stock's and none is (s1t_state 3). */
 
 #include "../devtest/devtest.h"
 
@@ -49,6 +55,8 @@
 #define ALIAS       0x08000000u
 #define LOAD_SITE   0x400DD3E6u                           /* mvs.b 28(%a2),%d0 ; moveq #6,%d2 */
 #define SAVE_SITE   0x400DD8B2u                           /* move.b 222(%a3),244(%a2) */
+#define INIT_SITE   0x400E7EB0u                           /* lea -40(%sp),%sp ; movem.l %d2-%d3/%a2-%a6,(%sp) */
+#define MEMCPY      0x40134770u
 #define CACR_STOCK_NODCINVA 0xA40CE100u                   /* 0xA50CE100 less bit 24 (DCINVA) */
 
 #define TYPE_LIVE   222u
@@ -60,7 +68,7 @@
 
 #define D_ __attribute__((section(".data")))
 
-extern void s1t_load_stub(void), s1t_save_stub(void);   /* s1type.S */
+extern void s1t_load_stub(void), s1t_save_stub(void), s1t_copy_stub(void), s1t_clear_stub(void);   /* s1type.S */
 void s1t_back(u8 *stored, u32 live, u32 type_live);     /* s1stash.c */
 void mt_ro_boot_poll(void);                             /* mtdata/roboot.c */
 
@@ -74,16 +82,38 @@ void s1t_save(u8 *stored, u32 live)
     s1t_back(stored, live, ((const u8 *)live)[TYPE_LIVE]);
 }
 
-static u32 mask(void)
+u32 s1t_mask(void)
 {
     u32 sr;
     __asm__ volatile("move.w %%sr,%0\n\tmove.w #0x2700,%%sr" : "=d"(sr) :: "memory");
     return sr;
 }
 
-static void unmask(u32 sr)
+void s1t_unmask(u32 sr)
 {
     __asm__ volatile("move.w %0,%%sr" :: "d"(sr) : "memory");
+}
+
+/* where stock takes its memcpy's address to copy whole sounds or kits: the instruction (OPS[top byte]) at 0x40000000 + the rest,
+ * the address its last four bytes. Not here: 0x400f6c4c, the whole project at once (project LOAD of slot number
+ * 255); 0x40031084, a kit's, in a routine nothing in MAIN OS calls. */
+static const u16 ops[] = {0x4EB9u, 0x45F9u, 0x47F9u, 0x49F9u, 0x4BF9u, 0x2C3Cu};    /* jsr ; lea ,%a2 .. %a5 ; move.l #,%d6 */
+#define JSR(at) ((at) - 0x40000000u)
+#define LEA(a, at) (((a) - 1u) << 24 | JSR(at))
+#define D6(at)  (5u << 24 | JSR(at))
+static const u32 copies[] = {
+    JSR(0x40030FE2u), JSR(0x40031C2Eu), JSR(0x40031D14u), JSR(0x40032E08u), LEA(4u, 0x4004074Eu), LEA(3u, 0x40041B24u),
+    LEA(3u, 0x40043C44u), JSR(0x40044036u), JSR(0x400447F6u), LEA(5u, 0x40046808u), JSR(0x4004D0DEu), JSR(0x4004D694u),
+    JSR(0x4004D850u), JSR(0x4004DE3Au), JSR(0x4004E298u), JSR(0x400717B0u), JSR(0x40071A98u), JSR(0x40071CACu),
+    D6(0x4008476Cu), JSR(0x400B0770u), LEA(5u, 0x400D768Eu), LEA(2u, 0x400E7AE0u), LEA(2u, 0x400E802Au), JSR(0x400F7490u),
+    JSR(0x400F79E4u), JSR(0x400F7C6Eu), LEA(3u, 0x400F80CEu), JSR(0x4012FD56u), JSR(0x40131802u), JSR(0x401988B0u),
+    JSR(0x40198924u), JSR(0x4019A4B8u), JSR(0x401B6656u),
+};
+#define COPIES (sizeof copies / sizeof copies[0])
+
+static u32 copy_site(u32 k)
+{
+    return 0x40000000u + (copies[k] & 0xFFFFFFu);
 }
 
 static int stock_at(u32 site, u16 w0, u16 w1, u16 w2)
@@ -92,12 +122,17 @@ static int stock_at(u32 site, u16 w0, u16 w1, u16 w2)
     return p[0] == w0 && p[1] == w1 && p[2] == w2;
 }
 
-static void jmp_at(u32 site, u32 to)
+static volatile u16 *address_at(u32 site, u32 to)
 {
     volatile u16 *p = (volatile u16 *)(site + ALIAS);
     p[1] = (u16)(to >> 16);
     p[2] = (u16)to;
-    p[0] = 0x4EF9u;                                       /* jmp (xxx).l, written last */
+    return p;
+}
+
+static void jmp_at(u32 site, u32 to)
+{
+    *address_at(site, to) = 0x4EF9u;                      /* jmp (xxx).l, written last */
 }
 
 /* mt1_member_late (a member boot), before stock reads the working project */
@@ -105,15 +140,22 @@ void s1t_boot(void)
 {
     if (s1t_state || !MEMBER)
         return;
-    if (!stock_at(LOAD_SITE, 0x712Au, 0x001Cu, 0x7406u) || !stock_at(SAVE_SITE, 0x156Bu, 0x00DEu, 0x00F4u)) {
+    int stock = stock_at(LOAD_SITE, 0x712Au, 0x001Cu, 0x7406u) && stock_at(SAVE_SITE, 0x156Bu, 0x00DEu, 0x00F4u)
+                && stock_at(INIT_SITE, 0x4FEFu, 0xFFD8u, 0x48D7u) && stock_at(INIT_SITE + 2u, 0xFFD8u, 0x48D7u, 0x7C0Cu);
+    for (u32 k = 0; k < COPIES; k++)
+        stock &= stock_at(copy_site(k), ops[copies[k] >> 24], MEMCPY >> 16, MEMCPY & 0xFFFFu);
+    if (!stock) {
         s1t_state = 3;
         return;
     }
-    u32 sr = mask();
+    u32 sr = s1t_mask();
     jmp_at(LOAD_SITE, (u32)s1t_load_stub);
     jmp_at(SAVE_SITE, (u32)s1t_save_stub);
+    jmp_at(INIT_SITE, (u32)s1t_clear_stub);
+    for (u32 k = 0; k < COPIES; k++)
+        address_at(copy_site(k), (u32)s1t_copy_stub);
     __asm__ volatile("nop\n\tmovec %0,%%cacr\n\tnop" :: "d"(CACR_STOCK_NODCINVA) : "memory");
-    unmask(sr);
+    s1t_unmask(sr);
     s1t_state = 1;
 }
 

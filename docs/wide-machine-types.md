@@ -120,8 +120,8 @@ No hash or stand-in choice is needed: the older firmware's own load turns the by
 
 - Sounds in other places: the kit's sounds, the sound pool, sound locks in patterns, SysEx sound dumps, Overbridge,
   stock's preset index (it keeps byte 244 per preset [M: Wishes' `csrc/presets/engfilt.c`]).
-- Stage 1's own saver (stock 1.12) zeroes a sound's link (measured in the emulator, 2026-12-29); since 1.3.0 stage 1 puts it back on a sound
-  that was not edited, for up to 255 different records at a time. An edited one becomes FM TONE. Plain 1.12 loses the link.
+- Stage 1's own saver (stock 1.12) zeroes a sound's link (measured in the emulator, 2026-12-29); since 1.3.0 stage 1 puts it back on every sound
+  that was not edited. An edited one becomes FM TONE. Plain 1.12 loses the link.
 - Cell room: a sound's record grows by WTYPE (2 B plus its tag and length: 6 B).
 
 ## 6. State and next

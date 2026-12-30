@@ -138,7 +138,10 @@ A power cut at any point must leave the library whole.
 - **A free run** lies between 0x700105 and `CEIL`, and overlaps no entry that counts, **of any format**, in both halves
   of the index.
 - **A delete** clears the entry and leaves the frames.
-- **The first entry past 2,047, the first folder past 63 or 127:** all sectors of that part first, its header last.
+- **The first entry past 2,047:** all sectors of that part first, **empty**, then its header, then the entry's sector (2026-12-30;
+  before, the kit wrote the entry with the empty ones). A power cut then never leaves an entry behind a blank header, where a
+  0x50 entry does not count (section 9).
+- **The first folder past 63 or 127:** all sectors of that part first, its header last.
 - **A new library:** the first 2,048 entries, both `DN2F` parts, the `DN2X` part (all of it zeros, then its header: 896 KB; since
   2026-12-29, a blank header alone before), folders 0..63, the superblock last. `INCOMING` in folder 0 makes a library (section
   2), so everything else is there before it.

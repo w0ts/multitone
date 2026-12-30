@@ -191,8 +191,19 @@ static int part_put(struct mt_lib *l, mt_u32 p, mt_u32 s)
 
 static int entry_put(struct mt_lib *l, mt_u32 k)
 {
-    if (k >= CAP_LO)
+    if (k >= CAP_LO) {
+        if (!(l->parts & 1u)) {                 /* the first one: its half is made empty, so no entry is ever behind a blank header */
+            mt_u8 new[64];
+            int e;
+            copy(new, ENT(l, k), 64u);
+            zero(ENT(l, k), 64u);
+            e = part_make(l, 0u);
+            copy(ENT(l, k), new, 64u);
+            if (e)
+                return e;
+        }
         return part_put(l, 0u, (k - CAP_LO) / 8u);
+    }
     return put_sectors(l, INDEX + k / 8u, 512u, ENT(l, k & ~7u));
 }
 

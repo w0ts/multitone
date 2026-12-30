@@ -328,6 +328,22 @@ class C(unittest.TestCase):
         self.assertEqual((d.read()[0][-1].index, d.read()[0][-1].sector), (2048, L.DATA + 2048))
         self.sound(d)
 
+    def test_no_entry_behind_a_blank_header(self):
+        """entries past 2,047 behind a blank header may be an older library's, and stage 1's erase takes even a private one (0x50) for
+        that: so the second half is made empty, then its header, and only then the entry, whatever write the power goes after"""
+        full = {k: entry(L.DATA + k, 1) for k in range(2048)}
+        for blank in (None, bytes(512), b"\xff" * 512):
+            for cut in range(40):
+                d = self.dn2(image(full, ext=False, extra={L.EXT: blank} if blank else {}))
+                d.cut = cut
+                st = d.send(b"X", bytes(4))
+                if d.d.s.get(L.EXT) != L.header(L.MAGIC_X, L.CAP):
+                    self.assertFalse([a for a, b in d.d.s.items() if L.EXT < a <= L.EXT + 1792 and any(b)], cut)
+                if not st:
+                    break
+            self.assertEqual((st, len(d.read()[0])), (0, 2049))
+            self.sound(d)
+
     def test_what_it_does_not_know_stays(self):
         d = self.dn2(image({0: entry(L.DATA, 2000, L.LAMP), 1: entry(L.DATA + 4, 512, 9)}))
         self.assertEqual(struct.unpack("<I", d.rx(16)[1][8:12])[0], 1)

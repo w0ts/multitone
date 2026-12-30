@@ -216,6 +216,28 @@ class Foreign(unittest.TestCase):
             if n <= 32:
                 self.assertEqual(got, want)
 
+    def test_a_nearly_full_library_with_more_than_the_list_holds(self):
+        """300 samples of theirs without an entry, 32 places: sends take what is still free, then are refused (2); no write ever
+        touches one of theirs"""
+        r = random.Random(4)
+        rows = [(k, 0x8C0000 + 0x40 * k, 256 * 16 * r.randint(1, 3)) for k in range(300)]
+        theirs = [(a, a + n // 256) for _, a, n in rows]
+        end = L.ceiling(DEVICE) - 40
+        runs = [(L.DATA, NEW), (NEW + 0x5000, 0x8C0000), (theirs[-1][1], 0x1800000), (0x1800000, end)]
+        full = {k: entry(a, (z - a) * 128, 0, body=b"-") for k, (a, z) in enumerate(runs)}
+        full[4] = entry(NEW, 0x5000 * 256, name="TABLES")
+        d = self.dn2(image(full, extra={NEW: dws5(), NEW + 8: dws5()} | own_index(NEW, *(own(*x) for x in rows))))
+        sent = 0
+        while (st := d.send(b"S%d" % sent, bytes(512 * 16))) == 0:
+            sent += 1
+            self.assertLess(sent, 1000)
+        self.assertEqual(st, 2)
+        self.assertGreaterEqual(sent, 2)                                  # (the 40 sectors at the end)
+        taken = [(e.sector, e.sector + e.sectors) for e in d.read()[0]][5:]
+        self.assertEqual(len(taken), sent)
+        for a, n in [(a, z - a) for a, z in taken] + d.log:
+            self.assertFalse([x for x in theirs if a < x[1] and x[0] < a + n], hex(a))
+
     def outside(self, d: Dn2, keep):
         self.assertFalse([a for a, n in d.log if a < keep[1] and a + n > keep[0]])
 

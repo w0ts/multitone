@@ -32,6 +32,8 @@ static int mt1_rx_held(void)
     return why == MT1_WHY_NOT_RUN || why == MT1_WHY_CHAINED;
 }
 
+static int mt1_store(unsigned char *b);
+#define MT_RX_STORE(b) mt1_store(b)
 #include "guestrx.c"
 #include "../mtlib/foreign.h"
 
@@ -54,12 +56,13 @@ struct s1dbg_head {
     mt_u32 (*theirs)(mt_u32, mt_u8 *, mt_u32 *);     /* version 4 (2026-12-29, 1.3.0): ERASE SAMPLES' look for a
                                                         library that has not joined (s1theirs.c) */
     const char *(*stop)(mt_u8 *);                    /* version 5 (1.3.0): STOP held with an erase scheduled (s1stop.c) */
+    int (*store)(mt_u8 *);                           /* version 6 (1.3.0): the working project before a RESTART (wstore.c) */
 };
 
 static const struct s1dbg_head *s1dbg(void)
 {
     const struct s1dbg_head *h = (const struct s1dbg_head *)S1DBG_LOAD;
-    if (!S1DBG_LOAD || h->magic != S1DBG_MAGIC || h->version != 5u)
+    if (!S1DBG_LOAD || h->magic != S1DBG_MAGIC || h->version != 6u)
         return 0;
     uint32_t rx = (uint32_t)h->rx, poll = (uint32_t)h->poll;
     if (((rx ^ S1DBG_LOAD) | (poll ^ S1DBG_LOAD)) & ((0u - (S1DBG_END - S1DBG_LOAD)) | 1u))
@@ -69,6 +72,12 @@ static const struct s1dbg_head *s1dbg(void)
                                                         hlog, screen, theirs: built with them, same head version; not checked
                                                         again: the kernel has no room left, 2026-11-30) */
     return h;
+}
+
+static int mt1_store(unsigned char *b)               /* (no chunk, never in a build: no restart) */
+{
+    const struct s1dbg_head *h = s1dbg();
+    return h ? h->store(b) : -1;
 }
 
 #include "s1erase.c"                                 /* a scheduled erase, at the decision point */

@@ -1344,7 +1344,8 @@
       return readInfo(o.TRIES);
     }
     /** RESTART (command 10, as Wishes' scripts/mt_cli.py restart): the running firmware restarts the DN2 200 ms after
-     *  its answer (Wishes from 2.2.0 writes the working project first, about 13 MB: a second or two more, not measured on a DN2). Never throws: -> {ok, status, why}; not ok (no answer, refused: REMOTE CONTROL OFF or an install open,
+     *  its answer (Wishes from 2.2.0 and stage 1 from 1.3.0 write the working project first, about 13 MB: a second or two more, not
+     *  measured on a DN2; if the +Drive refuses a write the DN2 stays up, and nothing is lost: the page then asks for off and on). Never throws: -> {ok, status, why}; not ok (no answer, refused: REMOTE CONTROL OFF or an install open,
      *  a firmware without RESTART, no +Drive or an erase under way): the user switches the DN2 off and on */
     async function restart() {
       aborted = false;

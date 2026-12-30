@@ -24,6 +24,27 @@ struct mt1_quiet {
 extern struct mt1_quiet mt1_quiet;
 enum { MT1_QUIET_NONE = 0, MT1_QUIET_OK = 1, MT1_QUIET_TIMEOUT = 2 };
 
+/* USB off before a soft reset of ours, in a task of stock 1.12's running application (2026-12-30: a reset alone took the
+ * DN2 off the bus in the middle of its transfers, and a hub shared with other devices was seen to drop them all 3 s after
+ * one). Stock's own detach 0x40006bac, the one its USB mode switch 0x40006c16 calls: USB on (0x4058f28c) cleared first, so
+ * neither the OTG interrupt nor the 4 ms tick connects again (0x40005cde returns), then the controller's RS (the pull-up)
+ * and interrupts off, the mode's teardown, the pending reconnect's kind 0. Then 100 ms with interrupts on, so the hub has
+ * the DN2 gone before the reset; bounded by polls too (a timer that stands still). USB off already: nothing, no wait.
+ * Never before stock's start-up (its words are not set up yet): the caller's to know. */
+#define MT_USB_ON        (*(volatile uint32_t *)0x4058F28Cu)
+#define MT_USB_DTCN0     (*(volatile const uint32_t *)0xFC07000Cu)     /* DMA timer 0, 132 MHz */
+#define MT_USB_OFF_WAIT  (132000000u / 10u)
+#define MT_USB_OFF_SPINS 4000000u
+static inline void mt_usb_detach(void)
+{
+    if (!MT_USB_ON)
+        return;
+    ((void (*)(void))0x40006BACu)();
+    uint32_t t0 = MT_USB_DTCN0;
+    for (uint32_t n = 0; n < MT_USB_OFF_SPINS && MT_USB_DTCN0 - t0 < MT_USB_OFF_WAIT; n++)
+        ;
+}
+
 static inline int mt_guest_booted(uint32_t alias)
 {
     const volatile struct mt_head *hd = (const volatile struct mt_head *)(MT_LOAD + alias);

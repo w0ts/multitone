@@ -17,6 +17,12 @@ KIT0, KIT_BYTES, KITS, STRIDE = 0x4210D08C, 23921, 129, 1163
 KIT = [KIT0 + KIT_BYTES * k + 52 + STRIDE * t for k in range(KITS) for t in range(16)]
 POOL = [0x4240DBCB + STRIDE * n for n in range(128)]
 CLIPBOARD = 0x44700000
+STEP = ctypes.CFUNCTYPE(None)
+HOST = """
+void (*host_step)(void);
+void __sanitizer_cov_trace_pc(void);
+void __sanitizer_cov_trace_pc(void) { if (host_step) host_step(); }
+"""
 
 
 def stored(n: int, type_: int = 0xC0) -> bytes:
@@ -44,8 +50,15 @@ class Guard(unittest.TestCase):
         if cc is None:
             raise RuntimeError("test_s1stash_c needs a host C compiler (cc)")
         cls.dir = pathlib.Path(tempfile.mkdtemp(prefix="s1stash-"))
-        subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-shared", "-fPIC", "-D__section__(x)=__unused__", "-o",
-                        str(cls.dir / "s.so"), str(SRC / "s1stash.c")], check=True)
+        flags = [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-fPIC", "-D__section__(x)=__unused__"]
+        subprocess.run([*flags, "-O2", "-shared", "-o", str(cls.dir / "s.so"), str(SRC / "s1stash.c")], check=True)
+        # the same one, calling host_step between its steps (each branch and each turn of a loop)
+        (cls.dir / "host.c").write_text(HOST)
+        subprocess.run([*flags, "-c", "-o", str(cls.dir / "host.o"), str(cls.dir / "host.c")], check=True)
+        clang = "clang" in subprocess.run([cc, "--version"], capture_output=True, text=True, check=True).stdout
+        steps = "-fsanitize-coverage=trace-pc" + ",no-prune" * clang             # (clang leaves out what it can tell from others)
+        subprocess.run([*flags, "-O0", steps, "-c", "-o", str(cls.dir / "s.o"), str(SRC / "s1stash.c")], check=True)
+        subprocess.run([cc, "-shared", "-o", str(cls.dir / "steps.so"), str(cls.dir / "s.o"), str(cls.dir / "host.o")], check=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -55,11 +68,11 @@ class Guard(unittest.TestCase):
         self.runs = 0
         self.fresh()
 
-    def fresh(self):
+    def fresh(self, lib: str = "s.so"):
         """the guard as after a power-on: a library of its own, its state at zero"""
         self.runs += 1
         own = self.dir / f"{self._testMethodName}{self.runs}.so"
-        shutil.copy(self.dir / "s.so", own)
+        shutil.copy(self.dir / lib, own)
         self.c = ctypes.CDLL(str(own))
 
     def load(self, live: int, b: bytes):
@@ -93,6 +106,57 @@ class Guard(unittest.TestCase):
             self.load(CLIPBOARD + 0x500 * k, b)
             self.assertEqual(self.save(CLIPBOARD + 0x500 * k, b), b)
         self.assertEqual(sum(self.save(live, b)[TYPE] != b[TYPE] for live, b in pool.items()), 0)
+
+    def cut_in(self, at: int, call, other) -> bool:
+        """CALL, and OTHER run by another task after its step AT -> False: it has no such step"""
+        n = 0
+
+        def step():
+            nonlocal n
+            n += 1
+            if n == at + 1:
+                hook.value = None
+                other()
+        hook = ctypes.c_void_p.in_dll(self.c, "host_step")
+        cb = STEP(step)
+        hook.value = ctypes.cast(cb, ctypes.c_void_p).value
+        call()
+        hook.value = None
+        return n > at
+
+    def test_a_save_in_the_middle_of_a_load(self):
+        """another task saves the sound while it is loaded anew: the machine and link of one of the two or stock's own, never the type of
+        one with the link of the other; in a sound's own place, and in one a clipboard's sound is given that another had"""
+        a, b = stored(1, 0xC0), stored(2, 0xC1)
+        twin = b[:94] + a[94:242] + b[242:]                     # b's machine, a's values
+        for live, new in ((KIT[7], b), (KIT[7], twin), (POOL[3], b), (POOL[3], twin), (CLIPBOARD, b), (CLIPBOARD, twin), (None, twin)):
+            self.fresh("steps.so")
+            for at in range(100000):
+                for k in range(1 if live else 64):              # (None: every other place taken by sounds with a's values)
+                    self.load(live or CLIPBOARD + 0x500 * k + 0x40000 * (at % 2), a)
+                to, got = live or CLIPBOARD + 0x500 * (1000 + at), []
+                more = self.cut_in(at, lambda: self.load(to, new), lambda: got.extend((self.save(to, a), self.save(to, new))))
+                self.assertEqual(self.save(to, new), new)
+                if not more:
+                    break
+                for out, sound in zip(got, (a, new)):
+                    link = [out[k:k + 2] for k in LINK]
+                    fits = {x[TYPE]: [x[k:k + 2] for k in LINK] for x in ((a, new) if live else (new,))} | {0: [b"\0\0"] * 7}
+                    self.assertEqual(link, fits.get(out[TYPE]), (at, live, out[TYPE]))
+            self.assertGreater(at, 20)
+
+    def test_a_load_in_the_middle_of_a_save(self):
+        a, b = stored(1, 0xC0), stored(2, 0xC1)
+        self.fresh("steps.so")
+        for at in range(100000):
+            self.load(KIT[7], a)
+            out = ctypes.create_string_buffer(stock(a), BYTES)
+            live = ctypes.c_uint32(KIT[7])
+            more = self.cut_in(at, lambda: self.c.s1t_back(out, live, ctypes.c_uint32(0)), lambda: self.load(KIT[7], b))
+            self.assertIn(out.raw, (a, stock(a)))
+            if not more:
+                break
+        self.assertGreater(at, 20)
 
     def test_another_project_loaded_over_it(self):
         self.assertEqual(self.lost({live: stored(k) for k, live in enumerate(KIT[:250])}), 0)

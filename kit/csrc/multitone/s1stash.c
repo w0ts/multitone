@@ -4,7 +4,10 @@
  * One place for each of the project's own sounds, the 129 kits' 16 and the pool's 128, always the same one: however many of them
  * are on wide machines, and whatever else is loaded, none loses its machine to another. (Until 2026-12-30 the links were 255 for
  * all of them, and the pool shared 128 places with every clipboard: past either, a machine was lost, silently.) Any other live
- * sound (a clipboard, a task's own copy) gets one of OTHERS places, the oldest given up. */
+ * sound (a clipboard, a task's own copy) gets one of OTHERS places, the oldest given up.
+ *
+ * Loads and saves run in different tasks, and either may come in the middle of the other: a place says nothing (type 0) from before
+ * the first of its words changes until all of them are there, and a save that a load came into reads its place again. */
 #include "../devtest/devtest.h"
 
 #define TYPE_STORED 244u
@@ -30,6 +33,7 @@
 #define WL_HEAD     0x57u                                 /* 'W' */
 
 #define D_ __attribute__((__section__(".data")))
+#define ORDER() __asm__ volatile("" ::: "memory")         /* what is written before it is written before what comes after */
 
 /* (PEEK through the debug channel) */
 u32 s1t_mapped D_ = 0;          /* loads whose type stock changed */
@@ -42,6 +46,7 @@ static u32 p_hash[PLACES] D_;
 static u8 p_link[PLACES][2u * WL_WORDS] D_;               /* its first byte 0: no link */
 static u32 o_addr[OTHERS] D_;
 static u32 o_next D_ = 0;
+static u32 loads D_ = 0;                                 /* counted as each begins to change a place */
 
 static u32 hash(const u8 *stored)
 {
@@ -84,8 +89,13 @@ void s1t_load(u32 live, const u8 *stored)
             p_type[k] = 0;
         return;
     }
-    if (k < 0) {
+    int its = k >= 0;
+    if (!its)
         k = (int)(HOMES + o_next);
+    loads++;
+    p_type[k] = 0;
+    ORDER();
+    if (!its) {
         o_addr[o_next] = live;
         o_next = (o_next + 1u) % OTHERS;
     }
@@ -96,6 +106,7 @@ void s1t_load(u32 live, const u8 *stored)
             p_link[k][2u * n + 1u] = stored[WL(n) + 1u];
         }
     p_hash[k] = hash(stored);
+    ORDER();
     p_type[k] = (u8)type;
     s1t_mapped++;
 }
@@ -104,20 +115,31 @@ void s1t_load(u32 live, const u8 *stored)
  * still that sound */
 void s1t_back(u8 *stored, u32 live, u32 type_live)
 {
-    int k = place(live);
-    if (k < 0 || !p_type[k])
-        return;
-    if (type_live || stored[TYPE_STORED] || hash(stored) != p_hash[k]) {
+    u8 link[2u * WL_WORDS], type;
+    u32 h = hash(stored), was, at;
+    do {                                                  /* its place as one load left it */
+        was = loads;
+        ORDER();
+        int k = place(live);
+        if (k < 0 || !p_type[k])
+            return;
+        type = p_type[k];
+        at = p_hash[k];
+        for (u32 n = 0; n < 2u * WL_WORDS; n++)
+            link[n] = p_link[k][n];
+        ORDER();
+    } while (was != loads);
+    if (type_live || stored[TYPE_STORED] || h != at) {
         s1t_mismatch++;
         return;
     }
-    stored[TYPE_STORED] = p_type[k];
+    stored[TYPE_STORED] = type;
     s1t_restored++;
-    if (!p_link[k][0])
+    if (!link[0])
         return;
     for (u32 n = 0; n < WL_WORDS; n++) {
-        stored[WL(n)] = p_link[k][2u * n];
-        stored[WL(n) + 1u] = p_link[k][2u * n + 1u];
+        stored[WL(n)] = link[2u * n];
+        stored[WL(n) + 1u] = link[2u * n + 1u];
     }
     s1t_links++;
 }

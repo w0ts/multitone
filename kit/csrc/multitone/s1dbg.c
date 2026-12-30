@@ -67,13 +67,16 @@ static void s1_afresh(u8 *b)
     (void)((int (*)(u32, u32, const void *))0x4012CA60u)(MT1_DRV_BASE, 512u, b);
 }
 
-/* RESTART's store, the root's tries cleared, then USB left (guest.h mt_usb_detach): a store that succeeds is always followed by the reset
- * (guestrx.c mt_rx_poll), one that is refused keeps USB */
+/* RESTART's store, the root's tries cleared, then the drive's lock, the panel link quiet and USB left (guest.h mt_usb_detach), as
+ * guestrx.c mt_rx_poll does for a guest: a store that succeeds returns with interrupts masked and is always followed by the reset
+ * there (its own lock and quiet end at once); one that is refused keeps USB and the interrupts */
 static int s1_store(u8 *b)
 {
     int st = mt_ws_store(b);
     if (!st) {
         s1_afresh(b);
+        ((void (*)(u32))0x400015A0u)(0x4667BD00u);           /* guestrx.c MT_DRIVE_LOCK */
+        ((void (*)(void))S1DBG_QUIET)();                     /* the kernel's mt1_panel_quiet */
         mt_usb_detach();
     }
     return st;

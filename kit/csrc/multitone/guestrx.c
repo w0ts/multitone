@@ -1248,7 +1248,8 @@ int mt_rx(const u8 *msg, u32 len, u32 source)
  * mt_forget does): a request in between answers 4 and writes nothing. The drive's lock is taken last and never given back, so
  * no other task's sector write (a sample sent by 7D 01, stock's own SAVE) is cut by the reset either. A store that was refused:
  * no reset, the hold ends, the request is dropped; the host sees INFO answered again with status 0 and no restart.
- * USB is left last, before the reset (MT_RX_DETACH above).
+ * USB is left last, with interrupts masked from the panel link's quiet to the reset (MT_RX_DETACH above): no other task runs
+ * once USB is off. Stage 1's store has done all three (s1dbg.c s1_store): the lock is this task's, the panel link idle.
  * A RESTART asked for is a good start of the firmware that takes it (the User, 2026-12-30): a guest reports healthy here
  * (mt_healthy, before its 30 s of UI), stage 1 clears the root's tries (s1dbg.c s1_store), so quick RESTARTs never count as
  * failed starts. A firmware that hangs or crashes never gets here: two such starts still end in stock 1.12. A report that
@@ -1279,8 +1280,8 @@ void mt_rx_poll(void)
     mt_healthy();
 #endif
     MT_DRIVE_LOCK();
-    MT_RX_DETACH();
     mt1_panel_quiet();
+    MT_RX_DETACH();
     __asm__ volatile("move.w #0x2700,%%sr" ::: "memory");
     *(volatile u32 *)(MT_MARK + MT1_UC) = 0;              /* the mark's magic (uncached alias), never a stale chain */
     *(volatile u32 *)MT_MARK = 0;

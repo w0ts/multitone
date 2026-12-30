@@ -26,10 +26,15 @@ enum { MT1_QUIET_NONE = 0, MT1_QUIET_OK = 1, MT1_QUIET_TIMEOUT = 2 };
 
 /* USB off before a soft reset of ours, in a task of stock 1.12's running application (2026-12-30: a reset alone took the
  * DN2 off the bus in the middle of its transfers, and a hub shared with other devices was seen to drop them all 3 s after
- * one). Only what the host sees, in one step with interrupts masked: USB on (0x4058f28c) and the pending reconnect's kind
+ * one). Only what the host sees: USB on (0x4058f28c) and the pending reconnect's kind
  * cleared (the 4 ms tick 0x4000713e connects no more), the controller's interrupts off, OTGSC's too (its session-valid
- * interrupt 0x40005e10 runs stock's detach when the USB power goes, whatever USB on says), RS (the pull-up) off. Then 100 ms with interrupts on, so the hub has the DN2 gone before the reset; bounded by polls too (a timer that
- * stands still). USB off already: nothing, no wait.
+ * interrupt 0x40005e10 runs stock's detach when the USB power goes, whatever USB on says), RS (the pull-up)
+ * off. Then 100 ms, so the hub has the DN2 gone before the reset; bounded by polls too (a timer that stands still). USB off
+ * already: no wait.
+ * Interrupts are masked here and NEVER given back: the reset must follow. Nothing completes on USB any more, and stock's
+ * senders (0x400053ea, 0x400047a2) spin for room in their queue without a bound or a yield, so a task above the caller's
+ * would keep it from its reset for ever. So everything that needs an interrupt or another task (the drive's lock,
+ * mt1_panel_quiet) comes before. No watchdog runs (neither MAIN OS nor the bootstrap turns the core's on).
  * NEVER stock's own detach (0x40006bac, 0x40005dcc) here: it runs the mode's teardown (0x4000436e), which waits for the
  * controller's endpoint flush (0xfc0b01b4) without a bound. On the DN2 one RESTART in five left USB and never came back
  * with it (2026-12-30). The reset that follows clears the controller anyway.
@@ -44,16 +49,14 @@ enum { MT1_QUIET_NONE = 0, MT1_QUIET_OK = 1, MT1_QUIET_TIMEOUT = 2 };
 #define MT_USB_OFF_SPINS 4000000u
 static inline void mt_usb_detach(void)
 {
-    uint16_t sr;
+    __asm__ volatile("move.w #0x2700,%%sr" ::: "memory");
     if (!MT_USB_ON)
         return;
-    __asm__ volatile("move.w %%sr,%0\n\tmove.w #0x2700,%%sr" : "=d"(sr) :: "memory");
     MT_USB_ON = 0;
     MT_USB_KIND = 0;
     MT_USB_INTR = 0;
     MT_USB_OTGSC = 0;
     MT_USB_CMD &= ~1u;
-    __asm__ volatile("move.w %0,%%sr" :: "d"(sr) : "memory");
     uint32_t t0 = MT_USB_DTCN0;
     for (uint32_t n = 0; n < MT_USB_OFF_SPINS && MT_USB_DTCN0 - t0 < MT_USB_OFF_WAIT; n++)
         ;

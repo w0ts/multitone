@@ -29,6 +29,7 @@
  * saved slot's empty sidecar, one sector (s1sp.c). */
 #include "../devtest/devtest.h"
 #include "guest.h"
+#include "s1.h"
 
 #define S1DBG_MAGIC 0x4D544442u                   /* 'MTDB' (s1rx.c checks it before any call) */
 #define S1DBG_VERSION 6u                  /* 6 (1.3.0): store, RESTART's (wstore.c); 5 (1.3.0): stop, STOP held with an erase scheduled; 4 (1.3.0): theirs, ERASE SAMPLES' look; 2 (2026-11-30): hlog, the header recorder; 3 (2026-12-05, 1.0.1): screen,
@@ -48,13 +49,33 @@ void s1ip_poll(void *screen);
 void s1ip_screen(void *screen, void *canvas);
 u32 s1_theirs(u32 sectors, u8 *buf, u32 *range);  /* s1theirs.c */
 int mt_ws_store(u8 *b);                           /* wstore.c */
-/* RESTART's store, then USB left (1.3.1; guest.h mt_usb_detach): a store that succeeds is always followed by the reset
+uint32_t mt_crc32(const void *p, uint32_t n);     /* the kernel's (kernel.c) */
+/* RESTART asked for in stock 1.12 + Multitone: the pick starts afresh (the User, 2026-12-30): a pick given up after two
+ * failed starts is tried again, twice at most as ever. Only a valid root that counts tries is written, only its pending
+ * and tries. B: a sector stock's driver may fill by DMA. A failed read or write: the root stays, the reset goes on */
+static void s1_afresh(u8 *b)
+{
+    struct mt1_root *r = (struct mt1_root *)b;
+    if (((int (*)(u32, u32, void *))0x4012C87Au)(MT1_DRV_BASE, 512u, b))
+        return;
+    if (r->magic != MT1_MAGIC_ROOT || r->version != MT1_VERSION || r->crc != mt_crc32(r, sizeof *r - 4u)
+        || !(r->pending | r->tries))
+        return;
+    r->pending = 0;
+    r->tries = 0;
+    r->crc = mt_crc32(r, sizeof *r - 4u);
+    (void)((int (*)(u32, u32, const void *))0x4012CA60u)(MT1_DRV_BASE, 512u, b);
+}
+
+/* RESTART's store, the root's tries cleared, then USB left (guest.h mt_usb_detach): a store that succeeds is always followed by the reset
  * (guestrx.c mt_rx_poll), one that is refused keeps USB */
 static int s1_store(u8 *b)
 {
     int st = mt_ws_store(b);
-    if (!st)
+    if (!st) {
+        s1_afresh(b);
         mt_usb_detach();
+    }
     return st;
 }
 const char *s1_stop(u8 *b);                       /* s1stop.c */

@@ -268,7 +268,7 @@ extern int mt_ws_store(u8 *b);
 #define MT_RX_STORE(b) mt_ws_store(b)
 #endif
 #define MT_DRIVE_LOCK() ((void (*)(u32))0x400015A0u)(0x4667BD00u)     /* stock's lock around each +Drive transfer, waited for */
-/* USB off before the reset (guest.h mt_usb_detach). Stage 1 (since 1.3.1) does it at the end of its MT_RX_STORE, in the
+/* USB off before the reset (guest.h mt_usb_detach). Stage 1 does it at the end of its MT_RX_STORE, in the
  * debug chunk (s1dbg.c s1_store: the kernel's chunk has no room). A member that is not stock 1.12's application defines
  * MT_RX_DETACH() itself */
 #ifndef MT_RX_DETACH
@@ -1248,7 +1248,14 @@ int mt_rx(const u8 *msg, u32 len, u32 source)
  * mt_forget does): a request in between answers 4 and writes nothing. The drive's lock is taken last and never given back, so
  * no other task's sector write (a sample sent by 7D 01, stock's own SAVE) is cut by the reset either. A store that was refused:
  * no reset, the hold ends, the request is dropped; the host sees INFO answered again with status 0 and no restart.
- * USB is left last, before the reset (MT_RX_DETACH above). */
+ * USB is left last, before the reset (MT_RX_DETACH above).
+ * A RESTART asked for is a good start of the firmware that takes it (the User, 2026-12-30): a guest reports healthy here
+ * (mt_healthy, before its 30 s of UI), stage 1 clears the root's tries (s1dbg.c s1_store), so quick RESTARTs never count as
+ * failed starts. A firmware that hangs or crashes never gets here: two such starts still end in stock 1.12. A report that
+ * fails changes nothing: the reset goes on, the start counts as before. */
+#ifndef MT_RX_STAGE1
+void mt_healthy(void);                                         /* below, or the member's own (csrc/sampler/mtguest.c) */
+#endif
 void mt_rx_poll(void)
 {
     if (lk_state)
@@ -1268,6 +1275,9 @@ void mt_rx_poll(void)
         rx_restart = 0;
         return;
     }
+#ifndef MT_RX_STAGE1
+    mt_healthy();
+#endif
     MT_DRIVE_LOCK();
     MT_RX_DETACH();
     mt1_panel_quiet();

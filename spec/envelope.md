@@ -77,7 +77,10 @@ always; 255 is stock's own value and is read the same way. **Top bit 1** (0x80..
   cleared, or one without a machine of ours put in its place, is FM TONE, whatever its values.
   **What stays, silent (the DN2 shows nothing):** a sound with any value changed in 1.12 is saved as FM TONE. Copies outside the project
   (clipboards, UNDO) have 64 places, the oldest given up: a kit takes 16. A sound pasted from one that was given up is FM TONE, never on
-  another sound's machine.
+  another sound's machine. That holds for every way found in which 1.12 fills such a buffer, not in principle: a place goes by its
+  buffer's address, and a buffer filled again by a copy the guard does not follow (stock's memmove 0x40139034, the project copy at
+  0x400F6C4C, slot number -1) keeps what its place said; if a second project buffer is ever found, the places inside the copy's target must be
+  cleared at 0x400F6C4C.
 
 Reference: `kit/csrc/mtdata/wtype.c` (`mt_wtype_read`, `mt_wtype_write`, `mt_wtype_clear`); in Python
 `conformance/mtkit/wide.py`, checked against the C by `conformance/tests/test_wide.py`.

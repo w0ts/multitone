@@ -204,13 +204,19 @@ have its own tables: one entry (format 1 too; 0x50 is proposed to its author) of
 CEIL-0x5000, else the first free place. It goes round every entry of others. So:
 
 - The entries protect its samples as they do anyone's. Nothing more is kept out, except what of its has **no** entry: its own
-  index (2,048 sectors from the tables' sector + 0x400) is read once, and from the first such sample to the last is kept out;
-  0x7C0000..0x887FFF too when a `DWS4` catalog there is later than the one the tables took over (superblock +8; the catalog's
+  index (2,048 sectors from the tables' sector + 0x400) is read once, and each such sample is kept out by itself, in whole units
+  of 16 sectors (the kit's list holds 32 ranges; past that the nearest one grows over the next: some free sectors less, never one of
+  theirs written); 0x7C0000..0x887FFF too when a `DWS4` catalog there is later than the one the tables took over (superblock +8; the catalog's
   number at +8). That happens when 0.7.0 or 0.6 ran after 0.7.1, when the power went while it made its entries (the tables' is the
   first), and when the list was full. 0.7.1 mends it at its next start.
-- **The tables' entry is private,** as one of format 0x50 (section 4). Until Digiwerk writes that number it is known by
-  its 0x5000 sectors and the superblock at its first sector or 8 further on, never by its name. One that is damaged or cannot be
-  read counts as it.
+- **There can be two sets of tables.** 0.7.0 looks at 0x888000 only. When 0.7.1 put its tables elsewhere (a sample of ours lay
+  there), 0.7.0 run again makes new ones at 0x888000, with samples nobody entered. So 0x888000 and CEIL-0x5000 are always looked at,
+  beside the entry: tables found there without an entry are kept out (0x5000 sectors) and their index is read the same way.
+- **The tables' entry is private,** as one of format 0x50 (section 4). Until Digiwerk writes that number it is known by its
+  0x5000 sectors and one of: the sum 1 it is given (+16; no sample of that size has it), the name `DIGIWERK LIBRARY - DO NOT
+  DELETE`, or the superblock at its first sector or 8 further on, damaged or not to be read included. So it stays protected when both
+  superblocks are damaged or blank, and nothing elsewhere is refused for it: each row of the index has a check of its own, and is
+  read all the same. Only an index that cannot be read, or tables of a later version, keep the whole range out.
 - A sample of its deleted here is free at once. 0.7.1 enters it again at its next start if its place is still whole, else drops it.
 - An entry of the tables that is gone (deleted by a firmware that does not know this): the table below, as for 0.7.0, until 0.7.1
   runs again and enters them.
@@ -235,12 +241,13 @@ CEIL-0x5000, else the first free place. It goes round every entry of others. So:
 - **Only new samples.** One already in such a range stays listed, is read and played, and may be renamed, moved to another folder
   or deleted. Its frames are not moved.
 - **Look when it matters:** the kit looks at every `mt_lib_read`; Wishes only when the place found reaches past 0x7C0000, so a
-  smaller library costs nothing. Six sectors read (with Digiwerk's entries: 4 and its index of 1 MB, by Wishes once a power-on),
+  smaller library costs nothing. Six sectors read (with Digiwerk's entries: 6 and its index of 1 MB, by Wishes once a power-on),
   nothing written, nothing remembered on the +Drive.
 - **Erasing.** An erase of the shared samples (stage 1's ERASE SAMPLES, from 1.3.0) erases this library's list and leaves every sector
   from 0x7C0000 up when a `DWS5` is there (0x7C0000..0x887FFF for a `DWS4`): the screen says DIGIWERK LIBRARY KEPT. Digiwerk's
-  tables and all of its samples lie in there, so 0.7.1 enters them again at its next start. Until then the table above holds. Its
-  tables in a third place (both usual ones were taken) can be found by their entry alone: ERASE SAMPLES is then refused, nothing
-  erased. The same for a 0x50 entry anywhere below what is left: whose it is, and what else is that firmware's, is not known. ERASE ALL MOD DATA and ERASE EVERYTHING erase it with the rest; their question says so.
+  tables and all of its samples lie in there, so 0.7.1 enters them again at its next start. Until then the table above holds. What only
+  an entry can find is lost with the list, wherever it lies: its tables in a third place (both usual ones were taken) or without a
+  superblock, and any other 0x50 entry (whose it is, and what else is that firmware's, is not known). ERASE SAMPLES is then refused,
+  nothing erased. Behind a blank extension header a 0x50 entry does not count: an older library's may be left there (section 2). ERASE ALL MOD DATA and ERASE EVERYTHING erase it with the rest; their question says so.
 
 In C: `kit/csrc/mtlib/foreign.c`; in Python: `foreign()` in `conformance/mtkit/library.py` (`check.py --drive` reports it).

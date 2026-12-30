@@ -148,49 +148,76 @@ def ceiling(device_sectors: int) -> int:
 
 
 def tables(d, at: int) -> tuple[int, int] | None:
-    """Digiwerk's own tables at sector AT (0.7: TABLES sectors): (1 right or 2 damaged, the 0.6 catalog they took over), or None"""
+    """Digiwerk's own tables at sector AT (0.7: TABLES sectors): (1 right, 2 damaged or 3 a later version's, the 0.6 catalog they took over), or None"""
     new = [b for b in (d.read(at + k) or b"" for k in (0, 8)) if b[:4] == b"DWS5"]
-    good = [struct.unpack(">I", b[8:12])[0] for b in new if b[4:8] == struct.pack(">I", 5) and b[508:] == struct.pack(">I", zlib.crc32(b[:508]))]
-    return (1, max(good)) if good else (2, 0) if new else None
+    whole = [struct.unpack(">2I", b[4:12]) for b in new if b[508:] == struct.pack(">I", zlib.crc32(b[:508]))]
+    good = [took for version, took in whole if version == 5]
+    return (1, max(good)) if good else (3 if whole else 2, 0) if new else None
 
 
-def _bare(d, end: int, spans: list[tuple[int, int]], at: int, took: int) -> tuple[int, int] | None:
-    """what of Digiwerk's has no entry in the shared library, from the first such sector to the last, or None"""
-    out = [(OLD_AT, NEW_AT)] if any(b[:4] == b"DWS4" and struct.unpack(">I", b[8:12])[0] > took
-                                    for b in (d.read(OLD_AT + k) or bytes(512) for k in (0, 48))) else []
+TABLES_NAME = "DIGIWERK LIBRARY - DO NOT DELETE"
+
+
+def tables_entry(e: Entry) -> bool:
+    """an entry is Digiwerk's tables by what it says itself (the sum 1 it gives them, or the name), whatever lies there"""
+    return e.sectors == TABLES and (e.adler == 1 or e.name.startswith(TABLES_NAME))
+
+
+def _bare(d, end: int, spans: list[tuple[int, int]], at: int) -> list[tuple[int, int]]:
+    """what of the samples in Digiwerk's tables at AT has no entry in the shared library"""
+    out = []
     for s in range(2048):
         b = d.read(at + 0x400 + s) or bytes(512)
         for e in (b[k:k + 64] for k in range(0, 512, 64)):
             kind, _folder, first, frames = struct.unpack(">2H2I", e[:12])
             secs = (frames + 255) // 256
-            if (kind and frames <= 0x7FFFFF00 and first < end and secs <= end - first and e[60:] == struct.pack(">I", zlib.crc32(e[:60]))
+            if (kind and 0 < frames <= 0x7FFFFF00 and first < end and secs <= end - first and e[60:] == struct.pack(">I", zlib.crc32(e[:60]))
                     and not any(a == first and z >= first + secs for a, z in spans)):
                 out.append((first, first + -(-secs // 16) * 16))
-    return (min(a for a, _ in out), max(z for _, z in out)) if out else None
+    return out
 
 
-def foreign(d, device_sectors: int, entries: list[Entry] | tuple = ()) -> tuple[int, int] | None:
+def _joined(runs: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
+    for a, z in sorted(runs):
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(z, out[-1][1]))
+        else:
+            out.append((a, z))
+    return out
+
+
+def foreign(d, device_sectors: int, entries: list[Entry] | tuple = ()) -> list[tuple[int, int]]:
     """the sectors [lo, hi) to keep out of beside ENTRIES, the shared library's: those of a library of a firmware that has not
-    joined (spec/sample-library.md 9; the kit's mtlib/foreign.c), or None. A sector that is not in the image counts as one
-    without a header"""
+    joined (spec/sample-library.md 9; the kit's mtlib/foreign.c). A sector that is not in the image counts as one without a
+    header; the kit keeps at most 32 ranges and joins the nearest past that, this keeps all"""
     end = min(device_sectors, NEW_END)
     top = ceiling(end) - TABLES
-    spans, hurt = [(e.sector, e.end) for e in entries], False
-    for a, z in sorted(spans):
-        t = tables(d, a) if z - a == TABLES or (z - a > TABLES and a in (NEW_AT, top)) else None
-        if t and t[0] == 1:
-            return _bare(d, end, spans, a, t[1])
-        hurt = hurt or t is not None
-    if hurt:
-        return OLD_AT, end
+    spans, out, took, seen, later = [(e.sector, e.end) for e in entries], [], 0, set(), False
+    for e in sorted(entries, key=lambda e: e.sector):
+        a, n = e.sector, e.end - e.sector
+        t = tables(d, a) if n == TABLES or (n > TABLES and a in (NEW_AT, top)) else None
+        if t or tables_entry(e):
+            seen.add(a)
+            later, took = later or (t or (2,))[0] == 3, max(took, t[1] if t else 0)
+            out += _bare(d, end, spans, a)
+    for a in (NEW_AT, top) if seen else ():
+        if a >= NEW_AT and a not in seen and (t := tables(d, a)):
+            later, took = later or t[0] == 3, max(took, t[1])
+            out += [(a, a + TABLES), *_bare(d, end, spans, a)]
+    if later:
+        return [(OLD_AT, end)]
+    if seen:
+        old = [b for b in (d.read(OLD_AT + k) or bytes(512) for k in (0, 48)) if b[:4] == b"DWS4" and struct.unpack(">I", b[8:12])[0] > took]
+        return _joined(out + [(OLD_AT, NEW_AT)] * bool(old))
     old = any((d.read(OLD_AT + k) or b"")[:4] == b"DWS4" for k in (0, 48))
     new = [b for b in (d.read(at + k) or b"" for at in (NEW_AT, top) if at >= NEW_AT for k in (0, 8)) if b[:4] == b"DWS5"]
     for b in new:                                   # one that took a DWS4 over, or is damaged: that range too
         version, took, check = *struct.unpack(">2I", b[4:12]), struct.unpack(">I", b[508:])[0]
         old = old or version != 5 or took != 0 or check != zlib.crc32(b[:508])
     if not old and not new:
-        return None
-    return OLD_AT if old else NEW_AT, end if new else NEW_AT
+        return []
+    return [(OLD_AT if old else NEW_AT, end if new else NEW_AT)]
 
 
 def free_run(entries: list[Entry], sectors: int, ceil: int, keep: tuple[tuple[int, int], ...] = ()) -> int | None:
@@ -242,15 +269,17 @@ def check_library(d, frames: bool = False) -> list[Result]:
         mb = sum(e.sectors for e in entries) * 512 / 1e6
         out.append(Result(INFO if bad else PASS, "library",
                           f"{len(entries) - lamps:,} samples and {lamps} lamps in {len(folders)} folders, {mb:,.1f} MB"))
-    entered = [e for e in entries if e.sectors == TABLES and tables(d, e.sector)]
+    entered = [e for e in entries if tables_entry(e) or (e.sectors == TABLES and tables(d, e.sector))]
     entries = [e for e in entries if e not in entered]
     theirs = foreign(d, NEW_END, entries + entered)
     if entered:
         out.append(Result(INFO, "library-digiwerk", f"Digiwerk's own tables have an entry ({entered[0].index}): it goes round everyone's samples"))
     if theirs:
-        hit = [e for e in entries if e.end > theirs[0] and e.sector < theirs[1]]
+        hit = [e for e in entries if any(e.end > a and e.sector < z for a, z in theirs)]
         out.append(Result(FAIL if hit else INFO, "library-digiwerk",
-                          ("samples of Digiwerk's without an entry" if entered else "a Digiwerk library") + f", sectors {theirs[0]:#x}..{theirs[1] - 1:#x}, inside this library's range; "
+                          ("samples of Digiwerk's without an entry" if entered else "a Digiwerk library") + ", sectors "
+                          + ", ".join(f"{a:#x}..{z - 1:#x}" for a, z in theirs[:LINES]) + (f" and {len(theirs) - LINES} more" if len(theirs) > LINES else "")
+                          + ", inside this library's range; "
                           + (f"{len(hit)} samples of this one reach into it, the first '{hit[0].name}'" if hit
                              else "no sample of this one reaches it")))
     return out

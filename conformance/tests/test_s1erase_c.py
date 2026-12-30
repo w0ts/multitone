@@ -157,11 +157,15 @@ class Cut(Exception):
     pass
 
 
+NAME = "DIGIWERK LIBRARY - DO NOT DELETE"
+
+
 class Drive:
     """sectors by number; what is not there reads as zeros. BAD: reads that fail; STOP: the power is cut after that many TRIMs"""
 
     def __init__(self, sectors: dict[int, bytes]):
         self.s, self.trims, self.writes, self.bad, self.cut, self.dead = dict(sectors), [], [], set(), None, False
+        self.once: dict[int, int] = {}                          # sectors that fail that many times, then read
         self.cb = CB(self.call)
 
     def call(self, what, at, n, p):
@@ -178,6 +182,9 @@ class Drive:
         n //= 512
         if what == 0:
             if self.bad & set(range(at, at + n)):
+                return -1
+            if self.once.get(at):
+                self.once[at] -= 1
                 return -1
             ctypes.memmove(p, b"".join(self.s.get(at + k, bytes(512)) for k in range(n)), 512 * n)
             return 0
@@ -256,6 +263,41 @@ class Erase(unittest.TestCase):
             d = drive(more={0x700001: entry(other, 0x5000 * 256).ljust(512, b"\0")})
             d.power_on()
             self.assertEqual((d.result()["outcome"], d.result()["kept"]), ("DONE", 0))
+
+    def outcome(self, more, *bad_once):
+        d = drive(more=more)
+        d.once = {b: 4 for b in bad_once}
+        d.power_on()
+        return d.result()["outcome"], bool([x for x in d.erased() if x != ABOVE]), d.result()["kept"] != 0
+
+    def test_what_only_an_entry_names_is_not_erased(self):
+        """a private entry anywhere, beside Digiwerk's library too (its sectors would stay, what names them would go); the same for
+        Digiwerk's tables that lost their superblock; behind a blank extension header one left from an older library is nothing"""
+        def at(k, e):
+            return {0x700001 + k // 8 if k < 2048 else 0x6F0001 + (k - 2048) // 8: bytes(64 * (k % 8)) + e.ljust(512 - 64 * (k % 8), b"\0")}
+        no, yes, kept = ("REFUSED", False, True), ("DONE", True, False), ("DONE", True, True)
+        ext = {0x6F0000: b"X2ND" + bytes(range(100)).ljust(508, b"\0")}      # not blank: its records count
+        for name, more, want in (
+                ("private", at(3, entry(0x800000, 8, 0x50)), no),
+                ("private, below", at(3, entry(0x700105, 8, 0x50)), no),
+                ("private beside DWS5", at(3, entry(0x900000, 8, 0x50)) | {0x888000: DWS5}, no),
+                ("Digiwerk's own, private", at(3, entry(0x888000, 0x5000 * 128, 0x50)) | {0x888000: DWS5}, kept),
+                ("an unknown format", at(3, entry(0x800000, 8, 0x51)), yes),
+                ("private, its check wrong", at(3, entry(0x800000, 8, 0x50)[:-1] + b"\0"), yes),
+                ("private, past 2,047", at(3000, entry(0x800000, 8, 0x50)) | ext, no),
+                ("private, past 2,047, a blank header", at(3000, entry(0x800000, 8, 0x50)), yes),
+                ("the same, all ones", at(3000, entry(0x800000, 8, 0x50)) | {0x6F0000: b"\xff" * 512}, yes),
+                ("tables, blank", at(3, entry(0x888000, 0x5000 * 256, name=NAME)), no),
+                ("tables elsewhere, blank", at(3, entry(0x900000, 0x5000 * 256, name=NAME)), no),
+                ("tables, damaged", at(3, entry(0x888000, 0x5000 * 256, name=NAME)) | {0x888000: DWS5[:-1] + b"\1"}, kept),
+                ("tables elsewhere, damaged", at(3, entry(0x900000, 0x5000 * 256)) | {0x900008: DWS5[:-1] + b"\1"}, no)):
+            with self.subTest(name):
+                self.assertEqual(self.outcome(more), want)
+
+    def test_each_read_of_the_look_is_tried_again(self):
+        """a sector that fails four times and then reads: what it says counts, not the failure"""
+        self.assertEqual(self.outcome({}, 0x888000, 0x7C0000), ("DONE", True, False))
+        self.assertEqual(self.outcome({0x700001: entry(0x800000, 8, 0x50).ljust(512, b"\0")}, 0x700001), ("REFUSED", False, True))
 
     def test_an_index_that_cannot_be_read(self):
         """nothing of the library erased (its tables may be named there), the request stays, given up at the third time"""

@@ -18,7 +18,7 @@
 #define RUNS(l)   ((mt_u32 *)(void *)((l)->ram + 0x110000u))    /* (first, end) of what is taken, for find_room */
 #define FOLD(l)   ((l)->ram + 0x131000u)
 #define SEC(l)    ((l)->ram + 0x132C00u)
-typedef char mt_lib_ram_fits[(0x110000u + 8u * (MT_LIB_CAP + MT_LIB_KEEPS) <= 0x131000u
+typedef char mt_lib_ram_fits[(0x110000u + 8u * (MT_LIB_CAP + MT_LIB_KEEPS + MT_FOREIGN_RANGES) <= 0x131000u
                               && 0x131000u + MT_LIB_FOLDERS * MT_LIB_FNAME <= 0x132C00u && 0x132C00u + 512u <= MT_LIB_BYTES) ? 1 : -1];
 
 #define ENT(l, k) (IDX(l) + 64u * (k))
@@ -95,6 +95,9 @@ static int put_sectors(struct mt_lib *l, mt_u32 at, mt_u32 bytes, const void *p)
         return MT_LIB_BAD;
     for (mt_u32 k = 0; k < l->keeps; k++)
         if (at < l->keep[k][1] && l->keep[k][0] < at + n)
+            return MT_LIB_BAD;
+    for (mt_u32 k = 0; k < l->theirs.n; k++)
+        if (at < l->theirs.r[k][1] && l->theirs.r[k][0] < at + n)
             return MT_LIB_BAD;
     return l->io->write(at, bytes, p) == 0 ? 0 : MT_LIB_DRIVE;
 }
@@ -236,7 +239,8 @@ static int is_taken(const struct mt_lib *l, mt_u32 k) { return k < MT_LIB_CAP &&
 /* listed: a sample, or an entry of a format not known here (mt_lib_other); not a lamp's file, not a firmware's own tables */
 static int is_sample(const struct mt_lib *l, mt_u32 k)
 {
-    return is_taken(l, k) && ENT(l, k)[12] != 0x4Cu && ENT(l, k)[12] != MT_LIB_PRIVATE && k + 1u != l->tables;
+    return is_taken(l, k) && ENT(l, k)[12] != 0x4Cu && ENT(l, k)[12] != MT_LIB_PRIVATE && k + 1u != l->tables
+           && !mt_foreign_entry(ENT(l, k));
 }
 
 static int good(const mt_u8 *e) { return rd32(e) >= MT_LIB_DATA && e[13] < 128u && rd32(e + 60) == (adler(e, 60u, 1u) ^ E_KEY); }
@@ -256,11 +260,15 @@ static void look(struct mt_lib *l, mt_u32 k)
 
 static void theirs_find(struct mt_lib *l);
 
-/* the entry of Digiwerk's tables (0.7.1), found by its size and by what lies there: two reads for each entry of that size */
+/* the entry of Digiwerk's tables (0.7.1): by what it says itself, else by its size and what lies there (two reads for each entry of
+ * that size) */
 static void tables_find(struct mt_lib *l)
 {
     mt_u32 took;
     l->tables = 0;
+    for (mt_u32 k = 0; k < MT_LIB_CAP && !l->tables; k++)
+        if (good(ENT(l, k)) && mt_foreign_entry(ENT(l, k)))
+            l->tables = k + 1u;
     for (mt_u32 k = 0; k < MT_LIB_CAP && !l->tables; k++)
         if (rd32(ENT(l, k) + 20) == MT_FOREIGN_TABLES && good(ENT(l, k)) && mt_foreign_tables(l->io->read, rd32(ENT(l, k)), SEC(l), &took))
             l->tables = k + 1u;
@@ -324,7 +332,6 @@ void mt_lib_init(struct mt_lib *l, const struct mt_lib_io *io, void *ram, mt_u32
     l->io = io;
     l->ram = (mt_u8 *)ram;
     l->formats = formats & 7u;
-    l->keeps = 1u;                              /* [0]: nothing found yet */
 }
 
 int mt_lib_keep(struct mt_lib *l, mt_u32 lo, mt_u32 hi)
@@ -562,7 +569,8 @@ static void theirs_find(struct mt_lib *l)
     x.big = (mt_u8 *)(RUNS(l) + 2u * ((x.n + 63u) & ~63u));     /* what is left of RUNS, in whole sectors */
     x.bytes = (8u * (MT_LIB_CAP - ((x.n + 63u) & ~63u))) & ~511u;
     x.bytes = x.bytes > MT_LIB_CHUNK ? MT_LIB_CHUNK : x.bytes;
-    l->foreign = mt_foreign_find(l->io->read, l->io->sectors(), SEC(l), &x, l->keep[0]);
+    x.tables = l->tables ? rd32(ENT(l, l->tables - 1u)) : 0u;
+    l->foreign = mt_foreign_find(l->io->read, l->io->sectors(), SEC(l), &x, &l->theirs);
 }
 
 /* what is taken or kept out, the same */
@@ -572,6 +580,10 @@ static mt_u32 runs(struct mt_lib *l)
     for (mt_u32 k = 0; k < l->keeps; k++, n++) {
         r[2u * n] = l->keep[k][0];
         r[2u * n + 1u] = l->keep[k][1];
+    }
+    for (mt_u32 k = 0; k < l->theirs.n; k++, n++) {
+        r[2u * n] = l->theirs.r[k][0];
+        r[2u * n + 1u] = l->theirs.r[k][1];
     }
     sort(r, n);
     return n;
@@ -596,7 +608,7 @@ mt_u32 mt_lib_free(struct mt_lib *l, mt_u32 *most)
     const mt_u32 *r = RUNS(l);
     mt_u32 at = MT_LIB_DATA, top = mt_lib_ceil(l), sum = 0, best = 0;
     mt_u32 n = l->state == MT_LIB_READY || l->state == MT_LIB_NONE ? runs(l) : 0u;
-    if (!n)                                     /* (read: at least its own kept range) */
+    if (l->state != MT_LIB_READY && l->state != MT_LIB_NONE)
         at = top;
     for (mt_u32 k = 0; k <= n && at < top; k++) {
         mt_u32 a = k < n && r[2u * k] < top ? r[2u * k] : top;

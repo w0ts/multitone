@@ -18,7 +18,7 @@
 #define MT_LIB_FNAME    32u                     /* a folder's record */
 #define MT_LIB_TOP      0xFFu                   /* "no parent" */
 #define MT_LIB_DATA     0x700105u
-#define MT_LIB_KEEPS    5u                      /* the first is mt_lib_read's own; four for the firmware */
+#define MT_LIB_KEEPS    4u                      /* a firmware's own (mt_lib_keep) */
 #define MT_LIB_CHUNK    0x10000u
 
 struct mt_lib_io {                              /* whole sectors; 0: done */
@@ -40,8 +40,9 @@ struct mt_lib {
     int state;
     mt_u32 rev;                                 /* changes with the index or the folders */
     mt_u32 formats;                             /* bit F: this firmware takes samples of format F (7: all three) */
-    mt_u32 keep[MT_LIB_KEEPS][2], keeps;        /* sectors [lo, hi) never written: another firmware's; [0] as found */
-    mt_u32 foreign;                             /* whose [0] is: MT_FOREIGN_* bits, 0 none */
+    mt_u32 keep[MT_LIB_KEEPS][2], keeps;        /* sectors [lo, hi) never written: what the firmware adds */
+    struct mt_foreign_keep theirs;              /* ... and what mt_lib_read found: another firmware's library */
+    mt_u32 foreign;                             /* whose that is: MT_FOREIGN_* bits, 0 none */
     mt_u32 parts;                               /* bit 0 the entries past 2,047, 1 folders 64.., 2 folders 128.. */
     mt_u32 torn;                                /* the same bits, 3 the superblock: a damaged header, written again before anything new */
     mt_u32 samples;

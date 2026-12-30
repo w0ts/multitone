@@ -62,6 +62,7 @@
 
 extern void s1t_load_stub(void), s1t_save_stub(void);   /* s1type.S */
 void s1t_back(u8 *stored, u32 live, u32 type_live);     /* s1stash.c */
+void mt_ro_boot_poll(void);                             /* mtdata/roboot.c */
 
 /* the state (PEEK through the debug channel) */
 u32 s1t_state D_ = 0;           /* 0 not patched, 1 patched, 3 a site not stock's (nothing patched) */
@@ -149,6 +150,7 @@ void s1t_poll(void *screen)
 {
     if (!MEMBER)
         return;
+    mt_ro_boot_poll();                                    /* a slot opened read-only before the power-off: again */
     if (BOOT_ASKED == 1u && !keep_top(screen)) {         /* the kernel's question: asked again by s1quest.c */
         BOOT_ASKED = 0;
         s1t_boot_closed++;

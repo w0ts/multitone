@@ -18,7 +18,8 @@
  * 2. A read-only slot: stock's MmcFs::isWriteProtected 0x4012d888(fs, slot) answers 1 for it (slotchk112.S), so
  *    every stock writer of that slot refuses as for a slot protected by stock (SAVE and SAVE ALL show stock's own
  *    "WRITE PROTECTED"; the slot writer 0x40040190 reaches MmcFs's write 0x4012ee4c, which tests the same); SAVE AS
- *    to another slot is a write of that slot, and goes on. The set lives in RAM: a power-on clears it. */
+ *    to another slot is a write of that slot, and goes on. The set lives in RAM; at power-on the working project's slot is
+ *    looked at again (roboot.c), so a project opened read-only stays so. */
 
 #include "slotchk.h"
 

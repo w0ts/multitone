@@ -98,6 +98,14 @@ Before stock loads it, the firmware reads the slot's stamp. Not compatible: stoc
 
 YES opens it, and saving it over its slot is refused ("SAVE AS NEW PROJECT"); NO does not open it.
 
+**The refusal outlives a power-off.** The working project is saved at power-off with this firmware's stamp, so the next
+power-on opens it without a question (5.2), and it still belongs to the slot it came from. So once at power-on, when the
+working project is open and before the user can save, the firmware reads the stamp of that slot (stock 1.12: the signed byte
+at 0x405CE899, -1 for no slot) and refuses saving over it again when it is not compatible. A stamp that cannot be read
+counts as not compatible until it can be read; it is tried again. Nothing more is stored for this. SAVE AS onto a slot
+stamps the slot as this firmware's, so a slot the user chose to write over is not refused later. Kit: `mtdata/roboot.c`,
+`mt_ro_boot_poll`, called from the UI loop next to `mt_slotchk_poll`.
+
 ### 5.4 Before a switch
 
 When a new firmware is picked while one runs (the web manager's PICK over USB, a pick in stage 1's PLAY list),

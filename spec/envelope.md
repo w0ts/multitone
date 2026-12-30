@@ -78,7 +78,9 @@ Reference: `kit/csrc/mtdata/wtype.c` (`mt_wtype_read`, `mt_wtype_write`, `mt_wty
 ## 4. The cells (format `DN2W`, owner the kernel, sectors 0x5D8000..0x5EE7FF)
 
 92,160 cells of one sector. A record is filed in cell `h0 mod 92,160`, or the next ones (at most 64), the first
-that is empty or already holds it; a lookup walks the same cells and stops at the first empty one. A cell is
+that is empty or already holds it; a lookup walks the same cells and stops at the first empty one. **A cell that is damaged (its
+magic, or all but two bits of it, and anything else wrong) or of a later version is not empty:** nothing is written there, and a
+lookup goes on past it (2026-12-30; until then such a cell was written over, and hid the ones behind it). A cell is
 written whole, once, and never rewritten while a link may name it.
 
 | offset | size | field |

@@ -39,8 +39,11 @@ int mt_cell_read(const struct mt_io *io, const struct mt_link *k, mt_u8 *buf)
         mt_u32 h0, h1;
         if (io->read(place(k->h0, i), buf) != 0)
             return -1;
-        if (!whole(buf))
+        if (!whole(buf)) {
+            if (mt_cell_was(get32(buf)))
+                continue;
             return 0;                   /* the end of its stretch */
+        }
         if (get32(buf + 8) != k->h0 || get32(buf + 12) != k->h1 || bytes_of(buf) != k->len)
             continue;
         mt_hash(buf + MT_CELL_REC, k->len, &h0, &h1);
@@ -73,7 +76,9 @@ int mt_cell_write(const struct mt_io *io, mt_u32 kind, const mt_u8 *rec, mt_u32 
         mt_u32 s = place(k->h0, i);
         if (io->read(s, buf) != 0)
             return -1;
-        if (!whole(buf))                /* free, or one a power cut tore: no look goes past it */
+        if (!whole(buf) && mt_cell_was(get32(buf)))
+            continue;
+        if (!whole(buf))                /* free */
             return io->write(s, cell) == 0 ? 1 : -1;
         if (get32(buf + 8) == k->h0 && get32(buf + 12) == k->h1)
             return 1;

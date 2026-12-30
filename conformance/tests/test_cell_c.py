@@ -124,7 +124,7 @@ class Cells(unittest.TestCase):
         self.assertEqual((r, self.read(d, k)[0], self.write(d, rec)[0]), (1, -1, -1))
 
     def test_a_power_cut_in_the_write(self):
-        """a torn cell reads as no cell, and the same record is filed in its place next time"""
+        """a torn cell reads as no cell and is left as it lies (it could be anyone's, damaged): the same record goes behind it"""
         for torn in (0, 16, 200, 511):
             d, rec = Drive(), record(13)
             d.torn = torn
@@ -132,7 +132,24 @@ class Cells(unittest.TestCase):
             self.assertEqual(self.read(d, k)[0], 0)
             d.torn = None
             self.assertEqual(self.write(d, rec)[0], 1)
-            self.assertEqual((self.read(d, k), len(set(d.log))), ((1, rec), 1))
+            self.assertEqual((self.read(d, k), len(set(d.log))), ((1, rec), 1 + (torn >= 4)))
+
+    def test_a_damaged_or_later_cell_is_not_free(self):
+        """nothing is written there, and what is filed behind it in the same stretch is still found"""
+        for what in ("later", "a bit of its check", "a bit of its magic", "two of its magic"):
+            d, rec = Drive(), record(15)
+            at = M.CELL0 + M.record_hash(rec)[0] % M.CELLS
+            c = bytearray(M.cell_make(1, record(1), 1))
+            for i, x in {"later": ((4, 3),), "a bit of its check": ((509, 1),), "a bit of its magic": ((2, 8),), "two of its magic": ((0, 1), (3, 64))}[what]:
+                c[i] ^= x
+            if what == "later":
+                c[508:] = M.cell_check(bytes(c)).to_bytes(4, "big")
+            d.s[at] = bytes(c)
+            r, k = self.write(d, rec)
+            self.assertEqual((r, d.s[at], d.log, self.read(d, k)), (1, bytes(c), [at + 1], (1, rec)), what)
+        for free in (bytes(512), b"\xff" * 512, b"DN2B".ljust(512, b"\1")):       # (DN2B: the bank lists there before the cells)
+            d.s[at], d.log = free, []
+            self.assertEqual((self.write(d, rec)[0], d.log), (1, [at]))
 
     def test_what_is_no_record_is_refused(self):
         d = Drive()

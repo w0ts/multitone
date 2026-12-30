@@ -22,6 +22,7 @@
  * mt1_member_poll), through stock's block driver, which takes its own lock. */
 
 #define mt_crc32 mtd_crc32                       /* (kernel.c has its own mt_crc32: mtdata's is renamed here) */
+#include "../mtdata/cell.h"
 #include "../mtdata/mtdata.h"
 #include "../mtdata/boot.h"
 #include "s1.h"
@@ -124,10 +125,12 @@ static u32 check(const u8 *p)                    /* store.c's */
     return (b << 16 ^ a) ^ CHECK_XOR;
 }
 
-static int cell_valid(const u8 *p)
+static int cell_valid(const u8 *p)               /* 1: a whole cell; -1: one, but damaged or a later version's; 0: free */
 {
-    return get32(p) == CELL_MAGIC && p[4] == CELL_VER && (u32)(p[6] << 8 | p[7]) <= MT_REC_MAX
-           && get32(p + AT_CHECK) == check(p);
+    if (get32(p) == CELL_MAGIC && p[4] == CELL_VER && (u32)(p[6] << 8 | p[7]) <= MT_REC_MAX
+        && get32(p + AT_CHECK) == check(p))
+        return 1;
+    return -mt_cell_was(get32(p));
 }
 
 static u32 cell_of(u32 h0, u32 i)
@@ -333,8 +336,11 @@ static void read_want(void)
             return;                              /* tried again next pass */
         }
         mt1_mem.cells_read++;
-        if (!cell_valid(csec))
+        int v = cell_valid(csec);
+        if (!v)
             break;                               /* the end of its stretch */
+        if (v < 0)
+            continue;                            /* damaged, or a later version's: past it */
         u32 n = (u32)(csec[6] << 8 | csec[7]), h0, h1;
         if (get32(csec + 8) != k.h0 || get32(csec + 12) != k.h1 || n != k.len)
             continue;
@@ -384,7 +390,10 @@ static int write_pend(void)
             return 0;
         }
         mt1_mem.cells_read++;
-        if (cell_valid(csec)) {
+        int v = cell_valid(csec);
+        if (v < 0)
+            continue;                            /* (not free) */
+        if (v) {
             if (get32(csec + 8) == h0 && get32(csec + 12) == h1) {
                 mt1_mem.cells_found++;
                 mt1_mem.done_seq = seq;

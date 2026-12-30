@@ -14,6 +14,15 @@
 
 enum { MT_CELL_SOUND = 1, MT_CELL_KIT = 2, MT_CELL_PATTERN = 3, MT_CELL_SONG = 4, MT_CELL_PROJECT = 5 };
 
+/* what is no cell this version reads was one all the same: a damaged one (its magic but for two bits), or a later version's. It is not
+ * free: nothing is written there, and a look goes on past it. W: the cell's first word */
+static inline int mt_cell_was(mt_u32 w)
+{
+    w ^= 0x444E3257u;
+    w &= w - 1u;
+    return !(w & (w - 1u));
+}
+
 /* the record K names into BUF: it is BUF + MT_CELL_REC, K->len bytes -> 1; 0: no cell of this +Drive has it whole; -1: a read
  * failed (ask again: it is not known, so the link stays as it is) */
 int mt_cell_read(const struct mt_io *io, const struct mt_link *k, mt_u8 *buf);

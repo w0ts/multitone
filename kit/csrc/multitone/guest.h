@@ -26,12 +26,18 @@ enum { MT1_QUIET_NONE = 0, MT1_QUIET_OK = 1, MT1_QUIET_TIMEOUT = 2 };
 
 /* USB off before a soft reset of ours, in a task of stock 1.12's running application (2026-12-30: a reset alone took the
  * DN2 off the bus in the middle of its transfers, and a hub shared with other devices was seen to drop them all 3 s after
- * one). Stock's own detach 0x40006bac, the one its USB mode switch 0x40006c16 calls: USB on (0x4058f28c) cleared first, so
- * neither the OTG interrupt nor the 4 ms tick connects again (0x40005cde returns), then the controller's RS (the pull-up)
- * and interrupts off, the mode's teardown, the pending reconnect's kind 0. Then 100 ms with interrupts on, so the hub has
- * the DN2 gone before the reset; bounded by polls too (a timer that stands still). USB off already: nothing, no wait.
+ * one). Only what the host sees: USB on (0x4058f28c) and the pending reconnect's kind cleared first, so neither the OTG
+ * interrupt nor the 4 ms tick connects again (0x40005cde returns), then the controller's interrupts and RS (the pull-up)
+ * off. Then 100 ms with interrupts on, so the hub has the DN2 gone before the reset; bounded by polls too (a timer that
+ * stands still). USB off already: nothing, no wait.
+ * NEVER stock's own detach (0x40006bac, 0x40005dcc) here: it runs the mode's teardown (0x4000436e), which waits for the
+ * controller's endpoint flush (0xfc0b01b4) without a bound. On the DN2 one RESTART in five left USB and never came back
+ * with it (2026-12-30). The reset that follows clears the controller anyway.
  * Never before stock's start-up (its words are not set up yet): the caller's to know. */
 #define MT_USB_ON        (*(volatile uint32_t *)0x4058F28Cu)
+#define MT_USB_KIND      (*(volatile uint32_t *)0x4058F27Cu)
+#define MT_USB_CMD       (*(volatile uint32_t *)0xFC0B0140u)           /* bit 0: RS */
+#define MT_USB_INTR      (*(volatile uint32_t *)0xFC0B0148u)
 #define MT_USB_DTCN0     (*(volatile const uint32_t *)0xFC07000Cu)     /* DMA timer 0, 132 MHz */
 #define MT_USB_OFF_WAIT  (132000000u / 10u)
 #define MT_USB_OFF_SPINS 4000000u
@@ -39,7 +45,10 @@ static inline void mt_usb_detach(void)
 {
     if (!MT_USB_ON)
         return;
-    ((void (*)(void))0x40006BACu)();
+    MT_USB_ON = 0;
+    MT_USB_KIND = 0;
+    MT_USB_INTR = 0;
+    MT_USB_CMD &= ~1u;
     uint32_t t0 = MT_USB_DTCN0;
     for (uint32_t n = 0; n < MT_USB_OFF_SPINS && MT_USB_DTCN0 - t0 < MT_USB_OFF_WAIT; n++)
         ;

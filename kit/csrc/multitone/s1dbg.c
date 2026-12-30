@@ -49,7 +49,7 @@ void s1ip_poll(void *screen);
 void s1ip_screen(void *screen, void *canvas);
 u32 s1_theirs(u32 sectors, u8 *buf, u32 *range);  /* s1theirs.c */
 int mt_ws_store(u8 *b);                           /* wstore.c */
-uint32_t mt_crc32(const void *p, uint32_t n);     /* the kernel's (kernel.c) */
+uint32_t mt_crc32(const void *p, uint32_t n);     /* csrc/mtdata/stamp.c's, bitwise (not the kernel's: that one needs mt_crc_init) */
 /* RESTART asked for in stock 1.12 + Multitone: the pick starts afresh (the User, 2026-12-30): a pick given up after two
  * failed starts is tried again, twice at most as ever. Only a valid root that counts tries is written, only its pending
  * and tries. B: a sector stock's driver may fill by DMA. A failed read or write: the root stays, the reset goes on */

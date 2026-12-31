@@ -31,6 +31,10 @@ enum { MT1_QUIET_NONE = 0, MT1_QUIET_OK = 1, MT1_QUIET_TIMEOUT = 2 };
  * interrupt 0x40005e10 runs stock's detach when the USB power goes, whatever USB on says), RS (the pull-up)
  * off. Then 100 ms, so the hub has the DN2 gone before the reset; bounded by polls too (a timer that stands still). USB off
  * already: no wait.
+ * First the endpoints (mt_usb_quiet, 2026-12-31): with RS cleared under live ones, 9 RESTARTs of 71 left the DN2 without USB until
+ * its power was cut; with the endpoints down first, none of 39 did, and the next one without that failed again. The USB chip then takes
+ * no register access any more and keeps reporting changes on the line; a soft reset does not reset that chip. What holds it there is
+ * not known.
  * Interrupts are masked here and NEVER given back: the reset must follow. Nothing completes on USB any more, and stock's
  * senders (0x400053ea, 0x400047a2) spin for room in their queue without a bound or a yield, so a task above the caller's
  * would keep it from its reset for ever. So everything that needs an interrupt or another task (the drive's lock,
@@ -47,6 +51,33 @@ enum { MT1_QUIET_NONE = 0, MT1_QUIET_OK = 1, MT1_QUIET_TIMEOUT = 2 };
 #define MT_USB_DTCN0     (*(volatile const uint32_t *)0xFC07000Cu)     /* DMA timer 0, 132 MHz */
 #define MT_USB_OFF_WAIT  (132000000u / 10u)
 #define MT_USB_OFF_SPINS 4000000u
+#define MT_USB_PRIME     (*(volatile uint32_t *)0xFC0B01B0u)
+#define MT_USB_FLUSH     (*(volatile uint32_t *)0xFC0B01B4u)
+#define MT_USB_STAT      (*(volatile uint32_t *)0xFC0B01B8u)
+#define MT_USB_EP(n)     (((volatile uint32_t *)0xFC0B01C0u)[n])
+#define MT_USB_EPS       0x000F000Fu                                   /* endpoints 0 to 3, both ways */
+#define MT_USB_FLUSH_MAX 132000u                                       /* 1 ms */
+#define MT_USB_REST      33000u                                        /* 250 us: two microframes, past any answer under way */
+#define MT_USB_POLLS     50000u
+/* nothing left for the chip to send: what is primed is flushed while its endpoint is on (the flush of one that is off may never end),
+ * 1 ms at most, then endpoints 1 to 3 are switched off, so the host's next question to them gets no answer
+ * (not even a NAK; endpoint 0 is always on), then a rest */
+static inline void mt_usb_quiet(void)
+{
+    uint32_t t0 = MT_USB_DTCN0, n = 0, b;
+    MT_USB_INTR = 0;
+    while ((b = (MT_USB_PRIME | MT_USB_STAT) & MT_USB_EPS) && n++ < MT_USB_POLLS && MT_USB_DTCN0 - t0 < MT_USB_FLUSH_MAX) {
+        MT_USB_FLUSH = b;
+        while ((MT_USB_FLUSH & b) && n++ < MT_USB_POLLS && MT_USB_DTCN0 - t0 < MT_USB_FLUSH_MAX)
+            ;
+    }
+    for (n = 1; n < 4u; n++)
+        MT_USB_EP(n) = 0;
+    t0 = MT_USB_DTCN0;
+    for (n = 0; n < MT_USB_POLLS && MT_USB_DTCN0 - t0 < MT_USB_REST; n++)
+        ;
+}
+
 static inline void mt_usb_detach(void)
 {
     __asm__ volatile("move.w #0x2700,%%sr" ::: "memory");
@@ -56,6 +87,7 @@ static inline void mt_usb_detach(void)
     MT_USB_KIND = 0;
     MT_USB_INTR = 0;
     MT_USB_OTGSC = 0;
+    mt_usb_quiet();
     MT_USB_CMD &= ~1u;
     uint32_t t0 = MT_USB_DTCN0;
     for (uint32_t n = 0; n < MT_USB_OFF_SPINS && MT_USB_DTCN0 - t0 < MT_USB_OFF_WAIT; n++)

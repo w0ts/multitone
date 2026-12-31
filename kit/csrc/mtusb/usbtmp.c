@@ -85,6 +85,7 @@
 #define EP_ALL     0x000F000Fu                              /* endpoints 0 to 3, both ways */
 #define LETGO_NOW  (*(volatile u32 *)0xFC07000Cu)           /* 132 MHz */
 #define LETGO_TICKS 132000u                                 /* 1 ms: a flush ends within a packet's time */
+#define QUIET_TICKS 33000u                                  /* 250 us */
 #define RST_TICKS   33000000u                               /* 250 ms: a controller reset waits for the PHY's clock */
 #define RST_POLLS   4000000u
 #define LETGO_POLLS 50000u                                  /* (a counter that stands still) */
@@ -163,10 +164,22 @@ static void ut_rst_wait(void)
         ;
 }
 
+/* before the pull-up goes off, always: endpoints 1 to 3 off (stock's senders look at the first too), then a rest, so nothing is left for
+ * the chip to send (guest.h mt_usb_quiet: why). The flush, while they are on, is the caller's */
+static void ut_quiet(void)
+{
+    for (u32 ep = 1; ep < 4u; ep++)
+        EP_CTRL(ep) = 0;
+    for (u32 t0 = LETGO_NOW, n = 0; n < LETGO_POLLS && LETGO_NOW - t0 < QUIET_TICKS; n++)
+        ;
+}
+
 /* the controller reset, off the bus; what stock sets only once, at its start (0x40006c52), set again */
 void mt_usb_ctl_reset(void)
 {
     ut_resets++;
+    if (USB_CMD & 1u)                                       /* (a bus reset whose flush was held: usbleave.S) */
+        ut_quiet();
     USB_CMD &= ~1u;
     USB_CMD |= 2u;
     ut_rst_wait();
@@ -184,7 +197,7 @@ void mt_usb_letgo(void)
         USB_INTR = 0;
         USB_STATE = 0;
         u32 held = ut_flush(EP_ALL, 0u);
-        EP_CTRL(1) = 0;                                     /* (stock's senders look at it too) */
+        ut_quiet();
         USB_CMD &= ~1u;
         if (held)
             mt_usb_ctl_reset();

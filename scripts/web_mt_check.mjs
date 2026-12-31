@@ -191,7 +191,7 @@ function areaImage(load, edit = () => {}) {
 // -- a model of guestrx.c: the same refusals, the same order, the header last --
 function model({ drop = () => false, lose = () => false, corrupt = -1, channel = true, drive = true, proto = 1, oldResend = false,
   sectors = 48340992, fwNumber = 3, caps = 7, beginReason = 0, endReason = 0, ignorePart = false, sidecars = null } = {}) {
-  const d = { slots: new Map(), root: { pick: 0, pending: 0, tries: 0, flags: 0 }, on: 0, slot: 0, next: 0, len: 0, crc: 0, base: 0,
+  const d = { guest: 0, health: 0, infos: 0, reportAt: 0, slots: new Map(), root: { pick: 0, pending: 0, tries: 0, flags: 0 }, on: 0, slot: 0, next: 0, len: 0, crc: 0, base: 0,
     sidecars,
     name: new Uint8Array(32), sent: 0, writes: 0, headerWrites: [], fmt: 1, v2: null,
     // protocol 6 (erase-split2.md): the slots' MTID records, the MTER request, the checkpoint and the result stage 1 left
@@ -228,6 +228,12 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
     }
     return len === ((img + 511) & ~511) + total ? total : 0;
   };
+  // the healthy report of a guest just started: made by the time of INFO number d.reportAt (its state 5, the root's pending 0)
+  const report = () => {
+    d.infos++;
+    if (d.guest && d.reportAt && d.infos >= d.reportAt) { d.health = 5; d.root.pending = 0; d.root.tries = 0; }
+    return d.health;
+  };
   d.handle = (bytes, reply) => {
     d.sent++;
     if (!channel) return;
@@ -238,7 +244,7 @@ function model({ drop = () => false, lose = () => false, corrupt = -1, channel =
     (d.seqs || (d.seqs = [])).push((q[0] << 8) | q[1]);   // (PAUSE: bit 15; replies echo all 16 bits)
     let st = 0, data = [];
     if (!drive) { d.on = 0; st = 4; }
-    else if (cmd === 1) data = [proto, d.on, d.slot, d.next, d.root.pick, d.root.pending, d.root.tries, 0, 63, ...(proto >= 2 ? [0, 0] : []), ...(proto >= 3 ? [d.root.flags] : []),
+    else if (cmd === 1) data = [proto, d.on, d.slot, d.next, d.root.pick, d.root.pending, d.root.tries, d.guest, 63, ...(proto >= 2 ? [report(), 0] : []), ...(proto >= 3 ? [d.root.flags] : []),
       ...(proto >= 6 ? [caps, fwNumber, sectors, d.mter ? d.mter.op : 0] : [])].flatMap(be);
     else if (cmd === 2 || (cmd === 8 && proto >= 2)) {
       d.on = 0; d.next = 0;
@@ -870,6 +876,28 @@ async function checksProto4() {
   let r = await m.install(good, 3, "good");
   let s = await m.slot(3);
   check("protocol 4: a good firmware installed in format v2 (BEGIN2, never BEGIN)", r.format === 2 && s.used && s.format === 2 && d.cmds.includes(8) && !d.cmds.includes(2), `${d.cmds.slice(0, 4)}`);
+  {   // an install waits for the healthy report of a guest just started (older ones share its buffer: the root was wiped, 2026-12-31)
+    const started = (o) => { const x = model({ proto: 7, caps: 15 }); Object.assign(x, { guest: 1 }, o); x.root.pick = 3; x.root.pending = 1; x.root.tries = 1; return x; };
+    const quick = { REPORT_WAIT_MS: 60, REPORT_POLL_MS: 3 };
+    const before = (x) => x.cmds.slice(0, x.cmds.findIndex((c) => c === 8 || c === 2)).filter((c) => c === 1).length;
+    const said = [];
+    let x = started({ reportAt: 4 }), mm = manager(x, { ...quick, waiting: (on) => said.push(on) });
+    await mm.install(good, 4, "good");
+    check("an install right after a guest's start: nothing sent before its healthy report (INFO 4 times), then installed; said and taken back",
+      before(x) === 4 && x.root.pending === 0 && (await mm.slot(4)).used && said.join() === "true,false", `${before(x)}, ${said}`);
+    x = started({ reportAt: 0 }); mm = manager(x, quick);
+    await mm.install(good, 4, "good");
+    check("a guest that never reports: waited for REPORT_WAIT_MS, then installed", before(x) === 21 && (await mm.slot(4)).used, `${before(x)}`);
+    const none = [];
+    for (const o of [{ guest: 0 }, { health: 5 }, { health: 4 }]) { x = started(o); mm = manager(x, quick); await mm.install(good, 4, "good"); none.push(before(x)); }
+    x = started({}); x.root.pending = 0; mm = manager(x, quick); await mm.install(good, 4, "good"); none.push(before(x));
+    x = model({ proto: 1 }); Object.assign(x, { guest: 1 }); x.root.pending = 1; mm = manager(x, quick); await code(mm.install(good, 4, "good")); none.push(x.cmds.filter((c) => c === 1).length);
+    check("no wait: stage 1 itself, a report made (5, 4), no start pending, a receiver that does not say", none.join() === "1,1,1,1,1", `${none}`);
+    x = started({}); mm = manager(x, { ...quick, REPORT_WAIT_MS: 10000 });
+    const p = mm.install(good, 4, "good").catch((e) => e); setTimeout(() => mm.abort(), 20);
+    const e = await p;
+    check("Abort while waiting: stopped, the slot untouched", e.code === "aborted" && e.untouched === true && !x.cmds.includes(8), `${e.code} ${e.untouched}`);
+  }
   {   // MT111: a firmware built on 1.11 (1.11's bytes at every site and anchor): base 0x0111, the same checks pass, it installs
     const g11 = goodFw({ base: 0x0111 }), dd = model({ proto: 4 }), mm = manager(dd);
     const k = M.installChecks(g11.v2), r11 = await mm.install(g11, 4, "good 1.11"), s11 = await mm.slot(4);

@@ -100,6 +100,7 @@
     ERASE_STATUS_BYTES: 96,
     STOCK_112_SHA256: "7e5b8a733d4ab1fdf7e5d22757f7d8eddaa3cbf71d0858874a791844c02ceb35",   // Elektron's .syx (src/dnfw/safety.py)
     INFO_TIMEOUT_MS: 2000,
+    REPORT_WAIT_MS: 75000, REPORT_POLL_MS: 3000,   // an install waits for the running firmware's healthy report (afterReport)
     WRITE_TIMEOUT_MS: 3000,    // one +Drive sector write
     END_TIMEOUT_MS: 120000,    // the DN2 reads every sector back (v1 up to 6,143, v2 up to 14,335)
     END_SENDS: 3,              // END, then up to two resends while the receiver still waits for it (29 Nov 2026)
@@ -1244,7 +1245,7 @@
       // a Multitone stage-1 image (descriptor line 0) is never sent, whatever the receiver: it is the flash's OS
       const s1 = stage1Image(fw);
       if (s1) throw Object.assign(new MtError("checks", `Not sent: ${s1.text}.`), { reason: s1.reason, untouched: true });
-      const i = await readInfo(o.TRIES);
+      const i = await afterReport(await readInfo(o.TRIES));
       const checks = i.proto >= o.CHECKS_MIN;
       const v2 = i.proto >= 2 && fw.v2 ? fw.v2 : null;
       const untouched = (e) => Object.assign(e, { untouched: true });   // nothing reached the slot
@@ -1317,6 +1318,26 @@
       }
       throw new MtError("unknown", `END sent ${o.END_SENDS} times, never answered, the receiver still waiting: install again`);
     }
+    /** An install waits for the running firmware's healthy report (30 s of UI after its start). Firmwares before Wishes 2.2.0
+     *  write that report through the sector buffer an install fills: in the middle of one it could wipe the root, and the
+     *  pick was gone (measured on a DN2, 2026-12-31). I: INFO's answer. Nothing to wait for: no guest, no pending start,
+     *  a report made, or a receiver that does not say. A firmware that never reports is waited for REPORT_WAIT_MS. */
+    async function afterReport(i) {
+      const due = (x) => !!x.bootedAsGuest && !!x.pending && x.healthState === 0;
+      if (!due(i)) return i;
+      log("the DN2 started a moment ago: the install begins when its firmware has reported a good start (30 s after it)");
+      (o.waiting || (() => {}))(true);
+      try {
+        for (let left = o.REPORT_WAIT_MS; left > 0 && due(i); left -= o.REPORT_POLL_MS) {
+          await new Promise((f) => setT(f, o.REPORT_POLL_MS));
+          i = await readInfo(o.TRIES);
+        }
+      } catch (e) {
+        throw Object.assign(e, { untouched: true });     // (Abort or a lost port while waiting: nothing was sent)
+      } finally { (o.waiting || (() => {}))(false); }
+      return i;
+    }
+
     /** SLOT 0: none (stage 1 goes on as itself, 1.12 + Multitone). The root's pending and tries are cleared. */
     async function pick(n) {
       checkSlot(n, true);
@@ -1609,7 +1630,8 @@
       el("fig").textContent = n < total ? `${Math.floor(100 * n / total)} % · ${fmt(n)} of ${fmt(total)} bytes${left ? ` · about ${left} s left` : ""} · keep the DN2 connected`
         : `all ${fmt(total)} bytes sent in ${Math.round(s)} s · the DN2 reads the slot back and checks it`;
     };
-    const mgr = createManager({ send: (b) => { if (!S.output) throw new Error("no port"); S.output.send(b); }, log, progress });
+    const mgr = createManager({ send: (b) => { if (!S.output) throw new Error("no port"); S.output.send(b); }, log, progress,
+      waiting: (on) => msg("", on ? "The Digitone II started a moment ago. The install begins by itself within about 30 seconds." : "") });
     const onMessage = (e) => { const b = e.data; if (b && b.length > 6 && b[4] === 0x7D && b[5] === 0x03) mgr.receive(b); };
 
     /** the one Digitone II's ports; our listener on its input */

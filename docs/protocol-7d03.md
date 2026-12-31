@@ -125,6 +125,12 @@ The healthy report runs in the guest after 30 s of UI: when stage 1 booted this 
 are cleared, so stage 1 keeps booting the pick. Its state: 0 not run, 1 not booted as a guest, 2 no +Drive or ERASE MOD
 DATA, 3 the root not read, 4 nothing pending, 5 the root written (pending 0, tries 0), 6 the write failed.
 
+**A host does not start an install while that report is due** (booted as a guest 1, pending 1, healthy state 0): it asks
+INFO every 3 s until the state is no longer 0, for 75 s at most. In firmwares with a kit before 1.3.0 the report and
+the receiver use one sector buffer without looking at each other: a WRITE in the middle of the report can leave zeros
+in the root, and the pick is gone (seen on a DN2 on 2026-12-31, repeated in the emulator). From 1.3.0 on the report
+waits for the install.
+
 ### 2.2 BEGIN and BEGIN2: open an install
 
 <!-- check:begin -->

@@ -39,7 +39,8 @@
  * there for its own firmware to save). No save question is asked before a switch (a USB PICK, a pick in stage 1's
  * PLAY menu): this hold is what keeps the project, its unsaved byte included (the shared-data plan 14.2).
  *
- * Fail open everywhere: no +Drive, a failed read, no identity, a stamp that does not check -> stock's boot as today. */
+ * Fail open everywhere: no +Drive, a read that failed MT_RD_TRIES times, no identity, a stamp that does not check ->
+ * stock's boot as today. */
 #include "boot.h"
 
 typedef mt_u32 u32;
@@ -49,6 +50,16 @@ typedef mt_u8 u8;
 #define MT112_DMA (BANK_RAM + 0x80000u + 0x3F800u)  /* Wishes: a free 512 B of the bank list staging (normal.c) */
 #endif
 #define dma ((u8 *)(MT112_DMA))
+/* the slot stamp's own sector (2026-12-31): mt112_slot_written runs in the task that wrote the slot (stock's job worker for a
+ * SAVE), below the UI task, whose ws_refresh fills DMA: with one sector for both, the UI task's working stamp could be what the
+ * slot's place got */
+#ifdef WR_SEC_BOOT112_SLOT                                   /* stock's block read fills it by DMA: outside the chunk (as slotchk112.c's) */
+static u8 *const slot_dma = (u8 *)WR_SEC_BOOT112_SLOT;
+#elif defined(MT_SEC_BSS)
+static u8 slot_dma[512] __attribute__((aligned(16)));
+#else
+static u8 slot_dma[512] __attribute__((section(".data"), aligned(16)));
+#endif
 
 #define BLK_READ   ((int (*)(u32, u32, void *))0x4012C87Au)     /* the stock block driver: 0 ok */
 #define BLK_WRITE  ((int (*)(u32, u32, const void *))0x4012CA60u)
@@ -100,9 +111,15 @@ static volatile u32 ws_crc D_ = 0, ws_at D_ = 0, pending D_ = 0, switched0 D_ = 
 static u8 last[MT_ID_BODY] D_;
 static u8 ws_keep[MT_WS_HALF] D_;     /* the stamp of the bank current at power-on, carried by every claim (boot.c) */
 
+/* tried MT_RD_TRIES times (2026-12-31): one read refused at power-on let another firmware's project open as stock's own */
 static int rd(u32 sector, u8 *buf)
 {
-    return BLK_READ(sector, 512u, buf);
+    int st, k = MT_RD_TRIES;
+
+    do
+        st = BLK_READ(sector, 512u, buf);
+    while (st && --k);
+    return st;
 }
 
 static int wr(u32 sector, const u8 *buf)
@@ -206,7 +223,7 @@ void mt112_slot_written(u32 slot, u32 ok)
         return;
     mt112_uses(&u);
     klen = ksec_wide(ksec, mt_ksec_build(ksec, sizeof ksec, me.id, &u), &me);
-    if (klen && !mt_slot_stamp(&io, slot, dma, ksec, klen))
+    if (klen && !mt_slot_stamp(&io, slot, slot_dma, ksec, klen))
         mt112_slot_writes++;
     else
         mt112_fails++;
@@ -377,6 +394,25 @@ static void ask(void *screen)
     Q_COUNT_FREE(&sp[1]);
 }
 
+/* the hold ends when stock's own LOAD or NEW succeeds: the project it brought is the working one. Every pass of the UI loop from
+ * the first, also while the question still waits for a quiet page (s1quest.c, Wishes' wquest.c; 2026-12-31: counted only once it
+ * could open, a LOAD before that was missed and the project the user had loaded stayed held, never written at power-off).
+ * -> 1 released */
+int mt112_hold_poll(void)
+{
+    u32 now = mt112_switched();
+
+    if (!switched_seen) {
+        switched0 = now;
+        switched_seen = 1;
+    }
+    if (now == switched0)
+        return 0;
+    mt112_loads++;
+    release();
+    return 1;
+}
+
 int mt112_poll(void *screen)
 {
     if (pending) {
@@ -386,15 +422,8 @@ int mt112_poll(void *screen)
         return 1;                                       /* (LOAD A PROJECT: held until stock's own LOAD or NEW) */
     }
     if (mt112_armed) {
-        u32 now = mt112_switched();
-        if (!switched_seen) {
-            switched0 = now;
-            switched_seen = 1;
-        } else if (now != switched0) {
-            mt112_loads++;
-            release();                                  /* a project loaded or made new by stock: it is the working one */
+        if (mt112_hold_poll())
             return 0;
-        }
         if (!mt112_asked)
             ask(screen);
         return mt112_asked == 1u;

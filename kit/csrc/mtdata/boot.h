@@ -35,6 +35,7 @@ void mt112_uses(struct mt_uses *u);
 mt_u32 mt112_switched(void);            /* a count that moves when stock's project LOAD or NEW succeeds */
 
 void mt112_boot(void);                  /* at 0x400cf0f2, before stock reads the working project */
+int mt112_hold_poll(void);              /* every UI pass while held, before mt112_poll may ask: 1 stock's LOAD or NEW released it */
 int mt112_poll(void *screen);           /* every UI pass (the isDirty site): 1 when it opened a window (draw now) */
 void mt112_slot_written(mt_u32 slot, mt_u32 ok);    /* after stock's slot write 0x40040190 */
 

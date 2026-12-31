@@ -20,7 +20,8 @@
  *   - the screen is marked dirty ONCE when the window opens (mt112_asked 0 -> 1) and once when it closes (1 -> 2
  *     START NEW or 3 LOAD A PROJECT; the window's own close draws too), never on the passes in between: then stock's own isDirty decides,
  *     as for its own questions (SAVE ...?).
- * mt112_poll still runs every pass once the question may open (the hold's release by stock's LOAD / NEW, the stamps). */
+ * mt112_hold_poll runs on every pass before that (a LOAD / NEW releases the hold, no question then), mt112_poll once the question
+ * may open (the same release, the stamps). */
 #include "../mtdata/boot.h"
 #include "s1.h"
 
@@ -105,7 +106,7 @@ static int ready(void *screen, int dirty)
 /* from mt1_poll on a member boot, R stock's own isDirty answer -> the redraw test's answer */
 int mt1_quest_poll(void *screen, int r)
 {
-    if (mt112_armed && !mt112_asked && !ready(screen, r & 0xFF))
+    if (mt112_armed && !mt112_asked && (mt112_hold_poll() || !ready(screen, r & 0xFF)))
         return r;                                   /* not yet: stock's page as it is, nothing of ours */
     mt112_poll(screen);                             /* (its 1 "the window is up" is not a redraw: see above) */
     if (mt112_asked != asked_seen) {                /* opened, answered (or a new hold): one redraw, the byte set */

@@ -81,8 +81,9 @@
  * Status 4: no +Drive, or ERASE MOD DATA under way (stage 1: its decision not taken yet). Only Multitone's range
  * (s1.h) is ever written here. Stage 1 answers ROUTE as Wishes does (it owns the root).
  *
- * mt_healthy (from normal.c's healthy(), after 30 s of UI): when this firmware was booted by the kernel (its head at
- * MT_LOAD, its state "booted"), the root's pending and tries are cleared: stage 1 keeps booting this pick.
+ * mt_healthy (from normal.c's healthy(), after 30 s of UI; again at the next pass while it answers 1): when this firmware was
+ * booted by the kernel (its head at MT_LOAD, its state "booted"), the root's pending and tries are cleared: stage 1 keeps
+ * booting this pick.
  *
  * Stage 1 (stock 1.12 + the Multitone kernel) answers the same protocol with this same code: s1rx.c defines
  * MT_RX_STAGE1 and includes this file into the kernel chunk. There, no ERASE MOD DATA exists (its "held" is s1rx.c's:
@@ -99,6 +100,7 @@
 #include "s1.h"
 #include "guest.h"
 #include "fgsites.h"
+#include "wstore.h"
 #include "../safemode/stock7.h"
 
 typedef uint32_t u32;
@@ -261,10 +263,10 @@ static int drive_ok(void)
 #define RX_DTCN0        (*(volatile const u32 *)0xFC07000Cu)  /* DMA timer 0, 132 MHz, free running */
 #define RX_RESTART_WAIT (132000000u / 5u)                     /* 200 ms */
 /* the working project written before the reset, as at power-off (wstore.c: every write's answer counts, one whole project left
- * whatever happens). 0: done, or none to write; else the DN2 does not restart. Stage 1's is in its debug chunk (s1rx.c). A member
+ * whatever happens). 0: done, or none to write; MT_RX_LATER: a job of stock's is at work, asked again at the next pass; else the
+ * DN2 does not restart. Stage 1's is in its debug chunk (s1rx.c). A member
  * that is not stock 1.12's application defines its own */
 #ifndef MT_RX_STORE
-extern int mt_ws_store(u8 *b);
 #define MT_RX_STORE(b) mt_ws_store(b)
 #endif
 #define MT_DRIVE_LOCK() ((void (*)(u32))0x400015A0u)(0x4667BD00u)     /* stock's lock around each +Drive transfer, waited for */
@@ -1246,8 +1248,10 @@ int mt_rx(const u8 *msg, u32 len, u32 source)
  * on). rx_restart = rx_on - 1 there: 0 (cancelled) with an install open (rx_on is 0 or 1), all ones (nonzero: kept) without.
  * 2026-12-30: the receiver is held from before the store to the reset (rx_forgetting, set before the look at rx_busy, as
  * mt_forget does): a request in between answers 4 and writes nothing. The drive's lock is taken last and never given back, so
- * no other task's sector write (a sample sent by 7D 01, stock's own SAVE) is cut by the reset either. A store that was refused:
- * no reset, the hold ends, the request is dropped; the host sees INFO answered again with status 0 and no restart.
+ * no other task's sector write (a sample sent by 7D 01) is cut by the reset either. That lock covers one write, not a SAVE's
+ * many: the store takes stock's job queue first and keeps it (wstore.c, 2026-12-31), so the reset never falls inside a job of
+ * stock's (its SAVEs), and a job at work keeps the request (MT_RX_LATER) for at most 8 s. A store that was refused: no reset,
+ * the hold ends, the request is dropped; the host sees INFO answered again with status 0 and no restart.
  * USB is left last, with interrupts masked from the panel link's quiet to the reset (MT_RX_DETACH above): no other task runs
  * once USB is off. Stage 1's store has done all three (s1dbg.c s1_store): the lock is this task's, the panel link idle.
  * A RESTART asked for is a good start of the firmware that takes it (the User, 2026-12-30): a guest reports healthy here
@@ -1255,7 +1259,7 @@ int mt_rx(const u8 *msg, u32 len, u32 source)
  * failed starts. A firmware that hangs or crashes never gets here: two such starts still end in stock 1.12. A report that
  * fails changes nothing: the reset goes on, the start counts as before. */
 #ifndef MT_RX_STAGE1
-void mt_healthy(void);                                         /* below, or the member's own (csrc/sampler/mtguest.c) */
+int mt_healthy(void);                                          /* below, or the member's own (csrc/sampler/mtguest.c) */
 #endif
 void mt_rx_poll(void)
 {
@@ -1271,9 +1275,11 @@ void mt_rx_poll(void)
         rx_restart = rx_on - 1u;                               /* opened since: 0, cancelled; else kept (nonzero) */
         return;
     }
-    if (MT_RX_STORE(sec)) {
+    int st = MT_RX_STORE(sec);
+    if (st) {
         rx_forgetting = 0;
-        rx_restart = 0;
+        if (st != MT_RX_LATER)
+            rx_restart = 0;
         return;
     }
 #ifndef MT_RX_STAGE1
@@ -1307,6 +1313,36 @@ u32 mt_forget(u32 slot)
     return st;
 }
 
+#ifndef MT_RX_STAGE1
+/* the receiver held for a report's read, change and write of the root (the UI task; 2026-12-31): without it a PICK taken by the
+ * MIDI task between the read and the write was put back to the old pick. -> 0 not now (a request at work, or an install whose
+ * WRITEs still come: a hold would end it), 1 held, 2 it was held already (RESTART's report). An install with no WRITE for
+ * RX_IDLE is a host that went away: it does not keep the report back */
+#define RX_IDLE (5u * 132000000u)
+int mt_rx_hold(void)
+{
+    static u32 next __attribute__((section(".data"))) = 0xFFFFFFFFu, at __attribute__((section(".data"))) = 0;
+    if (rx_forgetting)
+        return 2;
+    rx_forgetting = 1;
+    if (rx_on && next != rx_next) {
+        next = rx_next;
+        at = RX_DTCN0;
+    }
+    if (rx_busy || (rx_on && RX_DTCN0 - at < RX_IDLE)) {
+        rx_forgetting = 0;
+        return 0;
+    }
+    return 1;
+}
+
+void mt_rx_free(int held)
+{
+    if (held == 1)
+        rx_forgetting = 0;
+}
+#endif
+
 /* the slot this firmware was booted from by the kernel (REMOVE FIRMWARE never takes it), 0 none (stage 1: stock) */
 u32 mt_booted_slot(void)
 {
@@ -1319,7 +1355,7 @@ u32 mt_booted_slot(void)
 }
 
 #if !defined(MT_RX_STAGE1) && !defined(MT_RX_NO_HEALTHY)   /* (MT_RX_NO_HEALTHY: the member's own, csrc/sampler/mtguest.c) */
-void mt_healthy(void)
+static void healthy_report(void)
 {
     struct mt1_root r;
     hl_calls++;
@@ -1342,5 +1378,16 @@ void mt_healthy(void)
     r.pending = 0;
     r.tries = 0;
     hl_state = root_put(&r) ? 6u : 5u;
+}
+
+/* -> 0 reported, 1 not now: the receiver is at work, call again at the next pass */
+int mt_healthy(void)
+{
+    int held = mt_rx_hold();
+    if (!held)
+        return 1;
+    healthy_report();
+    mt_rx_free(held);
+    return 0;
 }
 #endif

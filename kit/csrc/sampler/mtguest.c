@@ -70,7 +70,17 @@ static int booted_as_guest(void)
         && ((const volatile struct mt_state_head *)st)->why == MT_WHY_BOOTED;
 }
 
-void mt_healthy(void)                             /* (the name dn2-wishes' harnesses hook: emu_guest_long.py) */
+/* MTG_RX_HOLD (2026-12-31): this firmware has the receiver too (guestrx.c): held over the root's read, change and write, so a
+ * PICK in between is not put back to the old one */
+#ifdef MTG_RX_HOLD
+int mt_rx_hold(void);
+void mt_rx_free(int held);
+#else
+#define mt_rx_hold()   1
+#define mt_rx_free(h)  ((void)(h))
+#endif
+
+static void healthy_report(void)
 {
     struct mt_root *r = (struct mt_root *)mtg_sec;
     mtg_calls++;
@@ -96,6 +106,16 @@ void mt_healthy(void)                             /* (the name dn2-wishes' harne
     mtg_state = BLK_WRITE(MT_ROOT_SECTOR, 512u, mtg_sec) ? 6u : 5u;
 }
 
+int mt_healthy(void)                              /* (the name dn2-wishes' harnesses hook: emu_guest_long.py) -> 1 not now */
+{
+    int held = mt_rx_hold();
+    if (!held)
+        return 1;
+    healthy_report();
+    mt_rx_free(held);
+    return 0;
+}
+
 /* every UI pass (page.c wr_poll): after 30 s of UI, the report, once */
 void mt_guest_poll(void)
 {
@@ -106,7 +126,6 @@ void mt_guest_poll(void)
         mtg_mono += (t - mtg_last) & 4095u;
     mtg_last = t;
     if (mtg_mono >= HEALTHY_TICKS) {
-        mtg_done = 1;
-        mt_healthy();
+        mtg_done = !mt_healthy();
     }
 }

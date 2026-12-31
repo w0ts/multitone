@@ -149,6 +149,7 @@ int MT_WIDE_RUNS(mt_u32 owner, mt_u32 machine);
 #define MT_STAMP_WS 0x4D8001u           /* the working project */
 #define MT_STAMP_SLOT(n) (0x4D8002u + (n))   /* project slot n, 0..128 */
 #define MT_STAMP_MAGIC 0x4D545753u      /* 'MTWS' */
+#define MT_RD_TRIES 4u                  /* a +Drive read that says who made a project, before it counts as not read */
 int mt_stamp_sector(mt_u8 *sec, mt_u32 tie, const mt_u8 *ksec, mt_u32 klen);           /* -> 0, or -1 */
 int mt_stamp_read(const mt_u8 *sec, mt_u32 tie, const mt_u8 **ksec, mt_u32 *klen);     /* -> 1 valid, 0 not */
 mt_u32 mt_crc32(const mt_u8 *p, mt_u32 n);

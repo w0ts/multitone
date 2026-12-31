@@ -15,6 +15,7 @@
  *    YES: the slot is marked read-only for this session, and at the next UI pass (mt_slotchk_poll, not inside the
  *    window's own key handling) stock's load runs with the kept arguments, the check passed over once. NO: nothing
  *    loads; the menu stays where it was.
+ *    A window that closes with no answer counts as NO.
  * 2. A read-only slot: stock's MmcFs::isWriteProtected 0x4012d888(fs, slot) answers 1 for it (slotchk112.S), so
  *    every stock writer of that slot refuses as for a slot protected by stock (SAVE and SAVE ALL show stock's own
  *    "WRITE PROTECTED"; the slot writer 0x40040190 reaches MmcFs's write 0x4012ee4c, which tests the same); SAVE AS
@@ -76,6 +77,17 @@ static int ram_ok(u32 a)
     return a >= 0x40000000u && a < 0x48000000u && !(a & 3u);
 }
 
+/* tried MT_RD_TRIES times (2026-12-31): one read refused let another firmware's project load unasked */
+static int rd(u32 sector, u8 *buf)
+{
+    int st, k = MT_RD_TRIES;
+
+    do
+        st = BLK_READ(sector, 512u, buf);
+    while (st && --k);
+    return st;
+}
+
 typedef int (*fn_manager)(u32 *dest, const u32 *src, int op);
 
 static void fn_clone(u32 *dst, const u32 *src)
@@ -110,8 +122,16 @@ static void answer(void *functor, u32 yes)      /* the window's std::function's 
     }
 }
 
-static int manage(u32 *dest, const u32 *src, int op)    /* its manager: an empty functor kept in place */
+/* its manager: an empty functor kept in place, its copies counted (2026-12-31): the window keeps one as long as it lives, so none
+ * left with no answer is a window that closed without one (mt_slotchk_poll) */
+static u32 fn_live D_ = 0;
+
+static int manage(u32 *dest, const u32 *src, int op)
 {
+    if (op == 2)
+        fn_live++;
+    else if (op == 3)
+        fn_live--;
     if (op == 0)
         dest[0] = 0;
     else if (op == 1)
@@ -142,6 +162,7 @@ static int ask(const u8 *last)
     fn[1] = 0;
     fn[2] = (u32)manage;
     fn[3] = (u32)answer;
+    fn_live = 1;
     mt_slot_line(last, mt_sc_line);
     Q_STR(&s1, mt_sc_line, &alloc);
     Q_STR(&s2, "OPEN READ-ONLY? Y/N", &alloc);
@@ -171,11 +192,11 @@ u32 mt_slotchk_load(const u32 *args)
         return 0;                               /* a question about a load is up or its load pending: not twice */
     mt_sc_checks++;
     if (!sec || slot >= 128u || !BLK_READY || BLK_SECTORS <= MT_STAMP_SLOT(slot) || mt_me(&me) != 0
-        || BLK_READ(sec, 512u, head) != 0) {
+        || rd(sec, head) != 0) {
         mt_sc_skips++;                          /* fail open: as stock */
         return 1;
     }
-    int stamped = BLK_READ(MT_STAMP_SLOT(slot), 512u, stamp) == 0;
+    int stamped = rd(MT_STAMP_SLOT(slot), stamp) == 0;
     int why = mt_slot_verdict(&me, head, stamped ? stamp : 0, last);
     if (why == MT_OK)
         return 1;
@@ -196,6 +217,10 @@ u32 mt_slotchk_load(const u32 *args)
 /* the build's UI loop, every pass: the load after YES, outside the window's own key handling */
 void mt_slotchk_poll(void)
 {
+    if (mt_sc_state == 1u && !fn_live) {        /* closed with no answer: as NO, or every later LOAD would be refused */
+        mt_sc_no++;
+        mt_sc_state = 3;
+    }
     if (mt_sc_state == 2u) {
         mt_sc_state = 0;
         mt_sc_bypass = 1;

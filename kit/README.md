@@ -35,11 +35,12 @@ sets the ones it needs on its compiler line (`-DNAME` or `-DNAME=VALUE`).
 | `MT_RX_NO_PAUSE` | `guestrx.c` | no install pause box: the `ip_*` calls are empty (Wishes' box is its `pause.c`) |
 | `MT_RX_NO_HEALTHY` | `guestrx.c` | the firmware's own healthy report (`sampler/mtguest.c`: `mtg_state`, `mtg_calls`, the same codes) answers INFO's healthy words; the receiver's `mt_healthy` is left out |
 | `MT_RX_REMOTE=expr` | `guestrx.c` | RESTART's permission as a fixed expression, instead of `set_remote` (REMOTE CONTROL in USB CONFIG) |
-| `MT_SEC_BSS` | `guestrx.c`, `slotchk112.c`, `roboot.c` | the +Drive sectors stock's driver fills by DMA (`sec`, `head`, `stamp`) in BSS, which the chunk's loader zeroes, never in the chunk's image |
-| `WR_SEC_GUESTRX`, `WR_SEC_SLOTCHK_HEAD`, `WR_SEC_SLOTCHK_STAMP` | `guestrx.c`, `slotchk112.c`, `roboot.c` | the same sectors at fixed addresses outside the chunk (Wishes, stage 1); they win over `MT_SEC_BSS` |
+| `MT_SEC_BSS` | `guestrx.c`, `slotchk112.c`, `roboot.c`, `boot112.c` | the +Drive sectors stock's driver fills by DMA (`sec`, `head`, `stamp`, `slot_dma`) in BSS, which the chunk's loader zeroes, never in the chunk's image |
+| `WR_SEC_GUESTRX`, `WR_SEC_SLOTCHK_HEAD`, `WR_SEC_SLOTCHK_STAMP`, `WR_SEC_BOOT112_SLOT` | `guestrx.c`, `slotchk112.c`, `roboot.c`, `boot112.c` | the same sectors at fixed addresses outside the chunk (Wishes, stage 1); they win over `MT_SEC_BSS` |
 | `DT_LABEL_RUNTIME` | `devtest/devtest.c` | BUILDINFO's label is `dt_build_label[16]`, set by the firmware at run time (DigiRust) |
 | `DT_STAGE1` | `devtest/devtest.c` | the label "mt-stage1" (stage 1's debug chunk) |
 | `MTG_SEC` | `sampler/mtguest.c` | the healthy report's sector at a fixed address instead of BSS (RIFT) |
+| `MTG_RX_HOLD` | `sampler/mtguest.c` | the firmware has the receiver too (`guestrx.c`): held while the healthy report reads and writes the root, so a PICK in between is not lost. Set it wherever both files are linked |
 
 ## Notes for other compilers
 

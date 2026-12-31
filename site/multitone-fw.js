@@ -100,6 +100,7 @@
     ERASE_STATUS_BYTES: 96,
     STOCK_112_SHA256: "7e5b8a733d4ab1fdf7e5d22757f7d8eddaa3cbf71d0858874a791844c02ceb35",   // Elektron's .syx (src/dnfw/safety.py)
     INFO_TIMEOUT_MS: 2000,
+    RESTART_WAIT_MS: 75000, RESTART_AGAIN_MS: 9000, RESTART_POLL_MS: 1000,   // RESTART asked again while the DN2 stays up (restart)
     REPORT_WAIT_MS: 75000, REPORT_POLL_MS: 3000,   // an install waits for the running firmware's healthy report (afterReport)
     WRITE_TIMEOUT_MS: 3000,    // one +Drive sector write
     END_TIMEOUT_MS: 120000,    // the DN2 reads every sector back (v1 up to 6,143, v2 up to 14,335)
@@ -1366,10 +1367,35 @@
     }
     /** RESTART (command 10, as Wishes' scripts/mt_cli.py restart): the running firmware restarts the DN2 200 ms after
      *  its answer (Wishes from 2.2.0 and stage 1 from 1.3.0 write the working project first, about 13 MB: a second or two more, not
-     *  measured on a DN2; if the +Drive refuses a write the DN2 stays up, and nothing is lost: the page then asks for off and on). Never throws: -> {ok, status, why}; not ok (no answer, refused: REMOTE CONTROL OFF or an install open,
+     *  measured on a DN2; if the +Drive refuses a write the DN2 stays up, and nothing is lost: the page then asks for off and on).
+     *  For about 30 s after its start the OS still works through jobs of its own (it saves the working project, reads the +Drive), and
+     *  such a receiver drops a RESTART it answered with 0 (measured on a DN2, 2026-12-31: 0 of 133 at 10 to 27 s, 67 of 67 from 36 s).
+     *  So: it is asked again while the DN2 still answers, RESTART_WAIT_MS at most; STILL() at the first time. Never throws: -> {ok, status, why}; not ok (no answer, refused: REMOTE CONTROL OFF or an install open,
      *  a firmware without RESTART, no +Drive or an erase under way): the user switches the DN2 off and on */
-    async function restart() {
+    async function restart(still = () => {}) {
       aborted = false;
+      for (const end = Date.now() + o.RESTART_WAIT_MS, first = { yes: true }; ; first.yes = false) {
+        const r = await restartOnce();
+        if (!r.ok || await left()) return r;
+        if (aborted) return { ok: false, status: null, why: "stopped" };
+        if (Date.now() >= end) return { ok: false, status: 0, why: "the DN2 took RESTART but did not restart" };
+        if (first.yes) still();
+        log("RESTART taken, but the DN2 is still up (it works on something): asked again");
+      }
+    }
+    /** after a RESTART: true once INFO goes unanswered twice (the DN2 left), false when it still answers after RESTART_AGAIN_MS */
+    async function left() {
+      let missed = 0;
+      for (const end = Date.now() + o.RESTART_AGAIN_MS; Date.now() < end && !aborted;) {
+        await new Promise((f) => setT(f, o.RESTART_POLL_MS));
+        try { await request(CMD.INFO, [], o.INFO_TIMEOUT_MS, 1); missed = 0; } catch (e) {
+          if (e.code === "aborted") return false;
+          if (e.code !== "timeout" || ++missed === 2) return true;   // (not a timeout: the port is gone)
+        }
+      }
+      return false;
+    }
+    async function restartOnce() {
       let r;
       try { r = await request(CMD.RESTART, [], o.INFO_TIMEOUT_MS, 1); } catch (e) {
         return { ok: false, status: null, why: e.code === "timeout" ? "no answer to RESTART" : String(e.message || e) };

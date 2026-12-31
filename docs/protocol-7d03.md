@@ -249,8 +249,10 @@ every command (no +Drive, an erase under way). On status 0 the receiver restarts
 **The working project is kept** (2026-12-29; its own checked store since 2026-12-30). Before the reset the receiver writes it to the +Drive as at
 a power-off, about 13 MB, so the DN2 goes away a little later (not timed on a DN2; about a second at the +Drive's own pace) and starts with every
 edit. While it writes, every request that would write answers 4. **If the +Drive refuses one of those writes the DN2 does not restart**: the
-project of before is whole, the edits are still in the DN2 and are written at power-off, and requests are answered again. So a host that got status 0 and sees no
-port going away in some ten seconds asks for off and on. While a project this firmware cannot open is held, nothing is written. A receiver from before that
+project of before is whole, the edits are still in the DN2 and are written at power-off, and requests are answered again. **Nor does it while the OS has jobs
+waiting or running** (a kit from 1.3.0 on): the receiver looks for 5 s, then drops the request, which it answered with 0 long before. After every
+start the OS has such jobs: it saves the working project, then reads the +Drive for its lists; on a DN2 that took about 30 s (2026-12-31). So a
+host that got status 0 and still gets answers after some nine seconds sends RESTART again, for 75 s; then it asks for off and on. While a project this firmware cannot open is held, nothing is written. A receiver from before that
 date restarts without it: edits since the last SAVE or power-off are lost. A write another task has under way (a sample being sent, a SAVE) is ended
 first, but not the whole save: a host sends RESTART only while the DN2 is idle. A build without it
 answers status 2.

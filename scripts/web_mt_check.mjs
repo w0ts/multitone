@@ -898,6 +898,32 @@ async function checksProto4() {
     const e = await p;
     check("Abort while waiting: stopped, the slot untouched", e.code === "aborted" && e.untouched === true && !x.cmds.includes(8), `${e.code} ${e.untouched}`);
   }
+  {   // RESTART right after a start: answered 0 and dropped while the OS has jobs (DN2, 2026-12-31); asked again until the DN2 leaves
+    const fast = { RESTART_WAIT_MS: 400, RESTART_AGAIN_MS: 40, RESTART_POLL_MS: 4, INFO_TIMEOUT_MS: 10 };
+    const run = async (drops, over = {}, status = 0) => {      // the DN2 leaves at RESTART number drops + 1
+      let asked = 0, up = true, mm;
+      const said = [];
+      const rep = (q, st) => setImmediate(() => mm.receive(Uint8Array.from([0xF0, 0, 0x20, 0x3C, 0x7D, 3, ...M.pack7([q[0], q[1], q[2] | 0x80, st, ...(q[2] === 1 ? [7, 0, 0, 0, 4, 0, 0, 1, 63].flatMap(be) : [])]), 0xF7])));
+      mm = M.createManager({ ...fast, ...over, log: () => {}, send: (b) => {
+        const q = M.unpack7(b.subarray(6, b.length - 1));
+        if (!up) return;
+        if (q[2] === 10) { rep(q, status); if (status === 0 && ++asked > drops) up = false; } else rep(q, 0);
+      } });
+      const p = mm.restart(() => said.push(asked));
+      if (over.abort) setTimeout(() => mm.abort(), 20);
+      return { r: await p, asked, said };
+    };
+    let x = await run(0);
+    check("RESTART: the DN2 leaves at once: asked once, nothing said", x.r.ok && x.asked === 1 && x.said.length === 0, JSON.stringify(x));
+    x = await run(3);
+    check("RESTART taken and dropped three times: asked again until the DN2 leaves, said once", x.r.ok && x.asked === 4 && x.said.length === 1, JSON.stringify(x));
+    x = await run(1e9);
+    check("RESTART never made: given up after RESTART_WAIT_MS, not ok, the reason", !x.r.ok && x.r.status === 0 && /did not restart/.test(x.r.why) && x.asked > 2, JSON.stringify(x));
+    x = await run(0, {}, 1);
+    check("RESTART refused (status 1): not asked again", !x.r.ok && x.r.status === 1 && x.said.length === 0, JSON.stringify(x));
+    x = await run(1e9, { abort: true });
+    check("Abort while waiting for the restart: not ok", !x.r.ok && x.asked === 1, JSON.stringify(x));
+  }
   {   // MT111: a firmware built on 1.11 (1.11's bytes at every site and anchor): base 0x0111, the same checks pass, it installs
     const g11 = goodFw({ base: 0x0111 }), dd = model({ proto: 4 }), mm = manager(dd);
     const k = M.installChecks(g11.v2), r11 = await mm.install(g11, 4, "good 1.11"), s11 = await mm.slot(4);

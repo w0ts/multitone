@@ -14,7 +14,7 @@
  *
  * Reading back (2026-12-28, the User: fast mode for "the big things": samples read back): 101 READ sector, count. Our task
  * reads the sectors into the same two buffers (only those MT_XF_MAY allows), sums them and posts the block on
- * EP2 IN: its 32-byte header (a short packet: its own transfer), then its data; the host's reads take them in order. The
+ * EP2 IN: its 32-byte header (a short packet: its own transfer), then its data in packets of PIECE_IN; the host's reads take them in order. The
  * bottom half (xf_in_piece) frees a buffer when its last piece is gone; the task reads the next block into it. Nothing is
  * written; while it runs the firmware refuses its library's writes (xf_busy), as for a send. */
 #include "usbxfer.h"
@@ -23,8 +23,6 @@
 #define NOJT __attribute__((optimize("no-jump-tables")))
 
 /* stock 1.12 */
-#define DTD_GET   ((u32 (*)(void))0x40005764u)              /* a free transfer descriptor, or 0 (in d0: never declared a pointer) */
-#define DTD_FREE  ((void (*)(u32 *))0x40005878u)
 #define DTD_QUEUE ((int (*)(u32, u32 *))0x40005A86u)        /* (pipe, descriptor): < 0 not queued; pipe 2 = EP2 OUT */
 #define RETIRE    ((void (*)(u32))0x400059AAu)              /* a flushed pipe's descriptors freed */
 #define REPLY     ((void (*)(u32, const void *))0x40005F30u)   /* (bytes, data): a control IN's data; data is copied */
@@ -36,6 +34,7 @@
 #define EV_SIGNAL ((void (*)(void *))0x4000155Cu)
 #define SETUP0    (*(volatile u32 *)0x4664BF10u)            /* bmRequestType, bRequest, wValue low, high */
 #define SETUP1    (*(volatile u32 *)0x4664BF14u)            /* wIndex low, high, wLength low, high */
+#define ENDPTPRIME (*(volatile u32 *)0xFC0B01B0u)
 #define ENDPTFLUSH (*(volatile u32 *)0xFC0B01B4u)
 #define ENDPTSTAT  (*(volatile u32 *)0xFC0B01B8u)
 #define ENDPTCTRL2 (*(volatile u32 *)0xFC0B01C8u)
@@ -55,6 +54,12 @@
 
 #define BLOCK   0x10000u
 #define HDR     32u
+#define PIECE_IN 64u                                        /* to the host: one packet a descriptor, and never more than the
+        * controller's transmit buffer: 64 bytes an endpoint (HWTXBUF reads 0x80040604: 2^4 words). Of a larger packet the rest has to
+        * come from RAM while it is on the wire. Measured on the DN2, 2026-12-30, one build: 64 bytes 41 MB read back right, 128 bytes
+        * 2.6 MB right, 256 and 512 bytes stopped the whole controller (MIDI too) within 120 KB. Each is a short packet, so it ends the
+        * host's transfer: the host asks once a packet */
+#define IN_MAX  10u                                         /* of them queued at once */
 #define PIECE   0x4000u                                     /* one descriptor: four whole pages */
 #define ALIAS   0x08000000u                                 /* the uncached view of RAM */
 #define BUF0    (MT_XF_BUF0)
@@ -74,7 +79,7 @@ enum { X_IDLE = 0, X_RUN = 1, X_DONE = 2, X_ERROR = 3 };
  * host enumerated the DN2 again (a bus reset, then SET_CONFIGURATION). Both leave no send open, so the next START works */
 enum { E_NONE = 0, E_HEADER = 1, E_ORDER = 2, E_SHORT = 3, E_SUM = 4, E_WRITE = 5, E_NODTD = 6, E_ENDED = 7, E_IDLE = 8,
        E_RESET = 9, E_READ = 10 };                          /* 10: the +Drive refused a read (reading back) */
-enum { B_FREE = 0, B_FILLING = 1, B_FULL = 2 };
+enum { B_FREE = 0, B_FILLING = 1, B_FULL = 2, B_SENT = 3 };
 
 u32 xf_on D = 0;                                            /* the mode is on (usbtmp.c sets it) */
 volatile u32 xf_state D = 0, xf_err D = 0;
@@ -121,21 +126,40 @@ static void fail(u32 why)
     ENDPTCTRL2 |= rd ? STALL_IN : STALL_OUT;                /* EP2 stalls: the host's next transfer fails at once */
 }
 
+/* our own transfer descriptors, used in turn: none taken from stock's pool of 32, and one completed rests before its next use (Linux'
+ * drivers/usb/chipidea/udc.c keeps the last one back: the controller may still look at it) */
+#define DTDS 24u                                            /* at most 10 are queued: one rests for 14 others before its next use */
+#define DTD_AT(k) (HDRBUF + 0x80u + 64u * (k))
+_Static_assert(!((MT_XF_WORK + STACK_BYTES) & 63u), "a descriptor's 64 bytes");
+static volatile u32 dtd_used D = 0;                         /* a bit each */
+static u32 dtd_next D = 0;
+
+static void dtd_done(u32 *t)                                /* stock calls it for a completed or flushed one, before its callback */
+{
+    dtd_used &= ~(1u << ((((u32)t - ALIAS) - DTD_AT(0)) >> 6 & 31u));
+}
+
 static int post(u32 pipe, u32 at, u32 n, void (*cb)(int, u32))
 {
-    u32 *t = (u32 *)DTD_GET();
-    if (!t)
+    u32 bit = 1u << dtd_next, *t = (u32 *)(DTD_AT(dtd_next) + ALIAS);
+    if (dtd_used & bit)
         return -1;
+    for (u32 k = 0; k < 16u; k++)
+        t[k] = 0;
     t[0] = END_OF_LIST;
     t[1] = n << 16 | 0x80u;
     for (u32 k = 0; k < 5u; k++)
         t[2 + k] = at + ALIAS + 0x1000u * k;
     t[8] = n;
     t[9] = (u32)cb;
-    if (DTD_QUEUE(pipe, t) >= 0)
-        return 0;
-    DTD_FREE(t);
-    return -1;
+    t[14] = (u32)dtd_done;
+    dtd_used |= bit;
+    if (DTD_QUEUE(pipe, t) < 0) {
+        dtd_used &= ~bit;
+        return -1;
+    }
+    dtd_next = dtd_next + 1u < DTDS ? dtd_next + 1u : 0u;
+    return 0;
 }
 
 static void xf_hdr_done(int n, u32 buf);
@@ -249,11 +273,54 @@ static void write_one(u32 k)
 
 /* -- reading back: our task reads and posts, the bottom half frees --------------------------------------------------------- */
 
+static u32 in_q D = 0, in_k D = 0, in_at D = 0, in_hdr D = 0;   /* queued now; the block being queued, how far, its header queued */
+
+static void xf_in_hdr(int n, u32 buf);
+static void xf_in_piece(int n, u32 buf);
+
+/* the full blocks queued in order, a header, then its data a packet at a time, IN_MAX at most (interrupts off) */
+static void in_more(void)
+{
+    while (xf_state == X_RUN && in_q < IN_MAX && b_state[in_k] == B_FULL) {
+        u32 left = b_len[in_k] - in_at, n = left < PIECE_IN ? left : PIECE_IN;
+        if (post(PIPE_IN, in_hdr ? (in_k ? BUF1 : BUF0) + in_at : HDRBUF + 64u * in_k, in_hdr ? n : HDR,
+                 in_hdr ? xf_in_piece : xf_in_hdr) != 0) {
+            if (!in_q)                                      /* (else the next one done tries again) */
+                fail(E_NODTD);
+            return;
+        }
+        in_q++;
+        if (!in_hdr) {
+            in_hdr = 1;
+            continue;
+        }
+        in_at += n;
+        if (in_at < b_len[in_k])
+            continue;
+        b_state[in_k] = B_SENT;
+        in_k ^= 1u;
+        in_at = in_hdr = 0;
+    }
+}
+
+static void in_done(void)
+{
+    u32 sr = irq_off();
+    if (in_q)
+        in_q--;
+    in_more();
+    irq_back(sr);
+}
+
 static void xf_in_hdr(int n, u32 buf)
 {
     (void)buf;
-    if (xf_state == X_RUN && rd && n != (int)HDR)
+    if (xf_state != X_RUN || !rd)
+        return;
+    if (n != (int)HDR)
         fail(E_SHORT);
+    else
+        in_done();
 }
 
 /* a piece of block TAKE's data gone to the host, in order (one pipe) */
@@ -262,21 +329,24 @@ static void xf_in_piece(int n, u32 buf)
     (void)buf;
     if (xf_state != X_RUN || !rd)
         return;
-    u32 left = b_len[take] - got, want = left < PIECE ? left : PIECE;
+    u32 left = b_len[take] - got, want = left < PIECE_IN ? left : PIECE_IN;
     if (n != (int)want) {
         fail(E_SHORT);
         return;
     }
     got += want;
     seen = FRAMES | 1u;
-    if (got < b_len[take])
+    if (got < b_len[take]) {
+        in_done();
         return;
+    }
     got = 0;
     done += b_len[take];
     b_state[take] = B_FREE;
     take ^= 1u;
     if (done == total)
         xf_state = X_DONE;
+    in_done();
     EV_SIGNAL(event);
 }
 
@@ -310,11 +380,7 @@ static void read_one(u32 k)
         b_state[k] = B_FULL;
         asked += len;
         seq++;
-        int bad = post(PIPE_IN, (u32)h, HDR, xf_in_hdr);
-        for (u32 o = 0; !bad && o < len; o += PIECE)
-            bad = post(PIPE_IN, (u32)p + o, len - o < PIECE ? len - o : PIECE, xf_in_piece);
-        if (bad)
-            fail(E_NODTD);
+        in_more();
     }
     irq_back(sr);
 }
@@ -362,12 +428,14 @@ static void flush_pipe(u32 bit, u32 pipe)                  /* (retired only when
 {
     u32 t0 = TICKS, n = 0;
     do {
-        ENDPTFLUSH = bit;
+        if ((ENDPTPRIME | ENDPTSTAT) & bit)                 /* nothing primed: nothing to ask for (usbtmp.c ut_flush) */
+            ENDPTFLUSH = bit;
         while ((ENDPTFLUSH & bit) && ++n < FLUSH_POLLS && TICKS - t0 < FLUSH_TICKS)
             ;
-    } while ((ENDPTSTAT & bit) && ++n < FLUSH_POLLS && TICKS - t0 < FLUSH_TICKS);
-    if ((ENDPTFLUSH | ENDPTSTAT) & bit) {
+    } while (((ENDPTPRIME | ENDPTSTAT) & bit) && ++n < FLUSH_POLLS && TICKS - t0 < FLUSH_TICKS);
+    if ((ENDPTFLUSH | ENDPTPRIME | ENDPTSTAT) & bit) {
         xf_dead = 1;
+        mt_usb_held();
         ENDPTCTRL2 = 0;
     } else
         RETIRE(pipe);
@@ -423,8 +491,8 @@ static void xf_teardown(void)
 {
     u32 sr = irq_off();
     end_all();
+    flush_ep2();                                            /* while EP2 is on: one switched off first may never end its flush */
     ENDPTCTRL2 = 0;
-    flush_ep2();
     irq_back(sr);
     MIDI_TEARDOWN();
 }
@@ -570,15 +638,17 @@ static int begin_run(u32 bytes, u32 reading, u32 first, u32 dry_run)
     }
     cache_push(BUF0, BLOCK);                                /* no line of an earlier use may land on what USB writes */
     cache_push(BUF1, BLOCK);
-    cache_push(HDRBUF, 128u);
+    cache_push(HDRBUF, 128u + 64u * DTDS);
     u32 sr = irq_off();
     flush_ep2();
     if (xf_dead) {
         irq_back(sr);
         return 0;
     }
+    dtd_used = 0;                                           /* (EP2 is empty) */
     b_state[0] = b_state[1] = B_FREE;
     fill = take = asked = got = seq = done = wr_ticks = wr_worst = 0;
+    in_q = in_k = in_at = in_hdr = 0;
     total = bytes;
     rd = reading;
     r_first = first;

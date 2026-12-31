@@ -1,3 +1,4 @@
+| (With usbleave.S: stock's two teardowns bounded, needed by every firmware that takes this folder.)
 | USB TRANSFER's four hooks in stock 1.12, for a firmware that has no USB modes of its own (usbhook.c). Each replaces whole
 | stock instructions by a jsr (the last by a jmp) and replays them; every register stock still needs comes back as it was.
 |
@@ -45,6 +46,9 @@ mt_usb_hand_hook:
         lea     -16(%sp), %sp
         movem.l %d0-%d1/%a0-%a1, (%sp)
         jsr     ut_hand
+        move.l  20(%sp), -(%sp)
+        jsr     mt_usb_row
+        addq.l  #4, %sp
         movem.l (%sp), %d0-%d1/%a0-%a1
         lea     16(%sp), %sp
         link.w  %fp, #-4

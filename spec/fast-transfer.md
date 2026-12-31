@@ -92,7 +92,12 @@ write, 6 no USB descriptor left, 7 ended, 8 nothing came for 10 s, 9 the host en
 ## 3. A block
 
 First its header, **a USB transfer of its own**, then its data: 65,536 bytes, only the last block shorter. The same both ways.
-Little-endian:
+
+**To the host the data comes in packets of 64 bytes**, each a short packet that ends the host's transfer: the host asks one transfer per
+packet. The Digitone II's USB controller holds 64 bytes per endpoint of what it sends; packets of 256 and 512 bytes stopped the whole
+controller, MIDI with it (measured 2026-12-30). To the DN2 the host sends the data in one transfer.
+
+The header, little-endian:
 
 | at | size | |
 |---|---|---|
@@ -126,6 +131,9 @@ END carries the Adler-32 of all the data and the DN2 takes it as it is: each blo
 `kit/csrc/mtusb/usbxfer.h` says what the kit needs: two 64 KB buffers, 0x2080 bytes, and four functions (may a send start, write
 these bytes, drop the send, may these sectors be read). The kit checks blocks, never sectors: **the firmware's write function must
 keep to the sample's own**. While `xf_busy()` it writes nothing else to its library.
+
+`usbleave.S` has the hooks **every** firmware with this code needs: stock's endpoint teardowns wait for the USB controller without
+a bound, inside the USB interrupt, on a suspend, a cable pull, a bus reset and every SET_CONFIGURATION. The hooks flush first, for 1 ms at most.
 
 `usbhook.S` has the four hooks in stock 1.12 for a firmware with no USB modes of its own. They compile, and have **not been run
 yet**: Wishes has hooks of its own, and it is Wishes' that ran on the DN2.

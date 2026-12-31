@@ -42,9 +42,7 @@
 #define UT_REMOTE 0u
 #endif
 #ifndef UT_AGAIN
-/* the host made to enumerate again, stock's mode word as it is: stock's switch's two halves, the teardown (detach) and the
- * deferred attach (0x40006c16 calls them around the mode word) */
-#define UT_AGAIN() (((void (*)(void))0x40006BACu)(), ((void (*)(void))0x40006BC6u)())
+#define UT_AGAIN() mt_usb_again()                           /* the host made to enumerate again, the mode word as it is */
 #endif
 
 #define D
@@ -66,6 +64,158 @@
 #define AM_OUT_HD  (*(volatile u32 *)0x4058EEB0u)
 #define SELECT_MODE ((void (*)(u32))0x40006C16u)         /* stock's mode switch (the USB CONFIG rows call it) */
 #define SETTING_GET ((u32 (*)(void))0x400BB798u)         /* stock's saved setting: 0 MIDI, 1 OVERBRIDGE, 2 AUDIO/MIDI */
+
+/* -- leaving USB (2026-12-30). Stock's endpoint teardowns (0x4000436e, 0x40004d34) switch the endpoint off while it is primed, then
+ * wait for its flush without a bound: on a DN2 one RESTART in five never came back from there. Here an endpoint is flushed first,
+ * while it is on, bounded, then switched off. usbleave.S puts mt_usb_leave in place of stock's waits, for every way into a teardown
+ * (a suspend, a cable pull, SET_CONFIGURATION, a switch); a switch of ours also goes through mt_usb_letgo before stock takes the
+ * pull-up off. A controller that does not let go then is reset, and what stock sets only once, at its start (0x40006c52), is
+ * set again (its attach 0x40005cde sets the rest). */
+#define USB_STATE  (*(volatile u32 *)0x4058F220u)          /* 0: stock's MIDI sender drops, its waits end */
+#define USB_CMD    (*(volatile u32 *)0xFC0B0140u)          /* bit 0 RS (the pull-up), bit 1 RST, cleared by the controller */
+#define USB_INTR   (*(volatile u32 *)0xFC0B0148u)
+#define USB_GPTLD  (*(volatile u32 *)0xFC0B0080u)          /* the controller's timer: stock's USB watchdog runs on it */
+#define USB_GPTCTL (*(volatile u32 *)0xFC0B0084u)
+#define USB_OTGSC  (*(volatile u32 *)0xFC0B01A4u)
+#define USB_DEVMODE (*(volatile u32 *)0xFC0B01A8u)
+#define EP_PRIME   (*(volatile u32 *)0xFC0B01B0u)
+#define EP_FLUSH   (*(volatile u32 *)0xFC0B01B4u)
+#define EP_STAT    (*(volatile u32 *)0xFC0B01B8u)
+#define EP_CTRL(n) (((volatile u32 *)0xFC0B01C0u)[n])
+#define EP_ALL     0x000F000Fu                              /* endpoints 0 to 3, both ways */
+#define LETGO_NOW  (*(volatile u32 *)0xFC07000Cu)           /* 132 MHz */
+#define LETGO_TICKS 132000u                                 /* 1 ms: a flush ends within a packet's time */
+#define RST_TICKS   33000000u                               /* 250 ms: a controller reset waits for the PHY's clock */
+#define RST_POLLS   4000000u
+#define LETGO_POLLS 50000u                                  /* (a counter that stands still) */
+
+volatile u32 ut_resets D = 0;                              /* how often the controller had to be reset */
+volatile u32 ut_stuck D = 0;                               /* teardowns and bus resets whose flush did not end */
+volatile u32 ut_redo D = 0;                                /* FRAMES | 1 at such a teardown: its descriptors are not given back */
+u32 ut_redos D = 0;                                        /* new enumerations made for it, less than a minute apart */
+u32 ut_held_at D = 0;                                      /* FRAMES | 1 at the last one */
+#define REDO_CALM 90000                                    /* a minute */
+#define REDO_AFTER 450                                     /* 0.3 s: the host's own bus reset may come first */
+#define REDO_MAX 3u
+
+static u32 ut_irq_off(void)
+{
+    u32 sr;
+    __asm__ volatile("move.w %%sr, %0\n\tmove.w #0x2700, %%sr" : "=d"(sr) : : "cc", "memory");
+    return sr;
+}
+
+static void ut_irq_back(u32 sr) { __asm__ volatile("move.w %0, %%sr" : : "d"(sr) : "cc", "memory"); }
+
+/* BITS' endpoints flushed (interrupts off) -> the bits the controller still holds after 1 ms. Nothing primed: nothing asked for (a
+ * flush of an endpoint that is off may never end), unless ALWAYS */
+static u32 ut_flush(u32 bits, u32 always)
+{
+    u32 t0 = LETGO_NOW, n = 0;
+    do {
+        if (always || ((EP_PRIME | EP_STAT) & bits))
+            EP_FLUSH = bits;
+        while ((EP_FLUSH & bits) && ++n < LETGO_POLLS && LETGO_NOW - t0 < LETGO_TICKS)
+            ;
+    } while (((EP_PRIME | EP_STAT) & bits) && ++n < LETGO_POLLS && LETGO_NOW - t0 < LETGO_TICKS);
+    return (EP_FLUSH | EP_PRIME | EP_STAT) & bits;
+}
+
+/* the controller did not let go of a transfer: a new enumeration is due; the count starts again after a minute without one */
+void mt_usb_held(void)
+{
+    ut_stuck++;
+    if ((int)(FRAMES - ut_held_at) >= REDO_CALM)
+        ut_redos = 0u;
+    ut_redo = ut_held_at = FRAMES | 1u;
+}
+
+/* endpoint EP emptied both ways, then off -> what the controller did not let go of (usbleave.S) */
+u32 mt_usb_leave(u32 ep)
+{
+    u32 sr = ut_irq_off(), held = ut_flush(0x00010001u << ep, 0u);
+    EP_CTRL(ep) = 0;
+    if (held)
+        mt_usb_held();
+    ut_irq_back(sr);
+    return held;
+}
+
+/* stock's bus reset: nothing being primed, every endpoint flushed -> 1: the controller did not let go, reset it */
+u32 mt_usb_bus_flush(void)
+{
+    for (u32 t0 = LETGO_NOW, n = 0; EP_PRIME && n < LETGO_POLLS && LETGO_NOW - t0 < LETGO_TICKS; n++)
+        ;
+    u32 held = ut_flush(EP_ALL, 1u);
+    if (held)
+        mt_usb_held();
+    ut_redo = 0u;                                           /* the pool is built again here */
+    if (!held || ut_redos >= REDO_MAX)                      /* (a controller nothing helps: stock goes on without it) */
+        return 0u;
+    ut_redos++;
+    return held;
+}
+
+/* the controller's own reset (USBCMD bit 1) has ended, or 250 ms: what is written before its end is lost */
+static void ut_rst_wait(void)
+{
+    for (u32 t0 = LETGO_NOW, n = 0; (USB_CMD & 2u) && n < RST_POLLS && LETGO_NOW - t0 < RST_TICKS; n++)
+        ;
+}
+
+/* the controller reset, off the bus; what stock sets only once, at its start (0x40006c52), set again */
+void mt_usb_ctl_reset(void)
+{
+    ut_resets++;
+    USB_CMD &= ~1u;
+    USB_CMD |= 2u;
+    ut_rst_wait();
+    USB_DEVMODE = 30u;
+    PORTSC = (PORTSC & 0x3FFFFFFFu) | 0x80000000u;
+    USB_GPTLD = 9999u;
+    USB_GPTCTL = 0x81000000u;
+    USB_OTGSC = 0x08000000u;
+}
+
+void mt_usb_letgo(void)
+{
+    u32 sr = ut_irq_off();
+    if (USB_CMD & 1u) {                                     /* (the pull-up off already: stock's detach has run) */
+        USB_INTR = 0;
+        USB_STATE = 0;
+        u32 held = ut_flush(EP_ALL, 0u);
+        EP_CTRL(1) = 0;                                     /* (stock's senders look at it too) */
+        USB_CMD &= ~1u;
+        if (held)
+            mt_usb_ctl_reset();
+    }
+    ut_irq_back(sr);
+}
+
+/* stock's mode switch; the mode it is in: nothing, as stock */
+void mt_usb_select(u32 to)
+{
+    if (to == MODE)
+        return;
+    mt_usb_letgo();
+    SELECT_MODE(to);
+}
+
+/* the host made to enumerate again, stock's mode word as it is: stock's switch's two halves, the teardown (detach) and the
+ * deferred attach (0x40006c16 calls them around the mode word) */
+void mt_usb_again(void)
+{
+    mt_usb_letgo();
+    ((void (*)(void))0x40006BACu)();
+    ((void (*)(void))0x40006BC6u)();
+}
+
+/* the entry of stock's setter 0x400bb7ba: a USB CONFIG row's YES calls it and then jumps into stock's switch, for this mode */
+void mt_usb_row(u32 setting)
+{
+    if ((setting == 0u ? 2u : setting == 1u ? 6u : 5u) != MODE)
+        mt_usb_letgo();
+}
 
 #define UT_VERSION 1u
 #define UT_DELAY   300u                                     /* frames (200 ms) after the accept went out */
@@ -288,7 +438,7 @@ static void ut_make(void)
     if (ut_pend_xf)
         xf_ready();
     if (to != MODE) {                                       /* the teardown runs first, with the entry that is on */
-        SELECT_MODE(to);
+        mt_usb_select(to);
         xf_on = ut_pend_xf;
     } else if (was != ut_pend_xf) {                         /* USB MIDI <-> USB TRANSFER: stock's word stays 2 */
         xf_on = ut_pend_xf;
@@ -297,8 +447,22 @@ static void ut_make(void)
 }
 
 /* the UI task, once a pass */
+/* a teardown the controller did not let go of left its descriptors out of stock's pool of 32: the controller is reset and the host
+ * enumerates again (its bus reset builds the pool), at most three times in a row */
+static void ut_redo_poll(void)
+{
+    if (!ut_redo || ut_pend || age(ut_redo) < REDO_AFTER || (PORTSC & 0x80u))     /* (suspended: the host sleeps, not now) */
+        return;
+    if ((USB_CMD & 1u) && ut_redos < REDO_MAX) {            /* (the pull-up off: the next attach resets the bus anyway) */
+        ut_redos++;
+        mt_usb_again();
+    }
+    ut_redo = 0u;
+}
+
 NOJT void ut_poll(void)
 {
+    ut_redo_poll();
     xf_poll();                                              /* (2026-12-28) a raw send whose host went away ends (usbxfer.c) */
     if (!ut_pend && ut_mode && ut_lease && age(ut_lease_at) >= (int)(ut_lease * 1500u)) {
         UT_HOST_GONE();                                /* (2026-12-28) a BEGIN its host left unstarted holds nothing */
@@ -343,7 +507,7 @@ void ut_unplug(void)
     ut_back = back;
     ut_last = R_UNPLUG;
     ut_ends++;
-    SELECT_MODE(back);
+    mt_usb_select(back);
 }
 
 /* hook S: a USB CONFIG row chosen by hand wins; nothing is switched back over it */

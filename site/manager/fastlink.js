@@ -20,6 +20,8 @@ const HELLO = 1, USB_MODE = 87, XFER = 101, TRANSFER = 18;
 // XF_VID and the app's fastusb.rs FAST_VID (dn2-wishes test/test_usb_id.py compares the three)
 export const DEVICE = { vendorId: 0x1935, productId: 0x5758 };
 const IFACE = 2, EP = 2, STATUS = 0x21, HDR = 32;
+// the DN2 sends a block's data in packets of 64 bytes (usbxfer.c PIECE_IN): each is a short packet and ends a transfer, so one is asked per packet
+export const PACKET = 64;
 export const BLOCK = 65536;
 // the DN2 leaves the mode by itself LEASE_S seconds after the last "still here" (a page that went away). Sent on a clock of
 // its own from open to close: many short samples, a long decode and a hidden tab (its timers once a minute) keep it too
@@ -207,10 +209,16 @@ export async function openFast(ctx) {
       for (let k = 0, at = 0; at < total; k++, at += BLOCK) {
         if (stopped()) throw new Error("stopped");
         const n = Math.min(BLOCK, total - at);
-        const [h, d] = await settle(Promise.all([usb.transferIn(EP, HDR), usb.transferIn(EP, n)]));
-        const body = new Uint8Array(d.data.buffer, d.data.byteOffset, d.data.byteLength);
+        const [h, ...parts] = await settle(Promise.all([HDR, ...Array(Math.ceil(n / PACKET)).fill(PACKET)].map((want) => usb.transferIn(EP, want))));
+        const body = new Uint8Array(n);
+        let got = 0;
+        for (const { data: d } of parts) {
+          if (d.byteLength !== Math.min(PACKET, n - got)) throw new Error(`a block read back damaged (block ${k})`);
+          body.set(new Uint8Array(d.buffer, d.byteOffset, d.byteLength), got);
+          got += d.byteLength;
+        }
         const head = new Uint8Array(h.data.buffer, h.data.byteOffset, h.data.byteLength), want = header(body, k, at);
-        if (body.length !== n || head.length !== HDR || want.some((x, i) => x !== head[i])) throw new Error(`a block read back damaged (block ${k})`);
+        if (head.length !== HDR || want.some((x, i) => x !== head[i])) throw new Error(`a block read back damaged (block ${k})`);
         out.set(body, at);
         if (!(k & 15)) { progress(at); await renew(); }
       }

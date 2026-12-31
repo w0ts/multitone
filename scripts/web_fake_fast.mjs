@@ -93,14 +93,18 @@ export const FAKE = `(() => {
       if (halted || !run || !run.rd) return { status: "stall" };
       const len = Math.min(65536, run.total - run.at);
       if (run.head) {
-        run.cur = disk(run.sector, run.at, len); run.head = false;
+        run.cur = disk(run.sector, run.at, len); run.head = false; run.sent = 0;
         let a = 0, b = 0; const v = new DataView(run.cur.buffer);
         for (let i = 0; i < len; i += 4) { a = a + v.getUint32(i) >>> 0; b = b + a >>> 0; }
         const h = new DataView(new ArrayBuffer(32)); h.setUint32(0, 0x57583031);
         [1, run.seq, run.at, len, a, b, 0].forEach((w, i) => h.setUint32(4 + 4 * i, w, true));
         return { status: "ok", data: h };
       }
-      const data = run.cur; run.head = true; run.at += len; run.seq++; x.rblocks++;
+      const data = run.cur.slice(run.sent, run.sent + 64);      // the DN2's packets: each ends a transfer, whatever was asked
+      if (data.length > n) return { status: "babble" };
+      run.sent += data.length;
+      if (run.sent < len) return { status: "ok", data: new DataView(data.buffer) };
+      run.head = true; run.at += len; run.seq++; x.rblocks++;
       if (cfg.dropread && x.rblocks === cfg.dropread) { cfg.dropread = 0; drop(); setTimeout(x.put, 300); throw new Error("The device was disconnected."); }
       if (run.at >= run.total) run.state = 2;
       return { status: "ok", data: new DataView(data.buffer) };

@@ -44,7 +44,7 @@
 #define JOB_FRONT 44u
 #define JOB_END   60u
 #define JOB_S     132000000u
-#define JOB_WAIT  (8u * JOB_S)                           /* (the host tools call a DN2 still up after 10 s refused) */
+#define JOB_WAIT  (5u * JOB_S)                           /* (+ 0.2 s and the store: the host tools call a DN2 still up after 10 s refused) */
 #define BANK(k)  (0x40000u + 0x8000u * (k))
 #define CHUNK    0x8000u                                 /* stock's own */
 

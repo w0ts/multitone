@@ -1250,7 +1250,7 @@ int mt_rx(const u8 *msg, u32 len, u32 source)
  * mt_forget does): a request in between answers 4 and writes nothing. The drive's lock is taken last and never given back, so
  * no other task's sector write (a sample sent by 7D 01) is cut by the reset either. That lock covers one write, not a SAVE's
  * many: the store takes stock's job queue first and keeps it (wstore.c, 2026-12-31), so the reset never falls inside a job of
- * stock's (its SAVEs), and a job at work keeps the request (MT_RX_LATER) for at most 8 s. A store that was refused: no reset,
+ * stock's (its SAVEs), and a job at work keeps the request (MT_RX_LATER) for at most 5 s. A store that was refused: no reset,
  * the hold ends, the request is dropped; the host sees INFO answered again with status 0 and no restart.
  * USB is left last, with interrupts masked from the panel link's quiet to the reset (MT_RX_DETACH above): no other task runs
  * once USB is off. Stage 1's store has done all three (s1dbg.c s1_store): the lock is this task's, the panel link idle.

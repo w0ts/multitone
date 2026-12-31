@@ -34,7 +34,7 @@ enum { MT1_QUIET_NONE = 0, MT1_QUIET_OK = 1, MT1_QUIET_TIMEOUT = 2 };
  * First the endpoints (mt_usb_quiet, 2026-12-31): with RS cleared under live ones, 9 RESTARTs of 71 left the DN2 without USB until
  * its power was cut; with the endpoints down first, none of 39 did, and the next one without that failed again. The USB chip then takes
  * no register access any more and keeps reporting changes on the line; a soft reset does not reset that chip. What holds it there is
- * not known.
+ * not known. (Not covered: a control request of the host in the last 250 us, endpoint 0 is always answered.)
  * Interrupts are masked here and NEVER given back: the reset must follow. Nothing completes on USB any more, and stock's
  * senders (0x400053ea, 0x400047a2) spin for room in their queue without a bound or a yield, so a task above the caller's
  * would keep it from its reset for ever. So everything that needs an interrupt or another task (the drive's lock,
@@ -81,7 +81,7 @@ static inline void mt_usb_quiet(void)
 static inline void mt_usb_detach(void)
 {
     __asm__ volatile("move.w #0x2700,%%sr" ::: "memory");
-    if (!MT_USB_ON)
+    if (!MT_USB_ON && !(MT_USB_CMD & 1u))                  /* (the pull-up itself counts too, whatever stock's word says) */
         return;
     MT_USB_ON = 0;
     MT_USB_KIND = 0;

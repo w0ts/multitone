@@ -18,7 +18,7 @@ export const FAKE = `(() => {
     entries: cfg.lib.entries.map(([name, folder]) => ({ name, folder, frames: 4, fmt: 1, data: [1, 2, 3, 4, 5, 6, 7, 8] })) });
   let flagged = -1e9, moving = false, run = null, halted = !!cfg.halted;
   const pending = new Set();
-  x.clears = 0; x.cancelled = 0; x.rblocks = 0; x.readsAsked = [];
+  x.clears = 0; x.inNow = 0; x.cancelled = 0; x.rblocks = 0; x.readsAsked = [];
   const disk = (sector, at, n) => { const o = new Uint8Array(n); for (let i = 0; i < n; i++) o[i] = (31 * (sector + ((at + i) >> 9)) + 7 * ((at + i) & 511)) & 255; return o; };
   if (cfg.fastwait) { const later = window.setTimeout.bind(window); window.setTimeout = (f, ms, ...a) => later(f, ms === 10000 ? 1000 : ms, ...a); }
   const be32 = (v) => [v >>> 24 & 255, v >>> 16 & 255, v >>> 8 & 255, v & 255];
@@ -89,6 +89,11 @@ export const FAKE = `(() => {
     async claimInterface(n) { if (n !== 2) throw new Error("no interface"); }, async clearHalt() { halted = false; x.clears++; },
     async controlTransferIn(s) { if (x.mode !== 18) throw new Error("The device was disconnected."); const b = new Uint8Array(32); b[1] = run ? run.state : 0; b[2] = run ? run.err : 0; return { status: "ok", data: new DataView(b.buffer) }; },
     async transferIn(ep, n) {
+      if (x.inNow >= 32) throw new Error("busy: too many transfers pending");   // as macOS does (its own limit is higher, not measured)
+      x.inNow++;
+      try { await 0; return this.packet(n); } finally { x.inNow--; }
+    },
+    packet(n) {
       if (x.mode !== 18) throw new Error("The device was disconnected.");
       if (halted || !run || !run.rd) return { status: "stall" };
       const len = Math.min(65536, run.total - run.at);

@@ -97,6 +97,9 @@ First its header, **a USB transfer of its own**, then its data: 65,536 bytes, on
 packet. The Digitone II's USB controller holds 64 bytes per endpoint of what it sends; packets of 256 and 512 bytes stopped the whole
 controller, MIDI with it (measured 2026-12-30). To the DN2 the host sends the data in one transfer.
 
+So a host keeps a bounded number of transfers pending, 32 say, and asks the next as one ends. macOS refuses a whole block's 1,025
+at once (`0xe00002d5`, 2026-12-31).
+
 The header, little-endian:
 
 | at | size | |

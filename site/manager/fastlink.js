@@ -22,6 +22,8 @@ export const DEVICE = { vendorId: 0x1935, productId: 0x5758 };
 const IFACE = 2, EP = 2, STATUS = 0x21, HDR = 32;
 // the DN2 sends a block's data in packets of 64 bytes (usbxfer.c PIECE_IN): each is a short packet and ends a transfer, so one is asked per packet
 export const PACKET = 64;
+// transfers pending at once while reading: macOS refuses a whole block's 1,025 ("busy", measured on the DN2 with the app's reader, 2026-12-31)
+const AHEAD = 32;
 export const BLOCK = 65536;
 // the DN2 leaves the mode by itself LEASE_S seconds after the last "still here" (a page that went away). Sent on a clock of
 // its own from open to close: many short samples, a long decode and a hidden tab (its timers once a minute) keep it too
@@ -195,6 +197,23 @@ export async function openFast(ctx) {
     }
   }
 
+  /** one transfer for each of SIZES, asked in order, AHEAD at most pending -> their results; the first error ends it, nothing more asked */
+  async function packets(sizes) {
+    const out = Array(sizes.length);
+    let next = 0, over = false;
+    const lane = async () => {
+      while (!over && next < sizes.length) {
+        const i = next++;
+        try {
+          out[i] = await usb.transferIn(EP, sizes[i]);
+          if (out[i].status !== "ok") throw new Error(`USB: ${out[i].status}`);
+        } catch (e) { over = true; throw e; }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(AHEAD, sizes.length) }, lane));
+    return out;
+  }
+
   /** COUNT sectors from SECTOR as one Uint8Array, each block's header and sums checked; null: this firmware has no READ
    *  (op 3: an older one answers "bad request"); PROGRESS(bytes) */
   async function read(sector, count, { progress = () => {}, stopped = () => false } = {}) {
@@ -209,7 +228,7 @@ export async function openFast(ctx) {
       for (let k = 0, at = 0; at < total; k++, at += BLOCK) {
         if (stopped()) throw new Error("stopped");
         const n = Math.min(BLOCK, total - at);
-        const [h, ...parts] = await settle(Promise.all([HDR, ...Array(Math.ceil(n / PACKET)).fill(PACKET)].map((want) => usb.transferIn(EP, want))));
+        const [h, ...parts] = await settle(packets([HDR, ...Array(Math.ceil(n / PACKET)).fill(PACKET)]));
         const body = new Uint8Array(n);
         let got = 0;
         for (const { data: d } of parts) {

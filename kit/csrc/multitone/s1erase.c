@@ -94,6 +94,7 @@ static const struct er_fw er_fws[] = {
     {0x1E780Fu, {{ER_END(0x7FFu), ER_END(0)}, {0, 0}}},                /* RIFT: + DN2Q..DN2T, DN2X..DN2L */
     {0xFu, {{ER_END(0x17FFu), ER_END(0x1000u)}, {0, 0}}},              /* OVTN */
     {0xFu, {{ER_END(0xFFFu), ER_END(0x800u)}, {0, 0}}},                /* DRST */
+    {0x1A000Fu, {{0, 0}, {0, 0}}},                                     /* DWRK: + DN2X, DN2F, DN2L; no span of its own */
 };
 #define ER_NFW (sizeof er_fws / sizeof er_fws[0])
 

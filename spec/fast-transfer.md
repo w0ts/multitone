@@ -87,7 +87,11 @@ a vendor control request (interface IN, `0xC1`, request 0x21), which answers whe
 | 28 | 4 | the tick counter now |
 
 Errors: 1 a bad header, 2 a block out of order or of a wrong length, 3 a short block, 4 a wrong sum, 5 the +Drive refused the
-write, 6 no USB descriptor left, 7 ended, 8 nothing came for 10 s, 9 the host enumerated the DN2 again, 10 the +Drive refused a read.
+write, 6 no USB descriptor left, 7 ended, 8 given up (below), 9 the host enumerated the DN2 again, 10 the +Drive refused a read.
+
+Error 8: the host neither sent nor took anything for 10 s while it was its turn, or the DN2's own task did not get to its next step
+for 60 s (its screen may keep that task waiting for seconds). A block already received may therefore wait far longer than a
+write takes: a host waits as long as the state is 1, and asks the state instead of counting seconds.
 
 ## 3. A block
 

@@ -28,17 +28,10 @@ mt_bar_s\k:
         BARSTEP 4, 0x401B0574           | ... 4
         BARSTEP 5, 0x401B05C8           | ... 5
 
-| 2027-01-01 (the boot wave, guestwave.c). Two more of stock's calls made to stubs (dnfw.waverider.coldfire WAVE_SITES):
-| the boot routine's start of the start-up animation (0x400cf126, the skip flag on the stack: always 1 in Wishes), run
-| as it is, then our task's start; and the UI task's wait for the animation's end (0x4002ed50), our task ended first.
-| Both are C calls in stock too: the scratch registers are free, the stack is as the caller left it.
-        .globl  mt_wave_intro
-mt_wave_intro:
-        move.l  4(%sp), -(%sp)
-        jsr     0x400D3920
-        addq.l  #4, %sp
-        jmp     mt_wave_start
-
+| 2027-01-01 (the boot wave, guestwave.c). Two more of stock's calls are made to ours (dnfw.waverider.coldfire WAVE_SITES):
+| the boot routine's start of the start-up animation (0x400cf126, the skip flag on the stack: always 1 in Wishes) to
+| mt_wave_intro (C), and the UI task's wait for the animation's end (0x4002ed50): our task ended first. Both are C calls in
+| stock too: the scratch registers are free, the stack is as the caller left it.
         .globl  mt_wave_wait
 mt_wave_wait:
         jsr     mt_wave_end

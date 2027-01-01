@@ -33,6 +33,7 @@
 
 #include "s1.h"
 #include "early/early.h"
+#include "wavepump.h"
 
 typedef uint32_t u32;
 typedef uint8_t u8;
@@ -50,9 +51,11 @@ typedef uint8_t u8;
 void mt_crc_init(void);                                              /* kernel.c */
 void mt_cache(int on);
 extern struct mt1_state mt1_state;                                  /* stage1.c */
+extern struct mt1_msg mt1_msg;                                      /* msg.c */
 
 u32 mt1_io_early __attribute__((section(".data"))) = 0;
 struct mt1_early mt1_early_st __attribute__((section(".data"), aligned(4))) = {0};
+struct mt_pump mt1_pump_st __attribute__((section(".data"), aligned(4))) = {0};
 static u8 glass[1024] __attribute__((section(".data"), aligned(4))) = {0};   /* what the early decision drew */
 
 /* --- the io ------------------------------------------------------------------------------------------------------ */
@@ -125,6 +128,27 @@ volatile u8 *mt1_p_back(void)
     return b >= 0x40000000u && b <= 0x48000000u - 1024u ? (volatile u8 *)b : 0;
 }
 
+/* the boot wave while a firmware loads (wavepump.h; its code is in the services chunk): on from a boot frame drawn here to
+ * the next byte anything else sends (e_panel_byte) or the leave, whichever is first */
+void mt1_pump(void)
+{
+    if (mt1_pump_st.on)
+        (void)((u32 (*)(struct mt_pump *, volatile u8 *, struct mt_wave *, u32))MT1_PUMP_STEP)(&mt1_pump_st, glass, &mt_wave, 0);
+}
+
+void mt1_pump_start(u32 pct)
+{
+    ((void (*)(struct mt_pump *, struct mt_wave *, u32))MT1_PUMP_START)(&mt1_pump_st, &mt_wave, pct);
+}
+
+void mt1_pump_stop(void)
+{
+    if (!mt1_pump_st.on)
+        return;
+    ((void (*)(struct mt_pump *, volatile u8 *, struct mt_wave *))MT1_PUMP_STOP)(&mt1_pump_st, glass, &mt_wave);
+    mt1_msg.bar = mt1_pump_st.bar;
+}
+
 /* --- leaving --------------------------------------------------------------------------------------------------- */
 
 /* every driver's state put back: the panel in the bootstrap's hand-over mode, the card IDLE and the eSDHC reset with
@@ -133,6 +157,7 @@ volatile u8 *mt1_p_back(void)
 int mt1_early_leave(void)
 {
     struct mt1_early *e = &mt1_early_st;
+    mt1_pump_stop();
     e_keys_mode(E_KEYS_QUIET);
     e->park = (u32)e_mmc_park();
     if (e_mmc_st.reached)                                /* (pins and port E written only if the +Drive was started) */

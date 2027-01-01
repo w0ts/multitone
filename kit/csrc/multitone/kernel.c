@@ -465,16 +465,24 @@ uint32_t mt_crc32(const void *p, uint32_t n)
     return crc32(p, n);
 }
 
+void mt1_pump(void);                            /* s1early.c */
+#define CRC_RUN 256u                            /* words between two calls of the boot wave (wavepump.h) */
+
 /* the CRC-32 of N bytes at P (4-aligned), each of its words also stored at TO (4-aligned), the last one whole (up
  * to 3 bytes past P + N copied, as stage 1's copy through the uncached alias always did) */
 uint32_t mt_crc32_copy(const void *p, uint32_t n, void *to)
 {
     const u32 *w = (const u32 *)p;
     volatile u32 *d = (volatile u32 *)to;
-    u32 r = crc_words(0xFFFFFFFFu, w, n >> 2, d);
+    u32 r = 0xFFFFFFFFu;
+    for (u32 left = n >> 2, k; left; left -= k, w += k, d += k) {
+        k = left < CRC_RUN ? left : CRC_RUN;
+        r = crc_words(r, w, k, d);
+        mt1_pump();
+    }
     if (n & 3u) {
-        d[n >> 2] = w[n >> 2];
-        r = crc_bytes(r, (const u8 *)(w + (n >> 2)), n & 3u);
+        *d = *w;
+        r = crc_bytes(r, (const u8 *)w, n & 3u);
     }
     return ~rev(r);
 }

@@ -46,24 +46,28 @@ u32 mt_wave_morph(u32 shape, u32 pct)
     return d * 255u / 80u;
 }
 
+void mt_wave_cells(volatile u8 *fb, const struct mt_wave *w, u32 morph, u32 col, u32 page, u8 *b)
+{
+    u32 sh = page ? 0u : 8u, keep = MT_WAVE_KEEP >> sh & 0xFFu;             /* page 1: rows 48..55, page 0: 56..63 */
+    for (u32 k = 0; k < 8u; k++) {
+        volatile u8 *at = fb + page + 8u * (col + k);
+        b[k] = (u8)((*at & keep) | mt_wave_col(col + k, w->shape, morph, w->phase) >> sh);
+        *at = b[k];
+    }
+}
+
 void mt_wave_draw(mt_wave_group send, volatile u8 *fb, struct mt_wave *w, u32 pct, u32 whole)
 {
-    u32 shape = w->shape, phase = w->phase, morph = mt_wave_morph(shape, pct);
+    u32 morph = mt_wave_morph(w->shape, pct);
     if (!fb)
         return;
     w->drawn++;
-    for (u32 page = 0; page < 2u; page++) {             /* page 1: rows 48..55, page 0: 56..63 */
-        u32 sh = page ? 0u : 8u, keep = MT_WAVE_KEEP >> sh & 0xFFu;
+    for (u32 page = 0; page < 2u; page++)
         for (u32 col = whole ? 0u : MT_WAVE_X0; col < (whole ? 128u : MT_WAVE_X1); col += 8u) {
             u8 b[8];
-            for (u32 k = 0; k < 8u; k++) {
-                volatile u8 *at = fb + page + 8u * (col + k);
-                b[k] = (u8)((*at & keep) | mt_wave_col(col + k, shape, morph, phase) >> sh);
-                *at = b[k];
-            }
+            mt_wave_cells(fb, w, morph, col, page, b);
             send(col, page, b);
         }
-    }
 }
 
 static u32 bar_byte(u32 x, u32 pct)
@@ -75,27 +79,22 @@ static u32 bar_byte(u32 x, u32 pct)
     return x - BAR_X0 - 1u < pct ? BAR_FULL : BAR_EMPTY;
 }
 
+void mt_wave_bar_cells(volatile u8 *fb, u32 pct, u32 col, u8 *b)
+{
+    for (u32 k = 0; k < 8u; k++) {
+        b[k] = (u8)bar_byte(col + k, pct);
+        if (fb)
+            fb[BAR_PAGE + 8u * (col + k)] = b[k];
+    }
+}
+
 void mt_wave_bar(mt_wave_group send, volatile u8 *fb, u32 pct, u32 c0, u32 c1)
 {
     for (u32 col = c0 & ~7u; col <= c1 && col < 128u; col += 8u) {
         u8 b[8];
-        for (u32 k = 0; k < 8u; k++) {
-            b[k] = (u8)bar_byte(col + k, pct);
-            if (fb)
-                fb[BAR_PAGE + 8u * (col + k)] = b[k];
-        }
+        mt_wave_bar_cells(fb, pct, col, b);
         send(col, BAR_PAGE, b);
     }
-}
-
-u32 mt_wave_due(struct mt_wave *w, u32 now, u32 least)
-{
-    u32 units = (now - w->t) / MT_WAVE_TICKS;
-    if (units < least)
-        return 0;
-    w->phase += units;
-    w->t += units * MT_WAVE_TICKS;
-    return 1;
 }
 
 static u32 be32(const u8 *p)

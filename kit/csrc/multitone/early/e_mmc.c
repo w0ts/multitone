@@ -184,6 +184,7 @@ static int data_in(u32 step, u32 x, u32 blocks, u32 *dst, u32 *crc)
             if (E_R32(E_SD_IRQSTAT) & I_DAT_ERR)
                 return fail(E_MMC_DATA_ERR, step, x);
             e_idle();
+            mt1_pump();
             if (e_elapsed(t0, &spins, DATA_MS))
                 return fail(E_MMC_DATA_TIMEOUT, step, x);
         }
@@ -194,6 +195,8 @@ static int data_in(u32 step, u32 x, u32 blocks, u32 *dst, u32 *crc)
             if (crc)
                 *crc = e_crc32_word(*crc, w);
         }
+        if (!(words & 63u))                             /* (a card quicker than this loop: no wait above) */
+            mt1_pump();
     }
     u32 t0 = E_DTCN0, spins = 0, st;
     while (!((st = E_R32(E_SD_IRQSTAT)) & (I_TC | I_DAT_ERR))) {

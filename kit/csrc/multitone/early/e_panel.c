@@ -23,6 +23,7 @@ struct e_panel e_panel_st __attribute__((section(".data"))) = {0};
 void e_panel_byte(u32 b)
 {
     struct e_panel *p = &e_panel_st;
+    mt1_pump_stop();                                    /* (the transmitter is its while it runs) */
     u32 t0 = E_DTCN0, spins = 0;
     if (!p->bytes && !p->timeouts)
         p->usr_in = E_R8(E_U8_USR);

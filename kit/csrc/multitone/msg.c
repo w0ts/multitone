@@ -42,6 +42,7 @@ typedef uint8_t u8;
 /* stage 1's build (nobs2 B2): the panel through s1early.c's io, which is stock's sender late and our polled UART8
  * transmitter (early/e_panel.c) while the early decision runs; Wishes' page chunk and SAFE MODE build without it */
 #include "early/early.h"
+#include "wavepump.h"
 #undef P_GROUP
 #undef P_SHOW
 #define P_GROUP     mt1_p_group
@@ -98,11 +99,9 @@ struct mt_wave mt_wave __attribute__((section(".data"), aligned(4))) = {0};
 #ifdef MT1_KERNEL                       /* stage 1: wave.c is in its services chunk, linked first (gen_multitone_code.py) */
 #define WAVE_DRAW   ((void (*)(mt_wave_group, volatile u8 *, struct mt_wave *, u32, u32))MT1_WAVE_DRAW)
 #define WAVE_BAR    ((void (*)(mt_wave_group, volatile u8 *, u32, u32, u32))MT1_WAVE_BAR)
-#define WAVE_DUE    ((u32 (*)(struct mt_wave *, u32, u32))MT1_WAVE_DUE)
 #else
 #define WAVE_DRAW   mt_wave_draw
 #define WAVE_BAR    mt_wave_bar
-#define WAVE_DUE    mt_wave_due
 #endif
 
 /* the boot frame (progress.h; the User, 2026-11-28; its rows 2027-01-01, for the wave): two lines above the bar, the
@@ -115,8 +114,6 @@ struct mt_wave mt_wave __attribute__((section(".data"), aligned(4))) = {0};
  *   rows 44..50  line 4 (the slot's name, "WISHES"; the guest: none)
  *   rows 53..59  the wave (wave.h)
  * Both halves draw at the same rows: the hand-over moves nothing but the text. The bar and the wave: wave.c. */
-#define WAVE_MIN    MT_WAVE_STEP                                     /* phase units between two waves: 33 ms */
-#define WAVE_MIN_E  45u                                              /* ... 150 ms while the bytes are polled out */
 #define P_CITER     (*(volatile const uint16_t *)0xFC045474u)          /* the ring's eDMA channel: its counts */
 #define P_BITER     (*(volatile const uint16_t *)0xFC04547Cu)
 #define P_HEAD      (*(volatile const u32 *)0x4058E5D0u)              /* the ring's write and send indices */
@@ -164,6 +161,17 @@ static u32 boot_row(u32 l)
     return l < 2u ? 2u + 10u * l : 35u + 9u * (l - 2u);
 }
 
+/* a boot frame has the wave (its two pages are then the wave's to send): with a frame on the glass to draw it into; stage 1's
+ * late path has none (its loading cannot carry 25 frames a second) */
+static int waved(volatile u8 *fb)
+{
+#ifdef MT1_KERNEL
+    return fb && mt1_io_early;
+#else
+    return fb != 0;
+#endif
+}
+
 /* one group (8 columns of PAGE from COL): composed, written into BACK, sent (the bar's and the wave's pages: by wave.c) */
 static void group(const char *const *lines, u32 n, u32 top, u32 pct, u32 page, u32 col, volatile u8 *fb)
 {
@@ -183,7 +191,7 @@ static void group(const char *const *lines, u32 n, u32 top, u32 pct, u32 page, u
         if (fb)
             fb[page + 8u * (col + k)] = (u8)v;
     }
-    if (pct == NO_BAR || (page >= 2u && page != BAR_PAGE) || (!fb && page < 2u))
+    if (pct == NO_BAR || (page >= 2u && page != BAR_PAGE) || (page < 2u && !waved(fb)))
         P_GROUP(col, page, b);
 }
 
@@ -200,11 +208,15 @@ static void frame(const char *const *lines, u32 n, u32 pct)
         for (u32 col = 0; col < W; col += 8u)
             group(lines, n, top, pct, page, col, fb);
     if (pct != NO_BAR) {
-        mt_wave.t = t0;
         WAVE_BAR(P_GROUP, fb, pct, 0, W - 1u);
-        WAVE_DRAW(P_GROUP, fb, &mt_wave, pct, 1);
+        if (waved(fb))
+            WAVE_DRAW(P_GROUP, fb, &mt_wave, pct, 1);
     }
     P_SHOW();
+#ifdef MT1_KERNEL
+    if (mt1_io_early && pct != NO_BAR)
+        mt1_pump_start(pct);
+#endif
     mt1_msg.shown++;
     mt1_msg.bar = pct;
     mt1_msg.t_cost = DTCN0 - t0;
@@ -235,20 +247,13 @@ int mt1_ring_room(u32 n)
     return 4096u - used >= P_QUEUED + n + 64u;
 }
 
-/* the bar when it GREW to PCT, the wave when it MOVED, one show. BACK's pointer is there on every boot frame; without it
- * (never seen) the wave stays out */
+/* the bar when it GREW to PCT, the wave at its phase (MOVED), one show. BACK's pointer is there on every boot frame;
+ * without it (never seen) the wave stays out */
 static void update(u32 pct, u32 moved)
 {
     volatile u8 *fb = back();
     if (pct > mt1_msg.bar) {
-        u32 c0 = BAR_X0, c1 = BAR_X1;
-#ifdef MT1_EARLY
-        if (mt1_io_early) {                     /* polled at 15,625 B/s: only the groups whose columns filled */
-            c0 = BAR_X0 + 1u + mt1_msg.bar;
-            c1 = BAR_X0 + pct;
-        }
-#endif
-        WAVE_BAR(P_GROUP, fb, pct, c0, c1);
+        WAVE_BAR(P_GROUP, fb, pct, BAR_X0 + 1u + mt1_msg.bar, BAR_X0 + pct);
         mt1_msg.bar = pct;
         mt1_msg.bars++;
     }
@@ -257,44 +262,44 @@ static void update(u32 pct, u32 moved)
     P_SHOW();
 }
 
-/* the bar to PCT when it grew, and the wave moved on by the time gone by (DMA timer 0) when that is a frame's or more:
- * only while stock's UART ring has room: never a wait. While a guest's task draws (guestwave.c), only how far it is */
+/* the bar to PCT when it grew, only while stock's UART ring has room: never a wait. While a wave runs (stage 1's early
+ * part: wavepump.h; a guest's task: guestwave.c), only how far the bar is: the next frame draws it */
 void mt1_bar(u32 pct)
 {
-    u32 least = WAVE_MIN;
     if (pct > 100u)
         pct = 100u;
     if (mt1_msg.bar == NO_BAR)
         return;
-#ifndef MT1_KERNEL
+#ifdef MT1_KERNEL
+    if (mt1_pump_st.on) {
+        if (pct > mt1_pump_st.want)
+            mt1_pump_st.want = pct;
+        return;
+    }
+#else
     if (mt_wave_task) {
         if (pct > mt_wave_want)
             mt_wave_want = pct;
         return;
     }
 #endif
-#ifdef MT1_EARLY
-    if (mt1_io_early)
-        least = WAVE_MIN_E;
-#endif
-    if (!mt1_ring_room(BAR_BYTES + MT_WAVE_BYTES))
-        return;
-    u32 moved = WAVE_DUE(&mt_wave, DTCN0, least);
-    if (moved || pct > mt1_msg.bar)
-        update(pct, moved);
+    if (pct > mt1_msg.bar && mt1_ring_room(BAR_BYTES))
+        update(pct, 0);
 }
 
 #ifndef MT1_KERNEL
 volatile u32 mt_wave_task __attribute__((section(".data"))) = 0, mt_wave_want __attribute__((section(".data"))) = 0;
 
-/* one frame of a guest's task, 30 a second: the phase always moves on, the glass only when at most 1 KiB of stock's
- * 4 KiB ring is taken (so no sender of stock's ever finds it full by our doing) */
-void mt1_wave_frame(u32 pct)
+/* one frame of a guest's task, 30 a second -> 1 when it was sent: the phase always moves on, the glass only when the last
+ * picture is off stock's 4 KiB ring (a frame is 18 ms on the wire, the guest's first whole one 82 ms: queued behind it,
+ * the next would show at the wire's pace, not at the wave's) */
+u32 mt1_wave_frame(u32 pct)
 {
     mt_wave.phase += MT_WAVE_STEP;
-    mt_wave.t = DTCN0;
-    if (mt1_msg.bar != NO_BAR && mt1_ring_room(3000u))
-        update(pct, 1);
+    if (mt1_msg.bar == NO_BAR || !mt1_ring_room(4096u - 64u - 64u))
+        return 0;
+    update(pct, 1);
+    return 1;
 }
 #endif
 

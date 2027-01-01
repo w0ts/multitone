@@ -114,7 +114,9 @@ struct e_panel {
     uint32_t usr_in, usr_out;
 };
 extern struct e_panel e_panel_st;
-void e_panel_byte(uint32_t b);                   /* one byte to the panel (TxRDY polled, bounded) */
+void e_panel_byte(uint32_t b);                   /* one byte to the panel (TxRDY polled, bounded); the boot wave ended first */
+void mt1_pump(void);                             /* s1early.c: the boot wave's next byte, if it runs and the transmitter is free */
+void mt1_pump_stop(void);                        /* ... its frame finished, and no more */
 void e_panel_group(uint32_t col, uint32_t page, const uint8_t *b8);
 void e_panel_show(void);
 void e_panel_text(uint32_t page, const char *s);  /* one 8-row page, the text centred: only the groups under it */

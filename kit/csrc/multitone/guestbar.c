@@ -40,6 +40,7 @@
 
 #include "s1.h"
 #include "progress.h"
+#include "wave.h"
 #include "wr_gen.h"                                   /* MOD_VERSION, MOD_DATE, MOD_MMDD (dnfw.modversion) */
 
 typedef uint32_t u32;
@@ -88,6 +89,8 @@ void mt_prog_guest(u32 at_ui)
 {
     const char *const lines[] = {mt_guest_lines.name, mt_guest_lines.version};
     mt_prog_guest_draw(lines, at_ui);
+    if (!at_ui)
+        mt_wave_start();                        /* from here the wave is a task's (guestwave.c) */
 }
 
 static int guest_bar(void)                  /* a guest boot, its decision point drawn, its UI pass not yet */

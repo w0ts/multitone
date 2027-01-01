@@ -40,6 +40,7 @@
 
 #include "s1.h"
 #include "progress.h"
+#include "wavepump.h"
 #include "guest.h"
 #include "wave.h"
 #ifdef MT1_EARLY
@@ -67,8 +68,9 @@ typedef uint8_t u8;
 
 uint32_t mt_crc32(const void *p, uint32_t n);                      /* kernel.c */
 uint32_t mt_crc32_copy(const void *p, uint32_t n, void *to);       /* the CRC, each word also stored at TO */
-/* depack.S: the bounded depacker of Elektron's aPLib variant -> the output's length, or 0 */
-uint32_t mt1_depack(const uint8_t *in, uint32_t in_len, uint8_t *out, uint32_t out_max);
+void mt1_pump(void);                                               /* s1early.c: the boot wave's next byte (wavepump.h) */
+/* depack.S, in the services chunk: the bounded depacker of Elektron's aPLib variant -> the output's length, or 0 */
+#define mt1_depack  ((uint32_t (*)(const uint8_t *, uint32_t, uint8_t *, uint32_t, void (*)(void)))MT1_DEPACK)
 void mt_crc_init(void);
 extern const volatile struct mt_head mt_head;
 
@@ -214,6 +216,8 @@ static u32 __attribute__((noinline)) byte_sum(const u8 *p, u32 n)
             hi += (v >> 8) & 0x00FF00FFu;
         }
         s += (lo & 0xFFFFu) + (lo >> 16) + (hi & 0xFFFFu) + (hi >> 16);
+        if (!(nw & 0x380u))                             /* every 1,024 words */
+            mt1_pump();
     }
     p = (const u8 *)w;
     for (n &= 3u; n; n--)
@@ -294,7 +298,7 @@ static u32 stage_v1(const struct mt1_slot *h, u32 first, struct mt_mark *m)
     const u8 *stream = main_os(c, h->cont_len, &stream_len);
     if (!stream)
         return MT1_WHY_CONT;
-    u32 img_len = mt1_depack(stream, stream_len, (u8 *)MT1_IMG_AT, MT1_IMG_MAX);
+    u32 img_len = mt1_depack(stream, stream_len, (u8 *)MT1_IMG_AT, MT1_IMG_MAX, mt1_pump);
     if (img_len < MT_IMG_MIN)
         return MT1_WHY_DEPACK;
     mt1_bar(S1P(21));
@@ -535,6 +539,9 @@ void mt1_keep(void)
     for (u32 i = 0; i < sizeof mt1_state / 4u; i++)
         keep[i] = ((const volatile u32 *)&mt1_state)[i];
     keep[sizeof mt1_state / 4u] = 0x4D545331u;           /* 'MTS1': the stamps are there */
+#ifdef MT1_KERNEL                                        /* ... and how the boot wave ran (wavepump.h mt_pump_word) */
+    keep[sizeof mt1_state / 4u + 1u] = ((u32 (*)(const struct mt_pump *))MT1_PUMP_WORD)(&mt1_pump_st);
+#endif
 }
 
 void mt1_erase(void);                                    /* s1erase.c (via s1rx.c) */

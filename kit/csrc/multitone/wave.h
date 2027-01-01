@@ -15,7 +15,6 @@
 #define MT_WAVE_X0      8u
 #define MT_WAVE_X1      120u                    /* one past its last column */
 #define MT_WAVE_STEP    10u                     /* phase a frame, 30 frames a second */
-#define MT_WAVE_TICKS   440000u                 /* DMA timer 0 (132 MHz) a phase unit: 132 M / 300 */
 #define MT_WAVE_BYTES   281u                    /* a wave on the wire: 28 groups, a show */
 #define MT_WAVE_KEEP    0xF01Fu                 /* of rows 48..63 (bit n = row 48 + n): what is not the wave's */
 
@@ -34,7 +33,6 @@
 
 struct mt_wave {                                /* msg.c: the wave on the glass */
     volatile uint32_t shape, phase;
-    volatile uint32_t t;                        /* DMA timer 0 when its phase was last moved */
     volatile uint32_t drawn;                    /* waves sent */
 };
 extern struct mt_wave mt_wave;
@@ -50,8 +48,9 @@ uint32_t mt_wave_morph(uint32_t shape, uint32_t pct);
 void mt_wave_draw(mt_wave_group send, volatile uint8_t *fb, struct mt_wave *w, uint32_t pct, uint32_t whole);
 /* the bar at PCT: the groups that hold columns C0..C1, into FB (0: only sent) and through SEND */
 void mt_wave_bar(mt_wave_group send, volatile uint8_t *fb, uint32_t pct, uint32_t c0, uint32_t c1);
-/* the phase moved on to NOW (DMA timer 0) when that is LEAST units or more: 1, else 0 and nothing moved */
-uint32_t mt_wave_due(struct mt_wave *w, uint32_t now, uint32_t least);
+/* one group of each: 8 columns from COL, into FB (the bar's: 0 allowed) and B, nothing sent */
+void mt_wave_cells(volatile uint8_t *fb, const struct mt_wave *w, uint32_t morph, uint32_t col, uint32_t page, uint8_t *b);
+void mt_wave_bar_cells(volatile uint8_t *fb, uint32_t pct, uint32_t col, uint8_t *b);
 /* stage 1: the shape of a slot. NAMED: SECTOR is the slot's header sector, its MTID record (at 128) valid: the
  * identity's flags, low byte, when they name a shape; else Digiwerk by its name. Not NAMED: SECTOR is the sector of its
  * image that holds MT_WAVE_SITE, stock's start-animation entry, which points elsewhere in Digiwerk (before it had an
@@ -61,8 +60,9 @@ uint32_t mt_wave_of(const uint8_t *sector, uint32_t named);
 
 /* guestwave.c (a guest) */
 extern volatile uint32_t mt_wave_task, mt_wave_want;   /* 1: its task draws, the bar to WANT percent */
-void mt_wave_start(void);                       /* guestbar.S mt_wave_intro: after stock's skipped animation start */
+void mt_wave_start(void);                       /* guestbar.c: the guest's first frame is drawn */
+void mt_wave_intro(uint32_t skip);              /* in place of stock's (skipped) start of its animation, 0x400d3920 */
 void mt_wave_end(void);                         /* guestbar.S mt_wave_wait: the UI task is about to draw */
-void mt1_wave_frame(uint32_t pct);              /* msg.c: one frame from the task: never a wait */
+uint32_t mt1_wave_frame(uint32_t pct);          /* msg.c: one frame from the task, never a wait -> 1 when it was sent */
 
 #endif

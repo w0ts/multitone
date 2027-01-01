@@ -97,5 +97,8 @@ shape 1. Everything else, and a read that fails: shape 0.
 
 **A firmware that goes on with it** starts at the record's phase (section 2), or at 0 when the word's first byte is not
 `'W'`. It draws its own shape. It never waits for the panel: a redraw is 281 bytes, 18 ms of the panel's link.
-Wishes draws 30 frames a second from the DSP program's upload to its UI, from a task in the place of stock's skipped
-start-up animation (`csrc/multitone/guestwave.c`); stage 1, and Wishes before that point, redraw it at their own loading steps.
+**Evenly or not at all:** at least 25 frames a second, the longest time between two at most 40 ms; 30 is the aim. Where a
+stretch of the loading cannot carry that, show the bar without the wave. Stage 1 sends it a byte at a time from inside its loading
+loops (`csrc/multitone/wavepump.c`), each frame's show on a grid of 1/30 s, and shows none when it loads through stock's driver.
+Wishes draws it from its first frame to its UI, from a task in the place of stock's skipped start-up animation
+(`csrc/multitone/guestwave.c`).

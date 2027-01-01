@@ -15,6 +15,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 A, B, NONE = 0x40000, 0x48000, 0xFFFFFFFF
 BYTES = 0x8000 * 4 + 12_345 // 4 * 4                          # a small image: four of stock's chunks and a part of one
 U32 = ctypes.c_uint32
+LATER, SECOND = 0x4C415445, 132_000_000                       # wstore.h MT_RX_LATER; the clock, 132 MHz
 CB = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, U32, U32, ctypes.c_void_p)
 
 HOST = """
@@ -29,7 +30,31 @@ mt_u32 host_next, host_current;
 #define BYTES %du
 #define NEXT host_next
 #define CURRENT host_current
+mt_u32 host_clock, host_taken, host_busy, host_queue;        /* stock's job queue: HOST_QUEUE it exists; HOST_BUSY another has its mutex */
+static mt_u32 queue[32];
+static int job_try(void *m)
+{
+    if ((mt_u8 *)m != (mt_u8 *)queue + 4 || host_busy || host_taken)
+        return 0;
+    host_taken = 1;
+    return 1;
+}
+static void job_free(void *m)
+{
+    if ((mt_u8 *)m == (mt_u8 *)queue + 4)
+        host_taken = 0;
+}
+#define JOBS (host_queue ? (mt_u8 *)queue : (mt_u8 *)0)
+#define JOB_TRY job_try
+#define JOB_FREE job_free
+#define JOB_AT(q, o) (*(volatile mt_u32 *)((q) + (o)))
+#define CLOCK host_clock
 #include "wstore.c"
+void host_jobs(mt_u32 waiting)
+{
+    queue[44 / 4] = 0x100u;
+    queue[60 / 4] = 0x100u + waiting;
+}
 int host_store(int (*d)(int, mt_u32, mt_u32, void *), const mt_u8 *image)
 {
     static mt_u8 b[512] __attribute__((aligned(16)));
@@ -148,6 +173,53 @@ class Store(unittest.TestCase):
         nxt = U32.in_dll(self.so, "host_next")
         nxt.value, U32.in_dll(self.so, "host_current").value = to, old
         return self.so.host_store(d.cb, NEW) == 0, nxt.value
+
+    def word(self, name: str, value: int | None = None) -> int:
+        w = U32.in_dll(self.so, name)
+        if value is not None:
+            w.value = value & 0xFFFFFFFF
+        return w.value
+
+    def queue(self, waiting: int = 0, busy: int = 0) -> None:
+        """stock's job queue as it is after its start: WAITING jobs in it, BUSY: another task has its mutex"""
+        for name, v in (("host_queue", 1), ("host_busy", busy), ("host_taken", 0)):
+            self.word(name, v)
+        self.so.host_jobs(waiting)
+        self.addCleanup(self.word, "host_queue", 0)
+
+    def ask(self, d: Drive) -> int:
+        self.word("host_next", 1)
+        self.word("host_current", 0)
+        return self.so.host_store(d.cb, NEW)
+
+    def test_no_job_the_queue_is_held_to_the_reset(self):
+        self.queue()
+        d = self.drive(1)
+        self.assertEqual((self.ask(d), self.word("host_taken")), (0, 1))
+        self.left(d, NEW)
+
+    def test_a_refused_store_gives_the_queue_back(self):
+        self.queue()
+        d = self.drive(1, fail=2)
+        self.assertEqual((self.ask(d), self.word("host_taken")), (-1, 0))
+        self.left(d, OLD)
+
+    def test_a_job_at_work_is_waited_for_5_s_then_refused(self):
+        for k, (waiting, busy) in enumerate(((1, 0), (0, 1))):
+            with self.subTest(waiting=waiting, busy=busy):
+                self.queue(waiting, busy)
+                d, t0 = self.drive(1), 0xF0000000 + k * 20 * SECOND     # (the clock wraps on the way)
+                for half in range(10):
+                    self.word("host_clock", t0 + half * SECOND // 2)
+                    self.assertEqual(self.ask(d), LATER)
+                self.word("host_clock", t0 + 5 * SECOND)
+                self.assertEqual(self.ask(d), -1)
+                self.assertEqual((d.writes, self.word("host_taken")), ([], 0))
+                self.word("host_clock", t0 + 5 * SECOND + 1000)          # asked again: a new wait
+                self.assertEqual(self.ask(d), LATER)
+                self.queue()                                            # the job is done: written
+                self.assertEqual(self.ask(d), 0)
+                self.left(d, NEW)
 
     def drive(self, to: int, stale: bytes = GONE, **k) -> Drive:
         return Drive(OLD if to else stale, stale if to else OLD, **k)

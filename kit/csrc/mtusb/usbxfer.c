@@ -50,6 +50,7 @@
 #define TICKS     (*(volatile u32 *)0xFC07000Cu)            /* the free-running counter stock times itself with */
 #define FRAMES    (*(volatile u32 *)0x4058F8D4u)            /* audio frames, 1,500 a second */
 #define IDLE_FRAMES 15000u                                  /* 10 s: a send that took nothing for this long lost its host */
+#define OWN_FRAMES  90000u                                  /* 60 s: our task owes the next step and never got to it */
 #define END_OF_LIST 0xDEAD0001u
 
 #define BLOCK   0x10000u
@@ -378,6 +379,7 @@ static void read_one(u32 k)
     else if (xf_state == X_RUN) {
         b_len[k] = len;
         b_state[k] = B_FULL;
+        seen = FRAMES | 1u;                                 /* from here on it is the host's turn */
         asked += len;
         seq++;
         in_more();
@@ -609,6 +611,15 @@ int xf_request(void)
 
 int xf_busy(void) { return xf_state == X_RUN || writing || (xf_on && xf_dead); }
 
+/* (2027-01-01) the next step is ours: a full buffer waits to be written, or a free one to be read into. The host is not silent then, it
+ * waits for us. Our task is below the UI's, and a screen that changes more than the panel's serial line takes keeps the UI
+ * in stock's writer (0x4000220c, a loop without a wait): measured on a DN2, a task below it got no turn for 11 s. So the host's
+ * 10 s do not count then. A limit stays, or a task that never runs again would hold the library and the mode's lease for good */
+static int our_turn(void)
+{
+    return rd ? asked < total && b_state[fill] == B_FREE : b_state[take] == B_FULL;
+}
+
 /* usbtmp.c ut_poll, once a UI pass: a send that took nothing for 10 s lost its host without an unplug (a closed or reloaded
  * page, a crashed browser). It ends as STOP ends it, so its BEGIN does not hold the library, the lease's switch back or the
  * next page's START (2026-12-28) */
@@ -616,8 +627,8 @@ void xf_poll(void)
 {
     if (xf_state != X_RUN || writing || (int)(FRAMES - seen) < (int)IDLE_FRAMES)
         return;
-    u32 sr = irq_off();
-    if (xf_state == X_RUN && !writing) {
+    u32 sr = irq_off();                                     /* (asked again: a block may have come meanwhile) */
+    if (xf_state == X_RUN && !writing && (int)(FRAMES - seen) >= (int)(our_turn() ? OWN_FRAMES : IDLE_FRAMES)) {
         xf_err = E_IDLE;
         xf_state = X_ERROR;
         MT_XF_DROP();

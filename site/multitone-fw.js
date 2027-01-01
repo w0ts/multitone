@@ -708,6 +708,7 @@
       "4 | RIFT | w0ts       | RIFT      | 35..48 | END-0x7FF..END                         | 0x4670C000..0x47800000 | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2X, DN2S, DN2F, DN2L",
       "5 | OVTN | w0ts       | Overtone  | 31..34, 49 | END-0x17FF..END-0x1000                 | 0x46800000..0x46920000 | MTRO, MTSL, MTWS, DN2W",
       "6 | DRST | w0ts       | DigiRust  | -      | END-0xFFF..END-0x800                   | 0x46740000..0x46800000 | MTRO, MTSL, MTWS, DN2W",
+      "7 | DWRK | naturarum  | Digiwerk  | -      | -                                      | 0x46800000..0x47800000 | MTRO, MTSL, MTWS, DN2W, DN2X, DN2F, DN2L",
     ],
     formats: [
       "MTRO | 1 | 0x4D8000..0x4D8000", "MTWS | 1 | 0x4D8001..0x4D8082", "MTSL | 1 | 0x4DC000..0x5D7FFF", "DN2W | 1 | 0x5D8000..0x5EE7FF",

@@ -47,7 +47,7 @@ class TheFiles(unittest.TestCase):
 
     def test_the_lines(self):
         r = registry()
-        self.assertEqual([(f.number, f.id) for f in r.firmwares], [(0, "STOK"), (1, "MBK1"), (2, "DPAT"), (3, "WISH"), (4, "RIFT"), (5, "OVTN"), (6, "DRST")])
+        self.assertEqual([(f.number, f.id) for f in r.firmwares], [(0, "STOK"), (1, "MBK1"), (2, "DPAT"), (3, "WISH"), (4, "RIFT"), (5, "OVTN"), (6, "DRST"), (7, "DWRK")])
         self.assertEqual(r.firmware(0).types, ((0, 4),))
         self.assertEqual(r.firmware(2).types, ((5, 30),))
         self.assertEqual(r.firmware(3).types, ((50, 62),))

@@ -28,6 +28,7 @@
 4        | RIFT | w0ts       | RIFT      | 35..48        | END-0x7FF..END                              | 0x4670C000..0x47800000  | MTRO, MTSL, MTWS, DN2W, DN2Q, DN2J, DN2K, DN2T, DN2X, DN2S, DN2F, DN2L
 5        | OVTN | w0ts       | Overtone  | 31..34, 49    | END-0x17FF..END-0x1000                      | 0x46800000..0x46920000  | MTRO, MTSL, MTWS, DN2W
 6        | DRST | w0ts       | DigiRust  | -             | END-0xFFF..END-0x800                        | 0x46740000..0x46800000  | MTRO, MTSL, MTWS, DN2W
+7        | DWRK | naturarum  | Digiwerk  | -             | -                                          | 0x46800000..0x47800000  | MTRO, MTSL, MTWS, DN2W, DN2X, DN2F, DN2L
 #
 # Notes
 # - STOK (0): Elektron's slot store 0x000000..0x457FFF and the factory buffer below Multitone's range; its RAM is
@@ -58,3 +59,7 @@
 #   STOK's RAM; DigiRust falls back to plain stock if the block is elsewhere, and the member then stamps as stock),
 #   so only the member layer's RAM is declared here: its chunk 0x46740000..0x4674816C (image and BSS). Its own
 #   settings (DRSS) in its top range: the REMOTE CONTROL row in SETTINGS > SYSTEM > USB CONFIG.
+# - DWRK (7): naturarum's Digiwerk (github.com/naturarum/dn2-cfw and elekloader), after 0.7.2. Kept for it: its author decides with our pull requests
+#   there. No machine types of its own: it runs 0..6, and its SAMPLER and MULTI are the wide types (7 : 0) and (7 : 1). Its samples and its own
+#   tables have entries in the shared library like everybody's (spec/sample-library.md 9), so it has no +Drive range of its own. What 0.6 and 0.7
+#   write without asking stays in foreign.txt: those versions carry no descriptor.

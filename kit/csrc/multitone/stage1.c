@@ -41,6 +41,7 @@
 #include "s1.h"
 #include "progress.h"
 #include "guest.h"
+#include "wave.h"
 #ifdef MT1_EARLY
 #include "early/early.h"
 #endif
@@ -434,6 +435,7 @@ static u32 chain_early(struct mt_mark *m, const struct mt1_root *r, const char *
     if (mt_check_staged(m))
         return mt1_early_defer(MT1_ED_CHECK);
     m->spare[1] = mt1_root_pack(r);              /* the root the guest writes (fgstate.c mt1_dfr) */
+    mt1_bar(MT_PROG_S1_END);
     mt_prog_put(MT_PROG_AT + MT1_UC, name, MT_PROG_S1_END);    /* the guest goes on from here */
     mt1_state.why = MT1_WHY_CHAINED;
     mt1_state.t_reset = DTCN0;
@@ -443,7 +445,6 @@ static u32 chain_early(struct mt_mark *m, const struct mt1_root *r, const char *
         mt1_show(&none, 0);                       /* the glass blank (0 lines) */
         nobs = mt1_early_leave() ? MT_NOBS_CHECK : MT_NOBS_TAKEN;   /* a park or a read-back wrong: the reset */
     } else {
-        mt1_bar(MT_PROG_S1_END);
         (void)mt1_early_leave();
     }
     e->verdict = nobs == MT_NOBS_TAKEN ? MT1_EV_JUMP : MT1_EV_RESET;
@@ -476,6 +477,11 @@ static u32 chain(struct mt1_root *r)
     if (!fmt)
         return nothing(MT1_WHY_SLOT);
     mt1_state.fmt = fmt;
+    /* the wave's shape (wave.c mt_wave_of): by the header's MTID record (slot_label: a name only from a valid one), else
+     * by one sector of a v2 slot's image; not read: the default's */
+    u32 got = h.name[0] || (fmt == 2u && h.base == 0x0112u
+                            && !mt1_rd(MT1_SLOT_SECTOR(r->pick) + 1u + MT_WAVE_SITE / 512u, 512u, sector));
+    mt_wave.shape = ((u32 (*)(const u8 *, u32))MT1_WAVE_OF)(got ? sector : 0, h.name[0]);
     char name[MT1_MSG_COLS + 1u], l3[MT1_MSG_COLS + 1u], l4[MT1_MSG_COLS + 1u];
     mt1_name(name, h.name, r->pick);                     /* (the record's name, as before) */
     mt1_slot_lines(l3, l4, h.name, r->pick);

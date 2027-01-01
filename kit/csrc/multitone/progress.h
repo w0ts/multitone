@@ -50,7 +50,7 @@ struct mt_prog {                                       /* 64 B */
     uint32_t split;                                    /* where the guest starts (the kernel takes pct to it) */
     uint32_t late;                                     /* the guest's decision point */
     char name[MT_PROG_NAME];                           /* NUL-terminated */
-    uint32_t spare[4];
+    uint32_t spare[4];                                 /* [0] the wave (wave.h MT_WAVE_WORD), or 0 */
     uint32_t crc;                                      /* CRC-32 of the 60 bytes before it */
 };
 
@@ -96,6 +96,7 @@ void mt_prog_step(uint32_t m);                      /* the bar to M per mille of
 void mt_prog_decode(void);                          /* lzma7.c: the DSP program is decoded (no copy read) */
 void mt_prog_dsp(uint32_t done, uint32_t total);    /* the DSP program: DONE of TOTAL bytes */
 void mt_prog_uploaded(void);                        /* dn7_late, after the upload */
+int mt_guest_drew(void);                            /* 1: the decision point's frame is up, the UI's first pass not yet */
 void mt_prog_at(uint32_t k);                        /* guestbar.S: stock's boot reached point K (1..5) */
 void mt_prog_item(uint32_t saved);                  /* csrc/wishes/item.c: an item read (0) or stored (1) */
 

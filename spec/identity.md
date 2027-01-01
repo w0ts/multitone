@@ -63,7 +63,7 @@ orders them: `1.12` = `01 0C 00 00`, `0.69.6` = `00 45 06 00`.
 | offset | size | field |
 |---|---|---|
 | 0 | 2 | firmware number (`registry/firmwares.txt`; 0 = stock) |
-| 2 | 2 | flags, 0 |
+| 2 | 2 | flags: the low byte the number of the wave stage 1 draws while it boots this firmware (`spec/boot-screen.md` section 5; 0: the default), the high byte 0 |
 | 4 | 4 | version |
 | 8 | 16 | brand |
 | 24 | 16 | name |

@@ -30,9 +30,9 @@
  *
  * (2026-12-02, the User: "the progress bar in wishes stops at about 70%, and then we go to the UI after a pause": the
  * bar stopped at the upload, and on a boot that reads the copy the upload ends 12 % into the stretch: the other 88 %,
- * stock's default project, moved nothing.) Each step sends the bar's row only (msg.c mt1_bar: 14 groups and a show,
- * only when it grew and stock's UART ring has room; never a wait), only on a boot whose decision point drew the
- * guest's frame (msg.c: a valid record and the kernel's word that it booted this firmware), never from an interrupt
+ * stock's default project, moved nothing.) Each step sends the bar's row and the wave (msg.c mt1_bar: at most 42 groups
+ * and a show, only when stock's UART ring has room; never a wait; from the upload on guestwave.c's task draws them),
+ * only on a boot whose decision point drew the guest's frame (msg.c: a valid record and the kernel's word that it booted this firmware), never from an interrupt
  * (every caller is the boot task) and never after the first UI pass (msg.c sets the guest's bit 2 there: every step
  * then returns at its first test, as on every boot that is not a guest's and on every later project load). mt_bar_t
  * keeps the DMA timer 0 count (132 MHz, mtprobe.h's clock, as its t_late and t_ui) at four steps, for a PEEK on the
@@ -93,6 +93,11 @@ void mt_prog_guest(u32 at_ui)
 static int guest_bar(void)                  /* a guest boot, its decision point drawn, its UI pass not yet */
 {
     return (mt1_msg.guest & 3u) == 1u;
+}
+
+int mt_guest_drew(void)                     /* guestwave.c: the same test */
+{
+    return guest_bar();
 }
 
 /* the bar to M per mille of the guest's stretch (B .. 100), at most 99 %; only after the decision point's frame and

@@ -16,14 +16,14 @@
  * are reached through the UI's font registry (0x44508ee0), which the decision point does not use.
  *
  * The progress bar (progress.h, the User 2026-11-25): a chain's frame carries a bar; mt1_bar sends its page alone (14
- * groups) when it grows, and only when stock's ring has room for it (no wait). The same file is linked into Wishes'
- * page chunk (dnfw.waverider.cpage): mt_prog_guest draws there at the guest's decision point and first UI pass, the
+ * groups) when it grows, and the wave (wave.h, 28 groups) as time goes by, only when stock's ring has room (no wait).
+ * The same file is linked into Wishes' page chunk (dnfw.waverider.cpage): mt_prog_guest draws there at the guest's decision point and first UI pass, the
  * same way (Wishes is stock 1.12 underneath: the same panel calls).
  *
  * The boot screen (the User, 2026-11-28: "always the progress bar at the top. no stop - two lines: 1- name + 2 version
  * + date", in capitals; the same day, the final word: "MULTITONE" and "0.0.1 YYYY-MM-DD" above the bar, "BOOTING
  * SLOT 1" and "WISHES" below it, all centred; the guest's name and "<version> <YYYY-MM-DD>" above the bar the same
- * way): the rows below (ROW_UP, BAR_Y, ROW_DOWN). Each line is centred on its own: on 128 x 64 a line holds 21 characters, names and versions are short (6..16), and
+ * way): the rows below (boot_row, BAR_PAGE). Each line is centred on its own: on 128 x 64 a line holds 21 characters, names and versions are short (6..16), and
  * centred lines sit over the centred bar as one block, where left-aligned ones would leave the bar's right half bare.
  * Stage 1 (stage1.c show_s1) draws its three lines; the guest (guestbar.c) its own two, compiled in, with the bar at
  * the same rows from where stage 1 left it (the bootstrap's own boot screen comes between them on the reset route). */
@@ -31,6 +31,7 @@
 #include "s1.h"
 #include "progress.h"
 #include "guest.h"
+#include "wave.h"
 
 typedef uint32_t u32;
 typedef uint8_t u8;
@@ -92,30 +93,30 @@ u8 mt1_font[64][5] __attribute__((section(".data"), aligned(4))) = {
 };
 
 struct mt1_msg mt1_msg __attribute__((section(".data"), aligned(4))) = {0};
+struct mt_wave mt_wave __attribute__((section(".data"), aligned(4))) = {0};
 
-/* the boot frame (progress.h; the User, 2026-11-28): two lines above the bar, the bar, two lines under it, every
- * line centred:
- *   rows  7..13  line 1 ("MULTITONE"; the guest: its name)
- *   rows 17..23  line 2 ("0.0.1 YYYY-MM-DD"; the guest: "<version> <YYYY-MM-DD>")
- *   rows 28..35  the bar: a 1-pixel frame on rows 28 and 35 from x BAR_X0 to BAR_X1, 100 columns inside (one a
- *                percent), filled on rows 30..33
- *   rows 40..46  line 3 ("BOOTING SLOT 1"; the guest: none)
- *   rows 50..56  line 4 (the slot's name, "WISHES"; the guest: none)
- * Lines 10 rows apart (the 5x7 font and 3 blank rows), the bar 4 rows from the lines on each side: the block (50 rows)
- * centred on the 64, 7 blank rows over it and under it. The bar spans pages 4 and 3 (rows 24..39, nothing else
- * drawn there), so a bar update is those two pages. Both halves draw the bar and their lines at the same rows: the
- * hand-over moves nothing but the text. */
-#define BAR_Y       28u
-#define BAR_PAGE0   (7u - BAR_Y / 8u)                                /* the page holding the bar's top row (4) */
-#define BAR_PAGE1   (7u - (BAR_Y + 7u) / 8u)                         /* ... and its bottom row (3) */
-#define BAR_END     0xFFu                                            /* bit n = row BAR_Y + n: rows 28..35 */
-#define BAR_EMPTY   0x81u                                            /* rows 28, 35 */
-#define BAR_FULL    0xBDu                                            /* rows 28, 30..33, 35 */
-#define ROW_UP      7u                                               /* line 1's top row; line 2 ROW_UP + LINE_H */
-#define ROW_DOWN    40u                                              /* line 3's top row; line 4 ROW_DOWN + LINE_H */
-#define BAR_X0      13u
-#define BAR_X1      114u
-#define BAR_BYTES   (2u * 14u * 10u + 1u)                            /* a bar update on the wire: 28 groups, a show */
+#ifdef MT1_KERNEL                       /* stage 1: wave.c is in its services chunk, linked first (gen_multitone_code.py) */
+#define WAVE_DRAW   ((void (*)(mt_wave_group, volatile u8 *, struct mt_wave *, u32, u32))MT1_WAVE_DRAW)
+#define WAVE_BAR    ((void (*)(mt_wave_group, volatile u8 *, u32, u32, u32))MT1_WAVE_BAR)
+#define WAVE_DUE    ((u32 (*)(struct mt_wave *, u32, u32))MT1_WAVE_DUE)
+#else
+#define WAVE_DRAW   mt_wave_draw
+#define WAVE_BAR    mt_wave_bar
+#define WAVE_DUE    mt_wave_due
+#endif
+
+/* the boot frame (progress.h; the User, 2026-11-28; its rows 2027-01-01, for the wave): two lines above the bar, the
+ * bar, two lines under it, every line centred, the wave under them:
+ *   rows  2..8   line 1 ("MULTITONE"; the guest: its name)
+ *   rows 12..18  line 2 ("1.3.1 YYYY-MM-DD"; the guest: "<version> <YYYY-MM-DD>")
+ *   rows 24..31  the bar: a 1-pixel frame on rows 24 and 31 from x BAR_X0 to BAR_X1, 100 columns inside (one a
+ *                percent), filled on rows 26..29: page 4 alone, nothing else on it
+ *   rows 35..41  line 3 ("BOOTING SLOT 1"; the guest: none)
+ *   rows 44..50  line 4 (the slot's name, "WISHES"; the guest: none)
+ *   rows 53..59  the wave (wave.h)
+ * Both halves draw at the same rows: the hand-over moves nothing but the text. The bar and the wave: wave.c. */
+#define WAVE_MIN    MT_WAVE_STEP                                     /* phase units between two waves: 33 ms */
+#define WAVE_MIN_E  45u                                              /* ... 150 ms while the bytes are polled out */
 #define P_CITER     (*(volatile const uint16_t *)0xFC045474u)          /* the ring's eDMA channel: its counts */
 #define P_BITER     (*(volatile const uint16_t *)0xFC04547Cu)
 #define P_HEAD      (*(volatile const u32 *)0x4058E5D0u)              /* the ring's write and send indices */
@@ -148,15 +149,6 @@ static u32 column(const char *const *lines, u32 l, u32 x)
     return mt1_font[ch - 0x20u][c];
 }
 
-static u32 bar_byte(u32 x, u32 pct)
-{
-    if (x < BAR_X0 || x > BAR_X1)
-        return 0;
-    if (x == BAR_X0 || x == BAR_X1)
-        return BAR_END;
-    return x - BAR_X0 - 1u < pct ? BAR_FULL : BAR_EMPTY;
-}
-
 static volatile u8 *back(void)
 {
 #ifdef MT1_EARLY
@@ -166,7 +158,13 @@ static volatile u8 *back(void)
     return b >= 0x40000000u && b <= 0x48000000u - 1024u ? (volatile u8 *)b : 0;
 }
 
-/* one group (8 columns of PAGE from COL): composed, written into BACK, sent */
+/* the top row of line L of a boot frame */
+static u32 boot_row(u32 l)
+{
+    return l < 2u ? 2u + 10u * l : 35u + 9u * (l - 2u);
+}
+
+/* one group (8 columns of PAGE from COL): composed, written into BACK, sent (the bar's and the wave's pages: by wave.c) */
 static void group(const char *const *lines, u32 n, u32 top, u32 pct, u32 page, u32 col, volatile u8 *fb)
 {
     /* TOP: the first line's top row, the next ones LINE_H apart (no bar), or the boot frame's rows (a bar) */
@@ -175,21 +173,18 @@ static void group(const char *const *lines, u32 n, u32 top, u32 pct, u32 page, u
     for (u32 k = 0; k < 8u; k++) {
         u32 v = 0;
         for (u32 l = 0; l < n; l++) {
-            u32 y = pct == NO_BAR ? top + l * LINE_H : l < 2u ? ROW_UP + l * LINE_H : ROW_DOWN + (l - 2u) * LINE_H;
+            u32 y = pct == NO_BAR ? top + l * LINE_H : boot_row(l);
             if (y + 7u <= band || y >= band + 8u)
                 continue;
             u32 g = column(lines, l, col + k);
             v |= y >= band ? g << (y - band) : g >> (band - y);
         }
-        if (pct != NO_BAR && (page == BAR_PAGE0 || page == BAR_PAGE1)) {
-            u32 g = bar_byte(col + k, pct);             /* bit n = row BAR_Y + n */
-            v |= BAR_Y >= band ? g << (BAR_Y - band) : g >> (band - BAR_Y);
-        }
         b[k] = (u8)v;
         if (fb)
             fb[page + 8u * (col + k)] = (u8)v;
     }
-    P_GROUP(col, page, b);
+    if (pct == NO_BAR || (page >= 2u && page != BAR_PAGE) || (!fb && page < 2u))
+        P_GROUP(col, page, b);
 }
 
 /* a whole frame: up to MT1_MSG_LINES lines, each centred; with no bar the block is centred on the screen, with one
@@ -204,6 +199,11 @@ static void frame(const char *const *lines, u32 n, u32 pct)
     for (u32 page = 0; page < 8u; page++)
         for (u32 col = 0; col < W; col += 8u)
             group(lines, n, top, pct, page, col, fb);
+    if (pct != NO_BAR) {
+        mt_wave.t = t0;
+        WAVE_BAR(P_GROUP, fb, pct, 0, W - 1u);
+        WAVE_DRAW(P_GROUP, fb, &mt_wave, pct, 1);
+    }
     P_SHOW();
     mt1_msg.shown++;
     mt1_msg.bar = pct;
@@ -235,28 +235,68 @@ int mt1_ring_room(u32 n)
     return 4096u - used >= P_QUEUED + n + 64u;
 }
 
-/* the bar alone, to PCT (only when it grew, and only while stock's UART ring has room: never a wait) */
+/* the bar when it GREW to PCT, the wave when it MOVED, one show. BACK's pointer is there on every boot frame; without it
+ * (never seen) the wave stays out */
+static void update(u32 pct, u32 moved)
+{
+    volatile u8 *fb = back();
+    if (pct > mt1_msg.bar) {
+        u32 c0 = BAR_X0, c1 = BAR_X1;
+#ifdef MT1_EARLY
+        if (mt1_io_early) {                     /* polled at 15,625 B/s: only the groups whose columns filled */
+            c0 = BAR_X0 + 1u + mt1_msg.bar;
+            c1 = BAR_X0 + pct;
+        }
+#endif
+        WAVE_BAR(P_GROUP, fb, pct, c0, c1);
+        mt1_msg.bar = pct;
+        mt1_msg.bars++;
+    }
+    if (moved)
+        WAVE_DRAW(P_GROUP, fb, &mt_wave, mt1_msg.bar, 0);
+    P_SHOW();
+}
+
+/* the bar to PCT when it grew, and the wave moved on by the time gone by (DMA timer 0) when that is a frame's or more:
+ * only while stock's UART ring has room: never a wait. While a guest's task draws (guestwave.c), only how far it is */
 void mt1_bar(u32 pct)
 {
+    u32 least = WAVE_MIN;
     if (pct > 100u)
         pct = 100u;
-    if (mt1_msg.bar == NO_BAR || pct <= mt1_msg.bar || !mt1_ring_room(BAR_BYTES))
+    if (mt1_msg.bar == NO_BAR)
         return;
-    volatile u8 *fb = back();
-    u32 c0 = BAR_X0 & ~7u, c1 = BAR_X1;
-#ifdef MT1_EARLY
-    if (mt1_io_early) {                         /* polled at 15,625 B/s: only the groups whose columns filled */
-        c0 = (BAR_X0 + 1u + mt1_msg.bar) & ~7u;
-        c1 = BAR_X0 + pct;
+#ifndef MT1_KERNEL
+    if (mt_wave_task) {
+        if (pct > mt_wave_want)
+            mt_wave_want = pct;
+        return;
     }
 #endif
-    for (u32 page = BAR_PAGE1; page <= BAR_PAGE0; page++)
-        for (u32 col = c0; col <= c1; col += 8u)
-            group(0, 0, 0, pct, page, col, fb);
-    P_SHOW();
-    mt1_msg.bar = pct;
-    mt1_msg.bars++;
+#ifdef MT1_EARLY
+    if (mt1_io_early)
+        least = WAVE_MIN_E;
+#endif
+    if (!mt1_ring_room(BAR_BYTES + MT_WAVE_BYTES))
+        return;
+    u32 moved = WAVE_DUE(&mt_wave, DTCN0, least);
+    if (moved || pct > mt1_msg.bar)
+        update(pct, moved);
 }
+
+#ifndef MT1_KERNEL
+volatile u32 mt_wave_task __attribute__((section(".data"))) = 0, mt_wave_want __attribute__((section(".data"))) = 0;
+
+/* one frame of a guest's task, 30 a second: the phase always moves on, the glass only when at most 1 KiB of stock's
+ * 4 KiB ring is taken (so no sender of stock's ever finds it full by our doing) */
+void mt1_wave_frame(u32 pct)
+{
+    mt_wave.phase += MT_WAVE_STEP;
+    mt_wave.t = DTCN0;
+    if (mt1_msg.bar != NO_BAR && mt1_ring_room(3000u))
+        update(pct, 1);
+}
+#endif
 
 /* --- before our soft reset (guest.h; docs/research/coldfire/guest-hang-2026-11-27.md, cause A) --- */
 
@@ -413,6 +453,7 @@ void mt_prog_put(uintptr_t at, const char *name, uint32_t pct)
     r.late = MT_PROG_LATE;
     for (u32 i = 0; i < MT_PROG_NAME - 1u && name[i]; i++)
         r.name[i] = name[i];
+    r.spare[0] = MT_WAVE_WORD(mt_wave.shape, mt_wave.phase);          /* the guest's wave goes on from here */
     r.crc = mt_prog_crc(&r, sizeof r - 4u);
     volatile u32 *d = (volatile u32 *)at;
     for (u32 i = 0; i < sizeof r / 4u; i++)
@@ -470,6 +511,8 @@ void mt_prog_guest_draw(const char *const *lines, uint32_t at_ui)
     if (!mt_guest_booted(MT_PROG_UC) || mt_prog_get(MT_PROG_AT + MT_PROG_UC, &r))
         return;
     u32 pct = at_ui ? 100u : r.pct > r.late ? r.pct : r.late;
+    if (!at_ui && r.spare[0] >> 24 == MT_WAVE_TAG)       /* only its phase: the shape is the guest's own */
+        mt_wave.phase = r.spare[0] & 0xFFu;
     mt1_show_bar(lines, 2, pct);
     if (at_ui)
         mt_prog_wipe(MT_PROG_AT + MT_PROG_UC);

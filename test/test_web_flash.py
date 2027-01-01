@@ -98,11 +98,12 @@ def test_the_site_carries_the_flasher(tmp_path):
 
 def test_no_blame_on_overbridge():
     """the User, 2026-11-25: "midi works in overbridge": no component tells the user to close it, ports named
-    "Digitone OB" are the Digitone's"""
+    "Digitone OB" are the Digitone's. The one exception is fast transfer's USB audio (the User, 2026-12-25: "a notice on the page that says
+    we need to stop overbridge and usb audio"): the DN2 has to leave its USB audio for it, fastlink.js FREE_AUDIO"""
     for f in [*SITE.glob("*.js"), *SITE.glob("*.html"), *(SITE / "manager").glob("*.js"), SITE / "parts" / "samples.html"]:
         text = f.read_text(encoding="utf-8")
         for line in text.splitlines():
-            if "Overbridge" in line:
+            if "Overbridge" in line and not (f.name == "fastlink.js" and line.startswith("export const FREE_AUDIO = ")):
                 assert "Digitone OB" in line, f"{f.name}: {line.strip()[:120]}"
     mod = (SITE / "multitone-midi.js").read_text()
     assert "/Digitone (II|OB)\\b/i" in mod

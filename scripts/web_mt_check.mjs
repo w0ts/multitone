@@ -924,6 +924,50 @@ async function checksProto4() {
     x = await run(1e9, { abort: true });
     check("Abort while waiting for the restart: not ok", !x.r.ok && x.asked === 1, JSON.stringify(x));
   }
+  {   // Digiwerk (number 7): RESTART, an install, FORGET and ERASE answered with status 1 and no data until the user's YES, which its
+      // remote control asks for (7D 01, ARM 41). MODE: keys, off (USB REMOTE not on KEYS), menu (not the main screen), no, mute
+    const PERM = new Set([2, 6, 8, 10, 12]), GUARD = { INFO_TIMEOUT_MS: 30, WRITE_TIMEOUT_MS: 30, YES_POLL_MS: 4, YES_WAIT_MS: 60, RESTART_AGAIN_MS: 40, RESTART_POLL_MS: 4 };
+    const digiwerk = (mode, number = 7) => {
+      const t = { sent: [], said: [], armed: false, up: true, polls: 0 };
+      t.m = M.createManager({ ...GUARD, log: () => {}, allow: (x) => t.said.push(x), send: (b) => {
+        if (!t.up) return;
+        const q = M.unpack7(b.subarray(6, b.length - 1)), ch = b[5], cmd = q[2], rep = (st, data = []) => setImmediate(() => t.m.receive(
+          Uint8Array.from([0xF0, 0, 0x20, 0x3C, 0x7D, ch, ...M.pack7([q[0], q[1], cmd | 0x80, st, ...data]), 0xF7])));
+        t.sent.push(ch === 1 ? `arm${q[3]}` : cmd);
+        if (ch === 1) {
+          if (mode === "mute") return;
+          if (q[3] === 0) return rep(mode === "off" ? 7 : 0, mode === "off" ? [0, 0, 0, 0, 0, 120] : [1, 2, 3, 4, 0, 0, 0, 0, 0, 120]);
+          if (q[3] === 1) { t.word = [...q.subarray(4, 12)]; return rep(mode === "menu" ? 5 : 0, [0, 0, 0, 0, 0, 120]); }
+          if (mode === "keys" && ++t.polls === 3) t.armed = true;
+          return rep(0, [t.armed ? 1 : 0, 0, 0, 0, 0, 120]);
+        }
+        if (cmd === 1) return rep(0, [7, 0, 0, 0, 4, 0, 0, 1, 63, 0, 0, 0, 0xF, number, 0x1D00000, 0].flatMap(be));
+        if (PERM.has(cmd) && !t.armed) return rep(1);
+        rep(0);
+        if (cmd === 10) t.up = false;
+      } });
+      return t;
+    };
+    let t = digiwerk("keys"), r = await t.m.restart();
+    check("YES: RESTART refused, asked for on the Digitone II, sent again after the YES", r.ok && t.sent.filter((x) => x === 10).length === 2
+      && t.sent.indexOf("arm1") > t.sent.indexOf("arm0") && /Press YES/.test(t.said[0]) && t.said[1] === "", JSON.stringify([r, t.sent, t.said]));
+    check("YES: the confirm carries ARM! and the number just given", JSON.stringify(t.word) === JSON.stringify([0x41, 0x52, 0x4D, 0x21, 1, 2, 3, 4]), `${t.word}`);
+    for (const [mode, need, text] of [["off", "setting", /USB REMOTE to KEYS/], ["menu", "home", /main screen/], ["no", "no", /press YES/], ["mute", "silent", /wants a YES/]]) {
+      t = digiwerk(mode); r = await t.m.restart();
+      check(`YES: RESTART without it (${mode}): says what to press, not sent again`, !r.ok && r.status === 1 && r.need === need && text.test(r.why)
+        && t.sent.filter((x) => x === 10).length === 1, JSON.stringify([r, t.sent]));
+    }
+    t = digiwerk("keys"); await t.m.forget(4);
+    check("YES: FORGET goes through after it", t.sent.filter((x) => x === 6).length === 2, `${t.sent}`);
+    t = digiwerk("off");
+    const e = await t.m.forget(4).catch((x) => x), i = await t.m.install(good, 4, "good").catch((x) => x);
+    check("YES: FORGET and an install without it are no device error, the slot untouched", e.code === "permission" && e.untouched && i.code === "permission" && i.untouched
+      && !t.sent.includes(3), `${e.code} ${i.code}: ${i.message} ${t.sent}`);
+    const c = await t.m.erase(M.ERASE_OP.CANCEL, 0, { confirm: "STOP" }).catch((x) => x);
+    check("YES: a refused ERASE says the same", c.code === "permission", `${c.code} ${c.message}`);
+    t = digiwerk("keys", 3); r = await t.m.restart();
+    check("another firmware's refused RESTART: nobody is asked", !r.ok && !r.need && /REMOTE CONTROL is OFF/.test(r.why) && !t.sent.some((x) => `${x}`.startsWith("arm")), JSON.stringify([r, t.sent]));
+  }
   {   // MT111: a firmware built on 1.11 (1.11's bytes at every site and anchor): base 0x0111, the same checks pass, it installs
     const g11 = goodFw({ base: 0x0111 }), dd = model({ proto: 4 }), mm = manager(dd);
     const k = M.installChecks(g11.v2), r11 = await mm.install(g11, 4, "good 1.11"), s11 = await mm.slot(4);

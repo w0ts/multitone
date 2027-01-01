@@ -110,7 +110,7 @@ export function start(opts = {}) {
       say(`${label}: done.`, "ok");
       return r;
     } catch (e) {
-      say(`${label}: ${errorText(e)}`, "bad");
+      say(`${label}: ${errorText(e)}`, e && e.code === "permission" ? "warn" : "bad");   // (permission: the user presses something first)
       return undefined;
     } finally {
       release();
@@ -138,8 +138,8 @@ export function start(opts = {}) {
     const Fw = opts.fw || window.MultitoneFw;
     if (!Fw || !mtPorts) return null;
     if (mtSession) return mtSession;
-    const m = Fw.createManager({ send: (b) => mtPorts.output.send(b) });
-    mtPorts.input.addEventListener("midimessage", (e) => { const b = e.data; if (mtSession === m && b && b.length > 6 && b[4] === 0x7D && b[5] === 0x03) m.receive(b); });
+    const m = Fw.createManager({ send: (b) => mtPorts.output.send(b), allow: (t) => { if (t) say(t, "warn"); else if (running) say(`${running}…`); } });
+    mtPorts.input.addEventListener("midimessage", (e) => { const b = e.data; if (mtSession === m && b && b.length > 6 && b[4] === 0x7D && (b[5] === 0x03 || b[5] === 0x01)) m.receive(b); });
     return (mtSession = m);
   }
   // the Lamps part (a plain script, site/parts/lamps.html) asks the selected slot through it: which Wishes boots next

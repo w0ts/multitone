@@ -42,7 +42,20 @@
   const CMD = { INFO: 1, BEGIN: 2, WRITE: 3, END: 4, PICK: 5, FORGET: 6, SLOT: 7, BEGIN2: 8, ROUTE: 9, RESTART: 10, LOCK: 11, ERASE: 12, ERASE_STATUS: 13, NOTE: 14, SIDECAR: 16 };
   const STATUS = { 0: "ok", 1: "refused", 2: "unknown command", 3: "a +Drive error", 4: "no +Drive, ERASE MOD DATA running, or stage 1 held",
     5: "ROUTE: the jump needs a stage 1 that decides early; nothing written" };
+  // Digiwerk (registry number 7) takes RESTART, an install, FORGET and ERASE over USB only after a YES on the Digitone II. Without it they
+  // are answered with status 1 and no data. Its remote control asks for the YES, on the channel 7D 01 (elekloader examples/remote-dn2)
+  const REMOTE = { CHANNEL: 1, ARM: 41, ASK: 0, CONFIRM: 1, STATUS: 3, WORD: [0x41, 0x52, 0x4D, 0x21], REFUSED: 4, BUSY: 5, OFF: 7 };
+  const ALLOW_TEXT = {
+    press: "Press YES on the Digitone II. It asks: REMOTE CONTROL?",
+    setting: "This firmware does not allow it yet. On the Digitone II set SETTINGS > PERSONALIZE > USB REMOTE to KEYS, go back to the main screen and try again here",
+    home: "The Digitone II asks for your YES only on its main screen. Close what is open there and try again here",
+    no: "It was not allowed on the Digitone II: NO, or no answer within 20 seconds. Wait 30 seconds, try again and press YES",
+    silent: "This firmware wants a YES on the Digitone II first, and it did not answer when this page asked for it",
+  };
   const C = {
+    NEEDS_YES: 7,              // the registry number whose reasonless refusal means: ask for the YES
+    YES_WAIT_MS: 22000,        // the question stands for 20 s
+    YES_POLL_MS: 500,
     PAUSE: 0x8000,             // seq bit 15: pause the engine for this transfer (protocol-7d03.md section 1)
     SEQ_MASK: 0x7FFF,          // the seq counter's bits
     PROTO: 7,                  // guestrx.c PROTO: 2 takes BEGIN2 (format v2; protocol 1 gets v1), 3 takes ROUTE, 4 the install
@@ -150,13 +163,14 @@
   const get32 = (b, i) => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
   const hex8 = (v) => (v >>> 0).toString(16).padStart(8, "0");
 
-  function message(seq, cmd, args) {
-    return Uint8Array.from([...HEADER, ...pack7([(seq >> 8) & 0xFF, seq & 0xFF, cmd, ...args]), 0xF7]);
+  function message(seq, cmd, args, channel = HEADER[5]) {
+    return Uint8Array.from([...HEADER.slice(0, 5), channel, ...pack7([(seq >> 8) & 0xFF, seq & 0xFF, cmd, ...args]), 0xF7]);
   }
   /** -> {seq, cmd, status, data} for one of our replies, else null */
-  function parse(bytes) {
+  function parse(bytes, channel = HEADER[5]) {
     if (!bytes || bytes.length < 8 || bytes[bytes.length - 1] !== 0xF7) return null;
-    for (let k = 0; k < 6; k++) if (bytes[k] !== HEADER[k]) return null;
+    for (let k = 0; k < 5; k++) if (bytes[k] !== HEADER[k]) return null;
+    if (bytes[5] !== channel) return null;
     const b = unpack7(bytes.subarray(6, bytes.length - 1));
     if (b.length < 4 || !(b[2] & 0x80)) return null;
     return { seq: (b[0] << 8) | b[1], cmd: b[2] & 0x7F, status: b[3], data: b.subarray(4) };
@@ -1095,7 +1109,8 @@
   }
 
   /** The session. opts: send(bytes), log(text), progress(done, total), setTimeout/clearTimeout and C's values.
-   *  Feed every incoming 7D 03 message to receive(). One request at a time. */
+   *  allow(text): the user has to press YES on the Digitone II (text says so); allow("") when that is over.
+   *  Feed every incoming 7D 03 and 7D 01 message to receive(). One request at a time. */
   function createManager(opts) {
     const o = Object.assign({}, C, opts);
     const setT = o.setTimeout || timers().setTimeout;
@@ -1117,32 +1132,66 @@
       const p = pending; if (!p) return;
       pending = null; clearT(p.timer); ok ? p.resolve(v) : p.reject(v);
     }
-    function once(cmd, args, ms) {
+    function once(cmd, args, ms, channel = HEADER[5]) {
       if (pending) return Promise.reject(new MtError("busy", "a request is already waiting"));
       seq = (seq + 1) & C.SEQ_MASK;
-      const s = seq | (pausing ? C.PAUSE : 0);
+      const s = seq | (pausing && channel === HEADER[5] ? C.PAUSE : 0);
       return new Promise((resolve, reject) => {
-        pending = { seq: s, cmd, resolve, reject,
+        pending = { seq: s, cmd, channel, resolve, reject,
           timer: setT(() => settle(false, new MtError("timeout", `no answer to command ${cmd} in ${ms} ms`)), ms) };
-        try { o.send(message(s, cmd, args)); } catch (e) { settle(false, new MtError("send", "the MIDI port refused the message")); }
+        try { o.send(message(s, cmd, args, channel)); } catch (e) { settle(false, new MtError("send", "the MIDI port refused the message")); }
       });
     }
-    async function request(cmd, args, ms, tries = o.TRIES) {
+    async function request(cmd, args, ms, tries = o.TRIES, channel = HEADER[5]) {
       for (let k = 1; ; k++) {
         if (aborted) throw new MtError("aborted", "stopped");
-        try { return await once(cmd, args, ms); } catch (e) {
+        try { return await once(cmd, args, ms, channel); } catch (e) {
           if (e.code !== "timeout" || k >= tries) throw e;
           log(`${e.message}: sent again (${k + 1}/${tries})`);
         }
       }
     }
     function receive(bytes) {
-      const r = parse(bytes);
-      if (r && pending && r.seq === pending.seq && r.cmd === pending.cmd) settle(true, r);
+      const r = pending && parse(bytes, pending.channel);
+      if (r && r.seq === pending.seq && r.cmd === pending.cmd) settle(true, r);
     }
     function device(r, what) {
       if (r.status !== 0) throw new MtError("device", `${what}: ${statusText(r.status)}`);
       return r;
+    }
+    /** as request(); a firmware that wants a YES on the Digitone II first (C.NEEDS_YES) is asked to put the question, and the request is sent
+     *  again after the YES. MtError "permission" without it: nothing was done, and the text says what to press */
+    async function allowed(cmd, args, ms, tries = o.TRIES) {
+      const r = await request(cmd, args, ms, tries);
+      if (r.status !== 1 || r.data.length) return r;             // (a refusal with data has its own reason)
+      if ((await readInfo(o.TRIES)).fwNumber !== o.NEEDS_YES) return r;
+      await askYes();
+      return request(cmd, args, ms, tries);
+    }
+    async function askYes() {
+      const no = (k) => Object.assign(new MtError("permission", ALLOW_TEXT[k]), { untouched: true, need: k });
+      const arm = (args) => request(REMOTE.ARM, args, o.INFO_TIMEOUT_MS, o.TRIES, REMOTE.CHANNEL);
+      const why = (st) => no({ [REMOTE.OFF]: "setting", [REMOTE.BUSY]: "home", [REMOTE.REFUSED]: "no" }[st] || "silent");
+      let up = false;
+      try {
+        const q = await arm([REMOTE.ASK]);
+        if (q.status !== 0 || q.data.length < 4) throw why(q.status);
+        const c = await arm([REMOTE.CONFIRM, ...REMOTE.WORD, ...q.data.subarray(0, 4), 0]);
+        if (c.status !== 0) throw why(c.status);
+        up = true;
+        log(ALLOW_TEXT.press);
+        if (o.allow) o.allow(ALLOW_TEXT.press);
+        for (const end = Date.now() + o.YES_WAIT_MS; ;) {
+          const s = await arm([REMOTE.STATUS]);
+          if (s.status === 0 && s.data[0] === 1) return;
+          if (Date.now() >= end) throw no("no");
+          await new Promise((f) => setT(f, o.YES_POLL_MS));
+        }
+      } catch (e) {
+        throw e.code === "timeout" ? no("silent") : e;
+      } finally {
+        if (up && o.allow) o.allow("");
+      }
     }
     /** -> parseInfo(); MtError "nochannel" when the firmware has no 7D 03 receiver */
     function info(tries = 1) { aborted = false; return readInfo(tries); }
@@ -1266,8 +1315,8 @@
         descOff = id.off;
       }
       const notes = !!v2 && i.proto >= o.NOTE_MIN && i.caps !== null && !!(i.caps & o.CAP_NOTE);
-      const b = v2 ? await request(CMD.BEGIN2, begin2Args(n, v2, "", descOff, notes ? note : null), o.WRITE_TIMEOUT_MS)
-        : await request(CMD.BEGIN, [...be32(n), ...be32(c.length), ...be32(crc), ...be32(o.BASE), ...nameBytes("")], o.WRITE_TIMEOUT_MS);
+      const b = v2 ? await allowed(CMD.BEGIN2, begin2Args(n, v2, "", descOff, notes ? note : null), o.WRITE_TIMEOUT_MS)
+        : await allowed(CMD.BEGIN, [...be32(n), ...be32(c.length), ...be32(crc), ...be32(o.BASE), ...nameBytes("")], o.WRITE_TIMEOUT_MS);
       const bWhy = checks && b.data.length >= 4 ? get32(b.data, 0) : 0;
       if (b.status === 1 && bWhy) throw untouched(refusedBy(v2 ? "BEGIN2" : "BEGIN", bWhy, "; nothing written."));
       device(b, v2 ? "BEGIN2" : "BEGIN");
@@ -1351,7 +1400,7 @@
     async function forget(n) {
       checkSlot(n, false);
       aborted = false;
-      device(await request(CMD.FORGET, be32(n), o.WRITE_TIMEOUT_MS), `FORGET ${n}`);
+      device(await allowed(CMD.FORGET, be32(n), o.WRITE_TIMEOUT_MS), `FORGET ${n}`);
       return readInfo(o.TRIES);
     }
     /** ROUTE (protocol 3): false sets the reset route. NOBS true (the route without the reset) is REFUSED here, before
@@ -1372,7 +1421,8 @@
      *  For about 30 s after its start the OS still works through jobs of its own (it saves the working project, reads the +Drive), and
      *  such a receiver drops a RESTART it answered with 0 (measured on a DN2, 2026-12-31: 0 of 133 at 10 to 27 s, 67 of 67 from 36 s).
      *  So: it is asked again while the DN2 still answers, RESTART_WAIT_MS at most; STILL() at the first time. Never throws: -> {ok, status, why}; not ok (no answer, refused: REMOTE CONTROL OFF or an install open,
-     *  a firmware without RESTART, no +Drive or an erase under way): the user switches the DN2 off and on */
+     *  a firmware without RESTART, no +Drive or an erase under way): the user switches the DN2 off and on.
+     *  A firmware that wants a YES first is asked (allowed()); .need says what was missing: "setting", "home", "no", "silent" */
     async function restart(still = () => {}) {
       aborted = false;
       for (const end = Date.now() + o.RESTART_WAIT_MS, first = { yes: true }; ; first.yes = false) {
@@ -1398,7 +1448,8 @@
     }
     async function restartOnce() {
       let r;
-      try { r = await request(CMD.RESTART, [], o.INFO_TIMEOUT_MS, 1); } catch (e) {
+      try { r = await allowed(CMD.RESTART, [], o.INFO_TIMEOUT_MS, 1); } catch (e) {
+        if (e.code === "permission") return { ok: false, status: 1, why: e.message, need: e.need };
         return { ok: false, status: null, why: e.code === "timeout" ? "no answer to RESTART" : String(e.message || e) };
       }
       const why = { 1: "refused: REMOTE CONTROL is OFF (USB CONFIG) or an install is open", 2: "this firmware has no RESTART",
@@ -1491,7 +1542,7 @@
       }
       const id = plan ? plan.id : 0;
       let r;
-      try { r = await request(CMD.ERASE, eraseArgs(op, target, id), o.WRITE_TIMEOUT_MS, op === ERASE_OP.CANCEL ? o.TRIES : 1); } catch (e) {
+      try { r = await allowed(CMD.ERASE, eraseArgs(op, target, id), o.WRITE_TIMEOUT_MS, op === ERASE_OP.CANCEL ? o.TRIES : 1); } catch (e) {
         // ERASE is not sent twice (a second copy would be refused PENDING): ERASE STATUS says whether the lost reply's
         // request was written
         if (e.code !== "timeout") throw e;
@@ -1658,8 +1709,8 @@
         : `all ${fmt(total)} bytes sent in ${Math.round(s)} s · the DN2 reads the slot back and checks it`;
     };
     const mgr = createManager({ send: (b) => { if (!S.output) throw new Error("no port"); S.output.send(b); }, log, progress,
-      waiting: (on) => msg("", on ? "The Digitone II started a moment ago. The install begins by itself within about 30 seconds." : "") });
-    const onMessage = (e) => { const b = e.data; if (b && b.length > 6 && b[4] === 0x7D && b[5] === 0x03) mgr.receive(b); };
+      waiting: (on) => msg("", on ? "The Digitone II started a moment ago. The install begins by itself within about 30 seconds." : ""), allow: (t) => msg("", esc(t)) });
+    const onMessage = (e) => { const b = e.data; if (b && b.length > 6 && b[4] === 0x7D && (b[5] === 0x03 || b[5] === REMOTE.CHANNEL)) mgr.receive(b); };
 
     /** the one Digitone II's ports; our listener on its input */
     function ports() {
@@ -1752,6 +1803,7 @@
     }
     function draw() { drawInfo(); drawSlots(); }
     function fail(e, what) {
+      if (e.code === "permission") { state("", ""); log(`${what}: ${e.message}`); return esc(e.message); }   // (not an error of the DN2)
       state("bad", e.code === "nochannel" ? "no receiver" : "stopped");
       log(`${what}: ${e.message}`);
       return esc(e.message);
@@ -1850,7 +1902,7 @@
           const fresh = await mgr.slot(n);
           S.slots = S.slots.map((x) => x.slot === n ? fresh : x);
           msg("ok", `Slot ${n} is deleted.`); log(`FORGET ${n}: done`);
-        } catch (e) { msg("bad", "Not deleted: " + fail(e, "FORGET")); return; }
+        } catch (e) { msg(e.code === "permission" ? "" : "bad", "Not deleted: " + fail(e, "FORGET")); return; }
         // the last slot of that firmware gone: its data too? (the User, 2026-11-28). Scheduled, never run from here:
         // stage 1 erases at the next power-on, before stock starts (erase-split2)
         if (mine && mine.number > 1 && !others.length) {
@@ -1862,7 +1914,7 @@
               + "\n\nThe DN2 erases it at its next power-on, before anything starts; until then it can be cancelled (System), or by holding STOP at that power-on (Multitone 1.3.0 and later).")) return;
             await mgr.erase(ERASE_OP.DATA, mine.number, { confirm: "DATA", plan });
             msg("ok", `Slot ${n} is deleted. Its firmware's data is erased at the DN2's next power-on (cancel in System until then).`);
-          } catch (e) { msg("bad", `Slot ${n} is deleted; its data was not scheduled: ` + fail(e, "ERASE")); }
+          } catch (e) { msg(e.code === "permission" ? "" : "bad", `Slot ${n} is deleted; its data was not scheduled: ` + fail(e, "ERASE")); }
         }
       });
     }
@@ -1928,9 +1980,10 @@
           msg("ok", `Slot ${n} holds ${esc(name)}${r.note ? ` (note: ${esc(r.note)})` : ""}: ${fmt(r.len)} B, read back by the DN2 with CRC-32 ${hex8(r.readBack)} (sent ${hex8(r.crc)}), in ${((Date.now() - t0) / 1000).toFixed(0)} s.`
             + (picked ? " It is the selected slot." : " Select it to boot it."));
         } catch (e) {
-          el("istate").className = "pill bad"; el("istate").textContent = e.code === "unknown" ? "not known" : "not stored";
+          const asks = e.code === "permission";          // (the user has something to press: not an error of the DN2)
+          el("istate").className = asks ? "pill" : "pill bad"; el("istate").textContent = e.code === "unknown" ? "not known" : "not stored";
           // (a firmware the checks refuse, here or at BEGIN, never reached the slot: it is as it was)
-          msg("bad", e.code === "unknown" ? esc(e.message) : e.untouched ? `${esc(e.message)} Slot ${n} is unchanged.`
+          msg(asks ? "" : "bad", e.code === "unknown" ? esc(e.message) : asks ? `${esc(e.message)}. Slot ${n} is unchanged.` : e.untouched ? `${esc(e.message)} Slot ${n} is unchanged.`
             : `${e.code === "aborted" ? "Stopped by Abort" : e.code === "lost" ? "The USB port disappeared" : esc(e.message)}. Slot ${n} stays empty (no header).`);
           log("install: " + e.message);
         } finally {
@@ -1954,7 +2007,7 @@
     return { detect, redraw, abort, destroy, setFile, get busy() { return S.busy; } };
   }
 
-  const api = { C, CMD, STATUS, HEADER, pack7, unpack7, crc32, message, parse, nameBytes, cleanName, decodeSyx, checkFirmware,
+  const api = { C, CMD, STATUS, HEADER, REMOTE, ALLOW_TEXT, pack7, unpack7, crc32, message, parse, nameBytes, cleanName, decodeSyx, checkFirmware,
     mainOs, depack, slotV2, begin2Args, STAGE1, SITES, ANCHORS, BASES, baseOf, REASON, REASON_NAME, reasonText, receiverReason, storeWriters, stockBase, installChecks, platformArea, stage1FromImage, stage1Info, sectionBytes,
     parseInfo, parseSlot, statusText, createManager, MtError, mount, timers,
     ERASE_OP, ERASE_NAME, ERASE_CONFIRM, ERASE_REASON, ERASE_OUTCOME, ERASE_PHASE, ERASE_FAIL, REGISTRY_LINES, REGISTRY, parseRegistry,

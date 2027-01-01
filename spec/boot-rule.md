@@ -33,7 +33,19 @@ What changed (Wishes `main` e11c7ccc): stage 1 ignores the bit and always resets
 set (status 1, nothing written); ROUTE 0 still clears the bit on a root an older build wrote. The old text of the
 route stays in `docs/protocol-7d03.md` 2.6 and `docs/design.md` 1.7 only as labelled history.
 
-## 3. How it is checked
+## 3. Leaving USB
+
+**The kit's own exits**: before a reset and before a change of the USB mode, empty and switch off endpoints 1 to 3, then take RS (the
+pull-up) away (`guest.h` `mt_usb_detach`, `usbtmp.c` `ut_quiet`). On a DN2, RS taken away under live endpoints left USB dead in 9 of 71
+restarts, until the power was cut; the order above in none of 276.
+
+**Stock 1.12's own exits stay as they are** (known issue): on a pulled cable, a suspend (the computer sleeps) and a bus reset stock
+switches an endpoint off first and then waits for its flush, without a limit and inside the USB interrupt. If that flush never ends, the
+instrument stops. How often stock leaves USB dead or stops this way is not measured. So stock itself and stage 1 (slot 0) can still do it. A firmware
+can take the kit's `usbleave.S`: its hooks flush first and wait 1 ms at most. Never call stock's detach (`0x40006bac`) before a reset:
+on a DN2 one of five restarts did not come back with it.
+
+## 4. How it is checked
 
 | what | where |
 |---|---|

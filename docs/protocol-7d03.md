@@ -239,9 +239,10 @@ read them (END does not write the root). A receiver below protocol 3 answers sta
 
 ### 2.7 RESTART: the DN2 restarts (2026-11-27)
 
-No `args`. Allowed only while Wishes' REMOTE CONTROL (USB CONFIG) is ON: Wishes reads its own setting; stage 1 reads
-it from Wishes' settings sector (`WSET`, +Drive sector 0x5FFD00: magic 'WSET', version 1, flags bit 1 = OFF, a check
-word) and refuses when that sector is missing or invalid. Refused (1) also while an install is open. Status 4 as for
+No `args`. Allowed only while REMOTE CONTROL (USB CONFIG) is ON: one setting for every firmware in the slots
+(`spec/remote-control.md`, since stage 1 1.3.1). A member uses the value it shows. Stage 1 reads the shared sector and,
+when that was never set, Wishes' settings sector (`WSET`, +Drive sector 0x5FFD00: magic 'WSET', version 1, flags bit 1
+= OFF, a check word); it refuses when that one is missing or invalid too. Stage 1 before 1.3.1 reads only `WSET`. Refused (1) also while an install is open. Status 4 as for
 every command (no +Drive, an erase under way). On status 0 the receiver restarts the DN2 200 ms later from the UI loop
 (the reply goes out first), with the soft reset stage 1 makes before every chain: the DN2 then boots as at power-on
 (stage 1, the root's pick). An install opened in those 200 ms cancels it; a request at work, an erase or a FORGET puts it off until they are done.
@@ -401,7 +402,8 @@ changes the command's outcome.
 
 Sectors 0x4D8000..0x5D7FFF (approved 2026-11-24), 64 parts of 0x4000 sectors (8 MiB). Part 0 is the root (sector
 0x4D8000). Part n (1..62) is slot n: its header at sector 0x4D8000 + n × 0x4000, its payload from the next sector on.
-Besides the root and the slots, the channel writes only part 0's kernel records: `MTER` 0x4D80F0 (ERASE, protocol 6)
+The sector 0x4D80D0 is the slots' shared REMOTE CONTROL (`MTRC`, `spec/remote-control.md`), read by RESTART and never written by
+the channel. Besides the root and the slots, the channel writes only part 0's kernel records: `MTER` 0x4D80F0 (ERASE, protocol 6)
 and the slot-header recorder `MTHL` 0x4D80E0 (section 2.10).
 
 The root, the first 32 bytes of its sector (`s1.h struct mt1_root`):

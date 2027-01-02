@@ -27,7 +27,7 @@
 #include "s1.h"
 #include "mt.h"
 
-#define HL_SECTOR  (MT1_DRV_BASE + 0xE0u)        /* part 0's free gap, below MTER (0x4D80F0..F3) */
+#define HL_SECTOR  (MT1_DRV_BASE + 0xE0u)        /* part 0, between MTRC (0x4D80D0, remote.h) and MTER (0x4D80F0..F3) */
 #define HL_MAGIC   0x4D54484Cu                   /* 'MTHL' */
 #define HL_LAYOUT  0x00010200u                   /* u16 layout 1, u16 size 512 */
 #define HL_AT      16u

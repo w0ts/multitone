@@ -13,7 +13,8 @@ of 2026-11-25). The layouts: `spec/identity.md`, `spec/envelope.md`; the numbers
 4. A range moves only by its owner, with a one-time copy on the unit (copy whole records, set a bit in a move record,
    never write the old place).
 5. **One sector, one owner:** no sector holds data of two owners. (Wishes' settings bits left upstream's settings
-   sector `DN2S` for a sector of their own, `WSET`, 2026-11-25.)
+   sector `DN2S` for a sector of their own, `WSET`, 2026-11-25.) One exception, by its own page: the kernel's sector
+   `MTRC`, the shared REMOTE CONTROL, which any member writes as `spec/remote-control.md` 4 says.
 
 ## 2. The library ceiling
 

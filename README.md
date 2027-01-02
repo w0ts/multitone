@@ -25,6 +25,7 @@ and tested in the emulator gates: stamps, checks and questions in Wishes and sta
 | `docs/design.md` | the full design study (multi-boot, the shared data rule, the kernel as a component) |
 | `spec/identity.md` | the firmware identity, the open list, and their binary record |
 | `spec/envelope.md`, `spec/data-rule.md`, `spec/boot-rule.md` | the shared records and stamps, who may write where, how a firmware is booted |
+| `spec/remote-control.md` | REMOTE CONTROL, one setting for every firmware in the slots |
 | `spec/sample-library.md` | the shared sample library, its entry formats, what a writer keeps out of |
 | `spec/sample-sidecar.md`, `spec/sample-identity.md` | which samples a project uses, and how a sample is named |
 | `spec/sample-analysis.md` | each sample's stored waveform and transients |

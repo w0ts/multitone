@@ -19,6 +19,7 @@
  * While Outbox 8 handles USB, stock draws "THE USB CONFIG IS CURRENTLY BEING HANDLED BY OUTBOX 8" and rebuild
  * adds nothing: neither does ours (the setting stays as it was). */
 #include "devtest.h"
+#include "../multitone/remote.h"
 
 #define D __attribute__((section(".data")))
 
@@ -74,15 +75,17 @@ static void *view_of(void **store)                              /* the functor: 
     return **(void ***)store;
 }
 
-/* a change: written by jmp_poll from the UI loop, and the view rebuilt as stock's choices do after theirs
+/* a change: written from the UI loop (jmp_poll; booted from a slot: mt_remote_poll), and the view rebuilt as stock's choices do after theirs
  * (0x40105256: their YES tail-calls rebuild), which draws it again with the cursor where it was. Rebuild frees
  * the items, this one too: nothing of the item or its functor is touched after it */
 static void set(void *view, int on)
 {
-    if (on == set_remote)
+    u32 what = mt_remote_turn((u32)on, set_remote);             /* (remote.h: one setting for every firmware in the slots) */
+    if (what == MT_RC_NOTHING)
         return;
     set_remote = (u8)on;
-    jmp_dirty = 1;
+    if (what == MT_RC_OWN)
+        jmp_dirty = 1;
     dt_usb_changes++;
     REBUILD(view);
 }

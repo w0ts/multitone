@@ -48,8 +48,8 @@
  *  cannot be read).
  *  10 RESTART none -> status 0, then our soft reset 200 ms later (mt_rx_poll, the UI task: the reply is out first);
  *                the DN2 then boots as at power-on (stage 1, the root's pick). Refused (1) while an install is open
- *                or when Wishes' REMOTE CONTROL (USB CONFIG) is OFF; stage 1 reads that setting from Wishes' WSET
- *                sector and refuses when it is missing or invalid (the User, 2026-11-27: "enabled when remote
+ *                or when REMOTE CONTROL (USB CONFIG) is OFF; stage 1 reads the setting the slots share
+ *                (spec/remote-control.md) and, never set, Wishes' WSET sector: missing or invalid refuses (the User, 2026-11-27: "enabled when remote
  *                control is on, for Wishes and Multitone"). Older builds answer 2 (unknown command).
  *  11 LOCK  (protocol 5, docs/design/multitone/lock.md) kind, state, bank, count, n...: kept here, run by the UI
  *                task (mt_rx_poll: stock 1.12's own protection setters), which sends the reply (lock_run below)
@@ -101,6 +101,7 @@
 #include "guest.h"
 #include "fgsites.h"
 #include "wstore.h"
+#include "remote.h"
 #include "../safemode/stock7.h"
 
 typedef uint32_t u32;
@@ -116,7 +117,7 @@ static volatile u32 rx_forgetting __attribute__((section(".data"))) = 0;   /* mt
 #ifdef MT_RX_STAGE1
 #define RX_HELD()     (mt1_rx_held() || rx_forgetting)  /* (s1rx.c) stage 1's decision not taken yet; a FORGET */
 #define RX_GUEST()    0u
-#define RX_REMOTE()   rx_remote_wset()                    /* Wishes' REMOTE CONTROL, read from its WSET sector */
+#define RX_REMOTE()   rx_remote()                         /* the shared REMOTE CONTROL (spec/remote-control.md) */
 #define RX_HL_STATE   0u
 #define RX_HL_CALLS   0u
 #define RX_NUMBER     0u                                  /* INFO word 13: the registry number answering (stock 1.12) */
@@ -283,11 +284,15 @@ static int drive_ok(void)
 static volatile u32 rx_restart __attribute__((section(".data"))) = 0, rx_restart_at __attribute__((section(".data"))) = 0;
 
 #ifdef MT_RX_STAGE1
-/* Wishes' settings sector (csrc/jump/jump.c: WSET_SECTOR, WSET_MAGIC, WSET_VERSION, SET_REMOTE_OFF, set_check):
- * REMOTE CONTROL is ON only when the sector is valid and its OFF bit is clear (never set: refused) */
-static int rx_remote_wset(void)
+/* the shared REMOTE CONTROL (remote.h: its sector, only read here); never set, unreadable or of a later version: Wishes'
+ * settings sector (csrc/jump/jump.c: WSET_SECTOR, WSET_MAGIC, WSET_VERSION, SET_REMOTE_OFF, set_check), ON only when that
+ * is valid and its OFF bit is clear */
+static int rx_remote(void)
 {
     const u32 *w = (const u32 *)sec;
+    if (!MT_READ(MT_RC_SECTOR, 512u, sec) && w[0] == MT_RC_MAGIC && w[1] == MT_RC_VERSION && w[2] - 1u < 2u
+        && w[MT_RC_CRC_AT / 4u] == crc(sec, MT_RC_CRC_AT))
+        return w[2] == MT_RC_ON;
     if (MT_READ(0x5FFD00u, 512u, sec))
         return 0;
     return w[0] == 0x57534554u && w[1] == 1u && w[3] == (~w[0] ^ w[1] ^ w[2]) && (w[2] & 2u) == 0u;

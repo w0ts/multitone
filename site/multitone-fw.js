@@ -42,19 +42,22 @@
   const CMD = { INFO: 1, BEGIN: 2, WRITE: 3, END: 4, PICK: 5, FORGET: 6, SLOT: 7, BEGIN2: 8, ROUTE: 9, RESTART: 10, LOCK: 11, ERASE: 12, ERASE_STATUS: 13, NOTE: 14, SIDECAR: 16 };
   const STATUS = { 0: "ok", 1: "refused", 2: "unknown command", 3: "a +Drive error", 4: "no +Drive, ERASE MOD DATA running, or stage 1 held",
     5: "ROUTE: the jump needs a stage 1 that decides early; nothing written" };
-  // Digiwerk (registry number 7) takes RESTART, an install, FORGET and ERASE over USB only after a YES on the Digitone II. Without it they
-  // are answered with status 1 and no data. Its remote control asks for the YES, on the channel 7D 01 (elekloader examples/remote-dn2)
-  const REMOTE = { CHANNEL: 1, ARM: 41, ASK: 0, CONFIRM: 1, STATUS: 3, WORD: [0x41, 0x52, 0x4D, 0x21], REFUSED: 4, BUSY: 5, OFF: 7 };
+  // Digiwerk (registry number 7) takes RESTART, an install (BEGIN, BEGIN2, WRITE, END), FORGET, ERASE (not CANCEL), ROUTE and LOCK with 0
+  // (unlock) over USB only after a YES to FIRMWARE CONTROL? on the Digitone II. Without it they are answered with status 1 and no data. Its
+  // remote control puts the question, on the channel 7D 01 (elekloader examples/multitone-dn2/allow.c and remote-dn2). CONFIRM's last byte
+  // says which: 0 REMOTE CONTROL? (the keys: a YES to it allows none of these), 2 FIRMWARE CONTROL?; the answer's second byte is 2 while it holds
+  const REMOTE = { CHANNEL: 1, ARM: 41, ASK: 0, CONFIRM: 1, WORD: [0x41, 0x52, 0x4D, 0x21], FIRMWARE: 2, REFUSED: 4, BUSY: 5, OFF: 7 };
   const ALLOW_TEXT = {
-    press: "Press YES on the Digitone II. It asks: REMOTE CONTROL?",
+    press: "Press YES on the Digitone II. It asks: FIRMWARE CONTROL?",
     setting: "This firmware does not allow it yet. On the Digitone II set SETTINGS > PERSONALIZE > USB REMOTE to KEYS, go back to the main screen and try again here",
-    home: "The Digitone II asks for your YES only on its main screen. Close what is open there and try again here",
+    home: "The Digitone II asks for your YES only on its main screen. Close what is open there, or answer the question it shows, and try again here",
     no: "It was not allowed on the Digitone II: NO, or no answer within 20 seconds. Wait 30 seconds, try again and press YES",
     silent: "This firmware wants a YES on the Digitone II first, and it did not answer when this page asked for it",
+    ended: "The permission on the Digitone II ended, so the install was dropped and the slot is empty. Start the install again and press YES",
   };
   const C = {
     NEEDS_YES: 7,              // the registry number whose reasonless refusal means: ask for the YES
-    YES_WAIT_MS: 22000,        // the question stands for 20 s
+    YES_WAIT_MS: 60000,        // the question stands for 20 s, longer when a key woke the screen; its end is seen before this
     YES_POLL_MS: 500,
     PAUSE: 0x8000,             // seq bit 15: pause the engine for this transfer (protocol-7d03.md section 1)
     SEQ_MASK: 0x7FFF,          // the seq counter's bits
@@ -1168,27 +1171,28 @@
       await askYes();
       return request(cmd, args, ms, tries);
     }
+    const permission = (k, untouched) => Object.assign(new MtError("permission", ALLOW_TEXT[k]), { untouched, need: k });
+    /** CONFIRM is sent again and again: while the question stands or the YES holds it changes nothing and its answer tells of the YES; after a
+     *  NO, or the question's 20 s (which start again when a key only wakes a dimmed screen), it is refused for 30 s */
     async function askYes() {
-      const no = (k) => Object.assign(new MtError("permission", ALLOW_TEXT[k]), { untouched: true, need: k });
-      const arm = (args) => request(REMOTE.ARM, args, o.INFO_TIMEOUT_MS, o.TRIES, REMOTE.CHANNEL);
-      const why = (st) => no({ [REMOTE.OFF]: "setting", [REMOTE.BUSY]: "home", [REMOTE.REFUSED]: "no" }[st] || "silent");
+      const arm = (args, tries) => request(REMOTE.ARM, args, o.INFO_TIMEOUT_MS, tries, REMOTE.CHANNEL);
+      const why = (st) => permission({ [REMOTE.OFF]: "setting", [REMOTE.BUSY]: "home", [REMOTE.REFUSED]: "no" }[st] || "silent", true);
       let up = false;
       try {
-        const q = await arm([REMOTE.ASK]);
-        if (q.status !== 0 || q.data.length < 4) throw why(q.status);
-        const c = await arm([REMOTE.CONFIRM, ...REMOTE.WORD, ...q.data.subarray(0, 4), 0]);
-        if (c.status !== 0) throw why(c.status);
-        up = true;
-        log(ALLOW_TEXT.press);
-        if (o.allow) o.allow(ALLOW_TEXT.press);
         for (const end = Date.now() + o.YES_WAIT_MS; ;) {
-          const s = await arm([REMOTE.STATUS]);
-          if (s.status === 0 && s.data[0] === 1) return;
-          if (Date.now() >= end) throw no("no");
+          const q = await arm([REMOTE.ASK], o.TRIES);
+          if (q.status !== 0 || q.data.length < 4) throw why(q.status);
+          const number = [...q.data.subarray(0, 4)];
+          let c = null;                                          // (its number is good once: never the same message twice)
+          try { c = await arm([REMOTE.CONFIRM, ...REMOTE.WORD, ...number, REMOTE.FIRMWARE], 1); } catch (e) { if (e.code !== "timeout") throw e; }
+          if (c && c.status !== 0) throw why(c.status);
+          if (c && c.data[1] === REMOTE.FIRMWARE) return;
+          if (c && !up) { up = true; log(ALLOW_TEXT.press); if (o.allow) o.allow(ALLOW_TEXT.press); }
+          if (Date.now() >= end) throw permission(up ? "no" : "silent", true);
           await new Promise((f) => setT(f, o.YES_POLL_MS));
         }
       } catch (e) {
-        throw e.code === "timeout" ? no("silent") : e;
+        throw e.code === "timeout" ? permission("silent", true) : e;
       } finally {
         if (up && o.allow) o.allow("");
       }
@@ -1251,7 +1255,7 @@
       for (let n = o.FIRST; n <= o.LAST; n++) { const s = await readSlot(n); out.push(s); each(s); }
       return out;
     }
-    async function writeSector(c, off) {
+    async function writeSector(c, off, asks) {
       const n = Math.min(o.SECTOR, c.length - off);
       const args = [...be32(off), ...c.subarray(off, off + n)];
       for (let k = 1; ; k++) {
@@ -1267,6 +1271,8 @@
         // a resend whose first copy the DN2 took (its reply was lost): guestrx.c takes a full sector again but
         // refuses a short last one (status 1) while its next offset already stands past it
         if (k > 1 && w.status === 1 && next === off + n) { log(`the sector at ${off} was already taken`); return next; }
+        // (no YES any more: refused without data. A new YES given since: the install is dropped all the same, the kit says so with its offset)
+        if (asks && w.status === 1 && (!w.data.length || !(await readInfo(o.TRIES)).receiving)) throw permission("ended", false);
         throw new MtError("device", `WRITE at ${off}: ${statusText(w.status)}, next ${next}`);
       }
     }
@@ -1322,14 +1328,16 @@
       device(b, v2 ? "BEGIN2" : "BEGIN");
       log(`BEGIN${v2 ? "2" : ""} slot ${n}: format v${v2 ? 2 : 1}, ${c.length} B, CRC ${hex8(crc)}, ${Math.ceil(c.length / o.SECTOR)} sectors; the slot's header is now zero`);
       progress(0, c.length);
-      for (let off = 0; off < c.length;) { off = await writeSector(c, off); progress(off, c.length); }
-      const e = await endOrRecover(n, c.length, crc);
+      const asks = i.fwNumber === o.NEEDS_YES;       // (the YES has to last to the END; an install that lost it is never gone on with)
+      for (let off = 0; off < c.length;) { off = await writeSector(c, off, asks); progress(off, c.length); }
+      const e = await endOrRecover(n, c.length, crc, asks);
       if (e.recovered) {
         log(`END: its answer was lost; slot ${n}'s header holds this firmware (${c.length} B, CRC ${hex8(crc)})`);
         return { slot: n, format: v2 ? 2 : 1, len: c.length, crc, readBack: crc, descOff };
       }
       const got = e.data.length >= 4 ? get32(e.data, 0) : 0;
       const eWhy = checks && e.data.length >= 8 ? get32(e.data, 4) : 0;   // protocol 4: the reason word after the CRC
+      if (asks && e.status === 1 && !eWhy) throw permission("ended", false);
       if (e.status === 1 && eWhy) throw refusedBy("END", eWhy, "; no header written");
       if (e.status !== 0) throw new MtError("device", `END: read back CRC ${hex8(got)}, sent ${hex8(crc)}, ${statusText(e.status)}; no header written`);
       if (got !== crc) throw new MtError("unknown", `END answered 0 but read back CRC ${hex8(got)}, sent ${hex8(crc)}: forget slot ${n}`);
@@ -1353,7 +1361,7 @@
      *  without a header, the next command answered). INFO tells which case it is: the receiver still open on slot N with
      *  every byte in = END never arrived (sent again; END closes the receiver, so it is resent only then); the receiver
      *  closed = END ran and only its answer was lost (the slot's header decides). -> END's reply, or {recovered: true} */
-    async function endOrRecover(n, len, crc) {
+    async function endOrRecover(n, len, crc, asks) {
       for (let k = 1; k <= o.END_SENDS; k++) {
         try { return await request(CMD.END, [], o.END_TIMEOUT_MS, 1); } catch (err) { if (err.code !== "timeout") throw err; }
         let i;
@@ -1365,6 +1373,7 @@
         if (i.receiving) throw new MtError("unknown", `no answer to END; the receiver is open on slot ${i.rxSlot} at ${i.next} B: install again`);
         const s = await readSlot(n);
         if (s.used && s.len === len && s.crc === crc) return { recovered: true };
+        if (asks) throw new MtError("unknown", `no answer to END, and slot ${n} holds no firmware: start the install again`);   // (or the YES ended)
         throw new MtError("unknown", `no answer to END; it ran (the receiver closed) but slot ${n} holds no header of this firmware: install again`);
       }
       throw new MtError("unknown", `END sent ${o.END_SENDS} times, never answered, the receiver still waiting: install again`);
@@ -1412,7 +1421,7 @@
       aborted = false;
       const i = await readInfo(o.TRIES);
       if (i.proto < o.ROUTE_MIN) throw new MtError("proto", `the receiver speaks protocol ${i.proto}: no ROUTE (protocol ${o.ROUTE_MIN} and later)`);
-      device(await request(CMD.ROUTE, be32(nobs ? o.ROOT_NOBS : 0), o.WRITE_TIMEOUT_MS), "ROUTE");
+      device(await allowed(CMD.ROUTE, be32(nobs ? o.ROOT_NOBS : 0), o.WRITE_TIMEOUT_MS), "ROUTE");
       return readInfo(o.TRIES);
     }
     /** RESTART (command 10, as Wishes' scripts/mt_cli.py restart): the running firmware restarts the DN2 200 ms after
@@ -1586,7 +1595,9 @@
         const part = items.slice(at, at + o.LOCK_MAX);
         let r;
         for (let b = 0; ; b++) {
-          r = await request(CMD.LOCK, lockArgs(k.kind, bank, part, locked), o.LOCK_TIMEOUT_MS);
+          try { r = await (locked ? request : allowed)(CMD.LOCK, lockArgs(k.kind, bank, part, locked), o.LOCK_TIMEOUT_MS); } catch (e) {
+            throw e.code === "permission" ? Object.assign(e, { results }) : e;
+          }
           if (r.status !== 6 || b >= o.LOCK_BUSY_TRIES) break;
           await wait(o.LOCK_BUSY_MS);
         }
@@ -1983,7 +1994,7 @@
           const asks = e.code === "permission";          // (the user has something to press: not an error of the DN2)
           el("istate").className = asks ? "pill" : "pill bad"; el("istate").textContent = e.code === "unknown" ? "not known" : "not stored";
           // (a firmware the checks refuse, here or at BEGIN, never reached the slot: it is as it was)
-          msg(asks ? "" : "bad", e.code === "unknown" ? esc(e.message) : asks ? `${esc(e.message)}. Slot ${n} is unchanged.` : e.untouched ? `${esc(e.message)} Slot ${n} is unchanged.`
+          msg(asks ? "" : "bad", e.code === "unknown" ? esc(e.message) : asks ? `${esc(e.message)}.${e.untouched ? ` Slot ${n} is unchanged.` : ""}` : e.untouched ? `${esc(e.message)} Slot ${n} is unchanged.`
             : `${e.code === "aborted" ? "Stopped by Abort" : e.code === "lost" ? "The USB port disappeared" : esc(e.message)}. Slot ${n} stays empty (no header).`);
           log("install: " + e.message);
         } finally {

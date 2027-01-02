@@ -51,7 +51,7 @@ All numbers are big-endian (the ColdFire's own order): `u32` is 4 bytes, most si
 | status | meaning |
 |---|---|
 | 0 | ok |
-| 1 | refused (the request breaks a rule below; nothing was written). Digiwerk (number 7) also answers it, with no data, to BEGIN, BEGIN2, WRITE, END, FORGET, ROUTE, RESTART, ERASE (except CANCEL) and LOCK with state 0 while its user has not pressed YES to FIRMWARE CONTROL? on the Digitone II. An install ends with the YES it began with: start again from BEGIN2; the page asks for that over 7D 01 (`allowed()` in `site/multitone-fw.js`) |
+| 1 | refused (the request breaks a rule below; nothing was written) |
 | 2 | unknown command |
 | 3 | a +Drive error (a read or write failed, or the read-back CRC differs) |
 | 4 | no +Drive, ERASE MOD DATA running, or stage 1 held (section 1.1) |

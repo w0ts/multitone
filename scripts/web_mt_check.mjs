@@ -903,7 +903,7 @@ async function checksProto4() {
     const run = async (drops, over = {}, status = 0) => {      // the DN2 leaves at RESTART number drops + 1
       let asked = 0, up = true, mm;
       const said = [];
-      const rep = (q, st) => setImmediate(() => mm.receive(Uint8Array.from([0xF0, 0, 0x20, 0x3C, 0x7D, 3, ...M.pack7([q[0], q[1], q[2] | 0x80, st, ...(q[2] === 1 ? [7, 0, 0, 0, 4, 0, 0, 1, 63].flatMap(be) : [])]), 0xF7])));
+      const rep = (q, st) => setImmediate(() => mm.receive(Uint8Array.from([0xF0, 0, 0x20, 0x3C, 0x7D, 3, ...M.pack7([q[0], q[1], q[2] | 0x80, st, ...(q[2] === 1 ? [7, over.open ? 1 : 0, 0, 0, 4, 0, 0, 1, 63].flatMap(be) : [])]), 0xF7])));
       mm = M.createManager({ ...fast, ...over, log: () => {}, send: (b) => {
         const q = M.unpack7(b.subarray(6, b.length - 1));
         if (!up) return;
@@ -920,99 +920,14 @@ async function checksProto4() {
     x = await run(1e9);
     check("RESTART never made: given up after RESTART_WAIT_MS, not ok, the reason", !x.r.ok && x.r.status === 0 && /did not restart/.test(x.r.why) && x.asked > 2, JSON.stringify(x));
     x = await run(0, {}, 1);
-    check("RESTART refused (status 1): not asked again", !x.r.ok && x.r.status === 1 && x.said.length === 0, JSON.stringify(x));
+    check("RESTART refused (status 1): not asked again, and what to switch on", !x.r.ok && x.r.status === 1 && x.said.length === 0 && x.r.remoteOff === true
+      && x.r.why === "Turn REMOTE CONTROL on in SETTINGS > SYSTEM > USB CONFIG." && x.r.why === M.REMOTE_OFF, JSON.stringify(x));
+    x = await run(0, { open: true }, 1);
+    check("RESTART refused while an install is open: says that, not the setting", !x.r.ok && x.r.remoteOff === false && /install is open/.test(x.r.why), JSON.stringify(x));
+    const preview = readFileSync(new URL("../site/manager/preview.js", import.meta.url), "utf8");
+    check("the manager's preview says it in the same words", preview.includes(`const REMOTE_OFF = ${JSON.stringify(M.REMOTE_OFF)};`), "manager/preview.js REMOTE_OFF");
     x = await run(1e9, { abort: true });
     check("Abort while waiting for the restart: not ok", !x.r.ok && x.asked === 1, JSON.stringify(x));
-  }
-  {   // Digiwerk (number 7): the receiver behind its permission, after elekloader 88a5433: examples/multitone-dn2/allow.c (mt_ask,
-      // is_guarded, mt_install_drop) and examples/remote-dn2/remote.c (arm, no_yes). USER: what the user does, "yes", "no" or nothing;
-      // OFF: USB REMOTE not on KEYS; MENU: not the main screen; MUTE: no answer on 7D 01
-    const GUARD = { INFO_TIMEOUT_MS: 30, WRITE_TIMEOUT_MS: 30, END_TIMEOUT_MS: 60, YES_POLL_MS: 4, YES_WAIT_MS: 80, RESTART_AGAIN_MS: 40, RESTART_POLL_MS: 4 };
-    const digiwerk = ({ user = "yes", off = false, menu = false, mute = false, number = 7, held = false, at = () => {} } = {}) => {
-      const d = model({ proto: 7, fwNumber: number, caps: 15 });
-      const t = { d, sent: [], said: [], bytes: [], keys: false, fw: held ? 1 : 0, yes: held ? 1 : 0, begun: 0, asking: 0, polls: 0, quiet: false, nonce: 0, up: true };
-      const inner = d.handle;
-      const arm = (q) => {                                       // remote.c arm(): a = q.subarray(3)
-        const sub = q[3], n = q.length - 3, out = [];
-        if (off && sub < 2) return [7, []];
-        let st = 0;
-        if (sub === 0) out.push(...be(t.nonce = 0x1020304 + d.sent++));
-        else if (sub === 1) {
-          const ok = n >= 10 && String.fromCharCode(...q.subarray(4, 8)) === "ARM!" && t.nonce && g32(q, 8) === t.nonce, what = n >= 10 && q[12] & 2 ? 2 : 1;
-          t.nonce = 0;
-          if (t.asking && ++t.polls === 3 && user) { if (user === "yes") { if (t.asking === 2) t.fw = ++t.yes; else t.keys = true; } else t.quiet = true; t.asking = 0; }
-          if (!ok) st = 4;
-          else if (t.asking) st = t.asking === what ? 0 : 5;
-          else if (!(what === 1 ? t.keys : t.fw)) { if (t.quiet) st = 4; else if (menu) st = 5; else { t.asking = what; t.polls = 0; t.asked = [...(t.asked || []), what]; } }
-        }
-        return [st, [...out, t.keys ? 1 : 0, t.fw ? 2 : 0, ...be(120), 0, 0, 0, 0]];
-      };
-      const guarded = (q) => {                                   // allow.c is_guarded()
-        const c = q[2];
-        if (c > 12 || !(0b1111101011100 >> c & 1)) return false;
-        return c === 12 ? q.length < 7 || g32(q, 3) !== 0 : c === 11 ? q.length < 11 || g32(q, 7) !== 1 : true;
-      };
-      d.handle = (b, reply) => {
-        if (!t.up) return;
-        const q = M.unpack7(b.subarray(6, b.length - 1)), ch = b[5], cmd = q[2];
-        const rep = (st, data = []) => reply(Uint8Array.from([0xF0, 0, 0x20, 0x3C, 0x7D, ch, ...M.pack7([q[0], q[1], cmd | 0x80, st, ...data]), 0xF7]));
-        t.sent.push(ch === 1 ? `arm${q[3]}` : cmd);
-        if (ch === 1) { if (!mute) rep(...arm(q)); return; }
-        at(t, cmd);
-        if (number === 7) {
-          const g = guarded(q);
-          if (t.begun && t.begun !== t.fw) { t.begun = 0; d.on = 0; }
-          if (g && !t.fw) { rep(1); return; }
-          if (cmd === 8) t.begun = t.fw;
-        } else if (cmd === 10) { rep(1); return; }               // (another firmware, its REMOTE CONTROL off)
-        if (cmd === 10) { rep(0); t.up = false; return; }
-        inner(b, reply);
-      };
-      t.m = manager(d, { ...GUARD, allow: (x) => t.said.push(x) });
-      t.n = (c) => t.sent.filter((x) => x === c).length;
-      return t;
-    };
-    let t = digiwerk(), r = await t.m.restart();
-    check("YES: RESTART refused, FIRMWARE CONTROL? put on the Digitone II, sent again after the YES", r.ok && t.n(10) === 2 && `${t.asked}` === "2" && !t.keys
-      && t.said.length === 2 && /Press YES.*FIRMWARE CONTROL\?/.test(t.said[0]) && t.said[1] === "", JSON.stringify([r, t.sent, t.said, t.asked]));
-    for (const [over, need, text] of [[{ off: true }, "setting", /USB REMOTE to KEYS/], [{ menu: true }, "home", /main screen/], [{ user: "no" }, "no", /press YES/],
-      [{ user: "" }, "no", /press YES/], [{ mute: true }, "silent", /wants a YES/]]) {
-      t = digiwerk(over); r = await t.m.restart();
-      check(`YES: RESTART without it (${JSON.stringify(over)}): says what to press, not sent again`, !r.ok && r.status === 1 && r.need === need && text.test(r.why)
-        && t.n(10) === 1, JSON.stringify([r, t.sent]));
-    }
-    t = digiwerk({ held: true }); r = await t.m.restart();
-    check("YES: held already: RESTART sent once, nothing asked", r.ok && t.n(10) === 1 && !t.sent.includes("arm1") && !t.said.length, JSON.stringify([r, t.sent]));
-    t = digiwerk(); await t.m.forget(4);
-    check("YES: FORGET goes through after it", t.n(6) === 2, `${t.sent}`);
-    t = digiwerk(); await t.m.route(false);
-    check("YES: ROUTE goes through after it", t.n(9) === 2, `${t.sent}`);
-    t = digiwerk(); let l = await t.m.lock("sound", 0, [1, 2], false);
-    check("YES: LOCK with 0 (unlock) goes through after it", l.ok && t.n(11) === 2 && t.said.length === 2, JSON.stringify([l, t.sent]));
-    t = digiwerk({ off: true }); l = await t.m.lock("sound", 0, [1, 2], true);
-    check("YES: LOCK with 1 needs none", l.ok && t.n(11) === 1 && !t.sent.includes("arm0"), JSON.stringify([l, t.sent]));
-    const u = await t.m.lock("sound", 0, [1], false).catch((x) => x);
-    check("YES: an unlock without it is no device error", u.code === "permission" && Array.isArray(u.results), `${u.code} ${u.message}`);
-    t = digiwerk(); r = await t.m.erase(M.ERASE_OP.SAMPLES, 0, { confirm: "SMPL" });
-    check("YES: ERASE goes through after it", r.op === M.ERASE_OP.SAMPLES && t.n(12) === 2 && !!t.d.mter, `${t.sent.slice(-20)}`);
-    t.fw = 0; const asked = t.asked.length; await t.m.erase(M.ERASE_OP.CANCEL, 0, { confirm: "STOP" });
-    check("YES: ERASE's CANCEL needs none", t.n(12) === 3 && t.asked.length === asked && !t.d.mter, `${t.sent.slice(-5)}`);
-    t = digiwerk(); const inst = await t.m.install(good, 4, "good");
-    check("YES: an install asks once, at BEGIN2, and is whole", inst.readBack === good.v2.crc && t.n(8) === 2 && `${t.asked}` === "2" && (await t.m.slot(4)).used, `${t.n(8)} ${t.asked}`);
-    t = digiwerk({ off: true });
-    const e = await t.m.forget(4).catch((x) => x), i = await t.m.install(good, 4, "good").catch((x) => x);
-    check("YES: FORGET and an install without it are no device error, the slot untouched", e.code === "permission" && e.untouched && i.code === "permission" && i.untouched
-      && !t.sent.includes(3), `${e.code} ${i.code}: ${i.message} ${t.sent}`);
-    // the YES ends at the 5th WRITE, or at END (the user's SETTINGS key); "again": another YES was given before the next message
-    for (const [name, cmd, count, again] of [["WRITE", 3, 5, false], ["END", 4, 1, false], ["WRITE, a new YES given since", 3, 5, true], ["END, a new YES given since", 4, 1, true]]) {
-      let seen = 0;
-      t = digiwerk({ at: (x, c) => { if (c === cmd && ++seen === count) x.fw = again ? ++x.yes : 0; } });
-      const x = await t.m.install(good, 4, "good").catch((y) => y), s = await t.m.slot(4);
-      check(`YES: ended at ${name}: the install is over, said so, nothing sent again`, x.code === "permission" && x.need === "ended" && !x.untouched && /slot is empty.*Start the install again/.test(x.message)
-        && seen === count && t.n(8) === 2 && t.asked.length === 1 && !s.used, `${x.code} ${x.message} ${seen} ${t.n(8)}`);
-    }
-    t = digiwerk({ number: 3 }); r = await t.m.restart();
-    check("another firmware's refused RESTART: nobody is asked", !r.ok && !r.need && /REMOTE CONTROL is OFF/.test(r.why) && !t.sent.some((x) => `${x}`.startsWith("arm")), JSON.stringify([r, t.sent]));
   }
   {   // MT111: a firmware built on 1.11 (1.11's bytes at every site and anchor): base 0x0111, the same checks pass, it installs
     const g11 = goodFw({ base: 0x0111 }), dd = model({ proto: 4 }), mm = manager(dd);

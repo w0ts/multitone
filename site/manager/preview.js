@@ -29,12 +29,13 @@ export function statusOf(e) {
   if (!m) return null;
   return STATUS_WORDS[m[1]] ?? (/^\d+$/.test(m[1]) ? +m[1] : null);
 }
+const REMOTE_OFF = "Turn REMOTE CONTROL on in SETTINGS > SYSTEM > USB CONFIG.";   // (multitone-fw.js REMOTE_OFF, word for word)
 const SAY = {
   2: "This Wishes build cannot load a preset into a track: update Wishes on the DN2.",
-  4: "Live control is off: turn REMOTE CONTROL on in SETTINGS > SYSTEM > USB CONFIG, then try again.",
+  4: REMOTE_OFF,
   5: "The DN2 is busy: try again.",
   6: "The DN2 cannot load now: close its PRESET view or question first, and the track must not be a MIDI track.",
-  7: "Turn REMOTE CONTROL on in SETTINGS > SYSTEM > USB CONFIG.",
+  7: REMOTE_OFF,
 };
 const cut = (bytes) => { let s = ""; for (const b of bytes) { if (!b) break; s += String.fromCharCode(b); } return s.trim(); };
 const same = (a, b) => a.trim().toUpperCase() === b.trim().toUpperCase();
